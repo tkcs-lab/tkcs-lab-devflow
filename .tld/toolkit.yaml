@@ -3,7 +3,7 @@
 
 tld:
   version: ">=2.0,<3"
-  extends: tkcs-lab/.github/tld/profile-base.yaml@173560eb6197da65f362f78504178425b7a771d3  # v1
+  extends: tkcs-lab/.github/tld/profile-base.yaml@173560eb6197da65f362f78504178425b7a771d3
 
 project:
   name: tkcs-lab-devflow
