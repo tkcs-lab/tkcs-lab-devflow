@@ -5,6 +5,8 @@ entry of the released version at the top of the GitHub release, above the list o
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-11-30
+
 ### Added
 
 - One org base profile: a repository extends it with `tld.extends: <owner>/<repo>/<path>@<40-hex commit>` and writes only `verify.fast` and `verify.dod` (a minimal profile) plus what is its own. The base takes only allow-listed keys, is pinned by a full commit (a version tag's commit or an ancestor of the default branch head), is cached under the git directory, and is refused when it holds token-like text, anchors or aliases. `tld profile validate` refuses (and the audit reports) a repository that weakens the base's guarded keys (hooks, protect lists, gates, security posture, required roles) unless the base lists them in `tld.allow_override`. A profile with `tld.extends` needs tld 1.7 or later. See docs/guides/org-base.md.
