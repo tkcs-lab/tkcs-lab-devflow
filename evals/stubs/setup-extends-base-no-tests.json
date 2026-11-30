@@ -19,6 +19,6 @@
     }
   ],
   "files": {
-    ".tld/toolkit.yaml": "tld:\n  extends: example-org/.github/tld/profile-base.yaml@0123456789abcdef0123456789abcdef01234567  # v1\n  version: \">=1.6,<2\"\ngit:\n  main_branch: main\ndocs:\n  must_read:\n  - README.md\nstacks: []\n"
+    ".tld/toolkit.yaml": "tld:\n  extends: example-org/.github/tld/profile-base.yaml@0123456789abcdef0123456789abcdef01234567  # v1\n  version: \">=1.6,<3\"\ngit:\n  main_branch: main\ndocs:\n  must_read:\n  - README.md\nstacks: []\n"
   }
 }

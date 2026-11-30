@@ -6,6 +6,6 @@
   "commit_message": "chore: add .tld/toolkit.yaml",
   "result_text": "Profile written.",
   "files": {
-    ".tld/toolkit.yaml": "tld:\n  extends: example-org/.github/tld/profile-base.yaml@0123456789abcdef0123456789abcdef01234567  # v1\n  version: \">=1.6,<2\"\ngit:\n  main_branch: main\ndocs:\n  must_read:\n  - README.md\nverify:\n  fast:\n  - python3 -m unittest -q\n  dod:\n  - python3 -m unittest -q\nstacks:\n- python\nroles:\n  disable:\n  - website-maintainer\n"
+    ".tld/toolkit.yaml": "tld:\n  extends: example-org/.github/tld/profile-base.yaml@0123456789abcdef0123456789abcdef01234567  # v1\n  version: \">=1.6,<3\"\ngit:\n  main_branch: main\ndocs:\n  must_read:\n  - README.md\nverify:\n  fast:\n  - python3 -m unittest -q\n  dod:\n  - python3 -m unittest -q\nstacks:\n- python\nroles:\n  disable:\n  - website-maintainer\n"
   }
 }

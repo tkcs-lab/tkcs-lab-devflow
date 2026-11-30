@@ -72,7 +72,7 @@ def test_base_repository_has_its_base_seeded_offline(repo, tmp_path, vp):
     work, expected = _seeded(tmp_path, repo)
     ref = base.parse_extends(expected["extends"])
     assert base.cached(work / ".git", ref) == setup_repos.BASE_TEXT
-    profile = yaml.safe_load(f"tld:\n  extends: {expected['extends']}\n  version: \">=1.6,<2\"\n"
+    profile = yaml.safe_load(f"tld:\n  extends: {expected['extends']}\n  version: \">=1.6,<3\"\n"
                              "git:\n  main_branch: main\ndocs:\n  must_read: [README.md]\n"
                              "verify:\n  fast: [\"true\"]\n  dod: [\"true\"]\nstacks: []\n")
     errors, _, resolved = vp.validate(profile, work, fetch=False)

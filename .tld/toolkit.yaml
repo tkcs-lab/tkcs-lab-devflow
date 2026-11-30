@@ -2,7 +2,7 @@
 # Reference: docs/reference/profile-reference.md
 
 tld:
-  version: ">=1.5,<2"
+  version: ">=1.5,<3"
 
 project:
   name: tkcs-lab-devflow

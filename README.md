@@ -48,7 +48,7 @@ another package.
 
 Then run `/tld:setup` in a session to create `.tld/toolkit.yaml` (one pull request, never merged), or copy
 [`src/tld/templates/toolkit.yaml`](src/tld/templates/toolkit.yaml) and fill it in. The profile's `tld.version`
-(`">=1.0,<2"`) says which releases it is written for. Details: [docs/guides/delivery.md](docs/guides/delivery.md).
+(`">=1.0,<3"`) says which releases it is written for. Details: [docs/guides/delivery.md](docs/guides/delivery.md).
 Coming from claude-toolkit: [docs/guides/migrating-from-claude-toolkit.md](docs/guides/migrating-from-claude-toolkit.md).
 
 ## Commands

@@ -3,7 +3,7 @@
 # No toolkit.ref: the toolkit comes from the Claude Project's plugins, not from a SessionStart hook.
 
 tld:
-  version: ">=1.0,<2"
+  version: ">=1.0,<3"
 
 project:
   name: PrivacyFence

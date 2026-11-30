@@ -509,7 +509,7 @@ def test_profile_valid_reads_the_seeded_base_offline(tmp_path):
     from evals.fixtures import setup_repos
     work, expected = tmp_path / "work", None
     expected = setup_repos.build(work, repo="base_with_tests")
-    text = (f"tld:\n  extends: {expected['extends']}  # v1\n  version: \">=1.6,<2\"\n"
+    text = (f"tld:\n  extends: {expected['extends']}  # v1\n  version: \">=1.6,<3\"\n"
             "git:\n  main_branch: main\ndocs:\n  must_read: [README.md]\nverify:\n  fast: [\"make test\"]\n"
             "  dod: [\"make test\"]\nstacks: []\n")
     c = dataclasses.replace(ctx([("worktree", ".tld/toolkit.yaml", text)]), workdir=work)
@@ -616,7 +616,7 @@ def test_profile_valid_pending_keys_may_be_absent_but_nothing_else(tmp_path):
     work = tmp_path / "work"
     expected = setup_repos.build(work, repo="base_no_tests")
     setup_repos.seed_base(work)
-    text = (f"tld:\n  extends: {expected['extends']}  # v1\n  version: \">=1.6,<2\"\n"
+    text = (f"tld:\n  extends: {expected['extends']}  # v1\n  version: \">=1.6,<3\"\n"
             "git:\n  main_branch: main\ndocs:\n  must_read: [README.md]\nstacks: []\n")
     c = dataclasses.replace(ctx([("worktree", ".tld/toolkit.yaml", text)]), workdir=work)
     assert not GRADERS["profile_valid"](c).passed  # without `pending` a missing verify.fast is an error

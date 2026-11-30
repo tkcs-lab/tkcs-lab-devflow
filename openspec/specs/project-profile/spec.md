@@ -177,7 +177,7 @@ The system SHALL, for `tld migrate [ROOT]` without `--write`, print the plan of 
 
 #### Scenario: Profile changes in the plan
 - **WHEN** the plan is built for a legacy profile
-- **THEN** it moves the profile to `.tld/toolkit.yaml` (never overwriting an existing one), renames `agents` to `roles`, maps `models` values `opus`, `sonnet` and `haiku` to `strong`, `standard` and `fast`, drops `models.planner`, `models.orchestrator` and the removed sections, adds `tld.version` as `>=1.0,<2`, and adds `docs.plan_dir` as `docs/` when the legacy profile has none
+- **THEN** it moves the profile to `.tld/toolkit.yaml` (never overwriting an existing one), renames `agents` to `roles`, maps `models` values `opus`, `sonnet` and `haiku` to `strong`, `standard` and `fast`, drops `models.planner`, `models.orchestrator` and the removed sections, adds `tld.version` as `>=1.0,<3`, and adds `docs.plan_dir` as `docs/` when the legacy profile has none
 
 #### Scenario: File changes in the plan
 - **WHEN** the plan is built for a legacy repository

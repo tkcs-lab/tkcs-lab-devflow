@@ -80,7 +80,7 @@ def test_dry_run_prints_the_plan_and_changes_nothing(pf):
     assert "(dry run; --write applies it)" in out
     for needle in (".claude/toolkit.yaml -> .tld/toolkit.yaml (git mv)", "'models.planner' removed",
                    "'models.worker': sonnet -> standard", "'models.reviewer': opus -> strong",
-                   "'tld.version: \">=1.0,<2\"' added", ".github/workflows/devflow-land.yml -> .github/workflows/tld-land.yml",
+                   "'tld.version: \">=1.0,<3\"' added", ".github/workflows/devflow-land.yml -> .github/workflows/tld-land.yml",
                    "docs/plugin-framework-plan.md: 12 legacy manifest key(s)", "CLAUDE.md: devflow: -> tld: (3)",
                    "Validation of .tld/toolkit.yaml (as it will be):\n  OK", "Owner checklist"):
         assert needle in out, needle
@@ -100,7 +100,7 @@ def test_write_migrates_profile_workflows_texts_and_manifests(pf):
     assert "# verify.* mirrors docs/coding-and-testing-guidelines.md" in text  # comments kept
     data = yaml.safe_load(text)
     assert data["models"] == {"worker": "standard", "reviewer": "strong"}
-    assert data["tld"] == {"version": ">=1.0,<2"}
+    assert data["tld"] == {"version": ">=1.0,<3"}
     v = subprocess.run([*tld_cmd("profile", "validate"), str(pf / ".tld" / "toolkit.yaml")], capture_output=True, text=True)
     assert v.returncode == 0, v.stderr
 
@@ -165,7 +165,7 @@ def test_the_legacy_starter_migrates_outside_git(tmp_path):
     text = (root / ".tld" / "toolkit.yaml").read_text()
     assert text.startswith("# .tld/toolkit.yaml — the project profile") and "comments are lost" not in r.stdout
     assert text.count("\n#") >= (LEGACY / "starter-toolkit.yaml").read_text().count("\n#")  # every comment kept
-    assert yaml.safe_load(text)["tld"] == {"version": ">=1.0,<2"}
+    assert yaml.safe_load(text)["tld"] == {"version": ">=1.0,<3"}
     assert not (root / ".claude" / "toolkit.yaml").exists()
 
 
@@ -189,7 +189,7 @@ def test_an_existing_destination_is_never_overwritten(tmp_path):
     (root / ".tld").mkdir()
     legacy = (LEGACY / "starter-toolkit.yaml").read_text()
     (root / ".claude" / "toolkit.yaml").write_text(legacy)
-    current = 'tld:\n  version: ">=1.0,<2"\ndocs:\n  must_read: []\ngit:\n  main_branch: trunk\n  branch_pattern: x\n' \
+    current = 'tld:\n  version: ">=1.0,<3"\ndocs:\n  must_read: []\ngit:\n  main_branch: trunk\n  branch_pattern: x\n' \
               'verify:\n  fast: []\n  dod: ["true"]\nstacks: []\n'
     (root / ".tld" / "toolkit.yaml").write_text(current)
     r = migrate(root, "--write")
@@ -280,7 +280,7 @@ def test_plan_dir_is_added_when_the_profile_has_no_docs_section():
     target, _ = mig.migrate_profile_data(data)
     new, kept = mig.migrate_profile_text(text, data, target)
     assert kept and yaml.safe_load(new)["docs"] == {"plan_dir": "docs/"}
-    tld_text = 'tld:\n  version: ">=1.0,<2"\ngit:\n  main_branch: main\n'  # a tld profile keeps tld's default
+    tld_text = 'tld:\n  version: ">=1.0,<3"\ngit:\n  main_branch: main\n'  # a tld profile keeps tld's default
     assert "docs" not in mig.migrate_profile_data(yaml.safe_load(tld_text))[0]
 
 

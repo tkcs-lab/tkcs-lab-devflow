@@ -76,7 +76,7 @@ The plugin version in `.claude-plugin/plugin.json` and the
 package version are the same string, so a Claude Project caches one copy per release.
 
 A Claude Project installs the marketplace's current version; there is no per-repository pin of the plugin.
-What a repository pins is compatibility: `tld.version` in its profile (`">=1.0,<2"` from `/tld:setup` and
+What a repository pins is compatibility: `tld.version` in its profile (`">=1.0,<3"` from `/tld:setup` and
 `tld migrate`). Every playbook starts with `tld profile validate`, which fails with
 `'tld.version': this profile needs tld >=1.0,<2, but tld 2.0.0 is running` when the installed tld does not
 satisfy it; the session stops before doing anything. Read the release notes, then raise the specifier in a pull

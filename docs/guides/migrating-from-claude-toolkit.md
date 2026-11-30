@@ -16,7 +16,7 @@ minutes plus your review of one pull request.
 | manifest `worker_model: opus` | `worker_level: strong` |
 | `DEVFLOW_*` secrets and variables | `TLD_*` |
 | `.github/workflows/devflow-{land,release,git-ops}.yml` | `tld-{land,release,git-ops}.yml` (release only through the `tld-release` environment; git-ops cannot tag) |
-| no version pin | `tld.version: ">=1.0,<2"` in the profile |
+| no version pin | `tld.version: ">=1.0,<3"` in the profile |
 | `docs.plan_dir` unset meant `docs/` | `docs.plan_dir: docs/` is written explicitly (tld's own default is `docs/plans/`) |
 
 ## Per repository
