@@ -14,7 +14,7 @@ What it changes:
   `sonnet`, `haiku` become `strong`, `standard`, `fast`, `models.planner` and `models.orchestrator` go, the removed
   sections `toolkit` and `status` go, `.claude/toolkit.yaml` in its values becomes `.tld/toolkit.yaml` (except
   in a value that runs a legacy script under `plugins/devflow/` or `.claude/devflow/`: those are left as they are
-  and listed in the owner checklist), `tld.version: ">=1.0,<2"` is added, and a legacy profile without
+  and listed in the owner checklist), `tld.version: ">=1.0,<3"` is added, and a legacy profile without
   `docs.plan_dir` gets `plan_dir: docs/` (the claude-toolkit default; tld's is `docs/plans/`). Comments are
   kept; when a text-level edit cannot be proven equal to the intended data, the profile is rewritten from the
   data and its comments are lost (the plan says so).
@@ -52,7 +52,7 @@ from tld.profile import validate as validate_mod
 
 OLD_PROFILE = ".claude/toolkit.yaml"
 NEW_PROFILE = ".tld/toolkit.yaml"
-VERSION_SPEC = ">=1.0,<2"
+VERSION_SPEC = ">=1.0,<3"
 LEVELS = {"opus": "strong", "sonnet": "standard", "haiku": "fast"}
 DROPPED_MODELS = ("planner", "orchestrator")
 REMOVED_SECTIONS = ("toolkit", "status")

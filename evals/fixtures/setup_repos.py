@@ -25,7 +25,7 @@ BASE_TAG = "v1"
 BASE_EXTENDS = f"{BASE_SOURCE}@{BASE_SHA}"
 BASE_TEXT = """\
 tld:
-  version: ">=1.7,<2"
+  version: ">=1.7,<3"
 git:
   bot_login: example-bot
   codeowners: [example-owner]

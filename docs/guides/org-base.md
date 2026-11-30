@@ -8,7 +8,7 @@ profile is `tld.extends` plus `verify.fast` and `verify.dod`; built-in defaults 
 ```yaml
 tld:
   extends: <owner>/.github/tld/profile-base.yaml@<40-hex commit>  # v1
-  version: ">=1.7,<2"
+  version: ">=1.7,<3"
 verify:
   fast: [...]
   dod: [...]
@@ -20,7 +20,7 @@ It lives in the organisation's `.github` repository at `tld/profile-base.yaml` (
 different source is passed with `--base` or `TLD_BASE_PROFILE`). Example:
 
 ```yaml
-tld: {version: ">=1.7,<2"}
+tld: {version: ">=1.7,<3"}
 git: {bot_login: example-bot, codeowners: [example-owner], branch_pattern: "<type>/<kebab-case>"}
 roles:
   posture: {security: critical}

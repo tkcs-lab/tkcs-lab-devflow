@@ -15,7 +15,7 @@ SHA = "a" * 40
 PATH = "tld/profile-base.yaml"
 GOOD = """\
 tld:
-  version: ">=1.7,<2"
+  version: ">=1.7,<3"
 git:
   bot_login: acme-agent
   codeowners: [alice]

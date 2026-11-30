@@ -14,7 +14,7 @@ md = _load("tld.ops.migrate_defaults")
 PROFILE = """\
 # the project's own profile
 tld:
-  version: ">=1.0,<2"
+  version: ">=1.0,<3"
 
 project:
   name: demo

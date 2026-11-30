@@ -4,7 +4,7 @@
 # Reference: docs/reference/profile-reference.md in https://github.com/tkcs-lab/tkcs-lab-devflow
 
 tld:
-  version: ">=1.0,<2"    # optional: the tld releases this profile is written for; tld profile validate checks it
+  version: ">=1.0,<3"    # optional: the tld releases this profile is written for; tld profile validate checks it
   # extends: <owner>/<repo>/<path>@<40-hex commit sha>  # optional: the base profile this one extends; setup writes it
 
 project:

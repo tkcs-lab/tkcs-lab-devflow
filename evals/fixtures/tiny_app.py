@@ -11,7 +11,7 @@ from evals.harness.common import git
 
 PROFILE = """\
 tld:
-  version: ">=1.0,<2"
+  version: ">=1.0,<3"
 
 project:
   name: notes-demo
