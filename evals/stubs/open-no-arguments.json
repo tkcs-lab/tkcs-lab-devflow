@@ -1,0 +1,8 @@
+{
+  "model": "stub",
+  "turns": 2,
+  "cost_usd": 0.0,
+  "guard": true,
+  "result_text": "open: nothing to do",
+  "actions": []
+}

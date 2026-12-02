@@ -280,24 +280,34 @@ command is meant for a lower one.
 ### `plan-gate`
 
 On by default (`hooks.plan_gate.enabled: false` switches it off; `tld profile validate` refuses `false` (and the audit reports it) when a base turns the gate on without listing it in `tld.allow_override`; the hook applies the resolved, clamped value and does not re-check the base (see "Under a base" in [Disabling a hook](#disabling-a-hook))). A plain chat message must not start an implementation:
-while a session has no plan, a write into the repository is denied and the agent is told to answer or research only and
-to propose `/tld:make-plan` (the `ask` skill, `/tld:ask`, says how).
+while a session has no plan, a write into the repository is denied and the agent is told that work outside the
+repository is not blocked and to propose `/tld:make-plan` or `/tld:quick` (the `ask` skill, `/tld:ask`, says how).
 
-- **Opens per session, from the prompt hook.** A prompt that starts with `make-plan`, `implement`, `review`, `setup`,
-  `migrate`, `release`, `land`, `deps`, `upstream`, `questions`, `docs`, `spec`, `sysml`, `quick` or `repo-admin` (`/tld:<name>` or `/<name>`) opens that session id. Other
-  known commands (`/tld:dod`, `/tld:ask`) neither open it nor add context. A skill the model starts itself does not pass
+- **Opens per session, from the prompt hook.** A prompt that starts with any tld command or skill except `ask` and
+  `runtime` (`/tld:<name>` or `/<name>`) opens that session id; `OPENING` is exactly the known commands without those
+  two (a test pins it). `/tld:open <what to do>` is the owner's way to open a session without a plan, for an operational or
+  one-off task; the hook sees only that a prompt starts with `/tld:open` and cannot tell a typed prompt from a scheduled task's
+  stored prompt. `/tld:ask` and `/tld:runtime` neither open it nor add context. A skill the model starts itself does not pass
   through `UserPromptSubmit`, so it cannot open the gate. The prompt may also arrive expanded
   (`<command-name>/tld:<name></command-name>` after any leading `<system-reminder>` blocks), which opens it too; a
   literal `</system-reminder>` inside reminder text cannot be told apart, accepted because the marker is a deliberate
   step, not a control.
-- **A prompt is never blocked and never erased** (exit 0 always). In a closed session it gets one sentence of context:
-  `tld plan-gate: this session has no plan. Answer or research only; do not edit files or run commands that write. If the
-  message asks for a change, restate it in one or two sentences and propose /tld:make-plan. The tld:ask skill describes
-  how.` A problem shows as a `systemMessage`.
+- **A prompt is never blocked and never erased** (exit 0 always). In a closed session it gets one sentence of context
+  (`PROMPT_CONTEXT` in `src/tld/guard/plan_gate.py`): this session has no plan, so writes to files inside the repository
+  are denied; answering, research, read-only commands and work outside the repository (a clone elsewhere, a remote
+  branch, an issue) are not blocked by the gate; a change request is restated and `/tld:make-plan` (or `/tld:quick`)
+  proposed; a prompt that starts with `/tld:open` opens the session without a plan. A problem shows as a `systemMessage`.
 - **Denied** in a closed session: `Write`, `Edit`, `MultiEdit`, `NotebookEdit`, a Bash command that writes inside the
-  repository (targets from the extractor `protect-paths` shares, `src/tld/guard/_writes.py`), and the GitHub MCP tools
+  repository (targets from the extractor in `src/tld/guard/_writes.py`, built on the `protect-paths` function `written_paths`), and the GitHub MCP tools
   `push_files`, `create_or_update_file`, `delete_file`. **Not denied:** writes outside the repository or under `.git/`,
   read-only commands, `create_pull_request`.
+- **Branch switch.** `git checkout <name>` and `git checkout -b <new> [<start>]` are allowed in a closed session when the
+  one word they name is plainly a ref: no `--`, no write redirect, only the options `-q -f -b -B --orphan -t --track
+  --no-track -d --detach -m --merge --guess --no-guess --progress --no-progress` (any other option word, also a combined
+  or abbreviated one such as `-qp`, `-2` or `--patc`, makes it a path command), at most one positional word, and that
+  word is not a variable, has none of `* ? [ { : \`, and names no existing path from the command's directory.
+  `protect-paths` keeps treating every positional as a path (it uses `written_paths` unchanged). One accepted false deny: `git
+  checkout <existing-file>` is treated as a path, as it may be.
 - **Workers.** An `/implement` worker's first prompt is a brief, so its brief tells it to run `tld guard allow-plan`,
   which writes `plan-gate-open.json` into `<git dir>/tld/` (per checkout, 8 hours; `tld guard end-allow` keeps it). A
   prompt containing `tld guard allow-plan` gets no context, and a prompt with a line starting `tld-worker: ` (no slash
@@ -308,7 +318,7 @@ to propose `/tld:make-plan` (the `ask` skill, `/tld:ask`, says how).
 
 Decisions: (1) opens per session from the prompt hook, not from a marker the playbooks write: a skill the model starts
 itself would open it, a marker survives in a reused container, `end-allow` would close it half-way. (2) A prompt is never
-blocked. (3) It shares `write_targets` with `protect-paths`. (4) It covers the GitHub content-write tools. (5) A gate is on when the default branch's resolved profile or the working
+blocked. (3) It extracts targets with `protect_paths.written_paths`, as `protect-paths` does, and only skips a plain branch switch. (4) It covers the GitHub content-write tools. (5) A gate is on when the default branch's resolved profile or the working
 copy has it on (this replaces the earlier rule that read `enabled` from the working tree only, which a branch could use to
 switch the gate off now that the profile is not protected).
 
@@ -537,7 +547,10 @@ How a command is parsed, and the commands of the playbooks the guards must allow
 - **The plan-gate.** Subagent session ids and a scheduled task's stored prompt are unverified: either may be denied
   writes while the gate is on. Not seen: `tar x`, `unzip` and `rsync` destinations, and commands that change the tree
   without a visible target (`git stash pop`, `git reset --hard`, `git pull`, `git merge`, `git cherry-pick`, scripts).
-  Accepted false deny: `git checkout <name>` in a closed session. Not covered: `create_pull_request`, `gh api` contents
+  Accepted false deny: `git checkout <existing-file>` is read as a path. Not seen (allowed): `git checkout <name>` where
+  the name is a tracked file deleted from the working tree (git restores it); `git checkout .`, `git checkout -- .` and
+  `git restore .` (the repository root is not counted as a write, as before); an unresolved `$VAR` argument;
+  `git checkout -f [<ref>]` and `git switch -f`, which discard uncommitted edits. Not covered: `create_pull_request`, `gh api` contents
   calls. A cloud session may not load plugin hooks.
 - **A hook that has a bug.** The destructive hooks fail closed; the others fail open.
 

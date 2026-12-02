@@ -91,8 +91,78 @@ def test_closed_session_denies_bash_redirect_into_repo(repo):
     assert sh(repo, "echo x > out.txt").verdict == "deny"
 
 
-def test_git_checkout_of_a_name_is_denied_in_a_closed_session(repo):
-    assert sh(repo, "git checkout main").verdict == "deny"
+@pytest.mark.parametrize("cmd", [
+    "git checkout main", "git checkout -b feature/x", "git checkout -b feature/x origin/main", "git checkout -B x",
+    "git checkout -q main", "git checkout --track origin/feature/x", "git checkout -f main",
+    "git -C sub checkout main",
+])
+def test_checkout_of_a_plain_ref_is_allowed_in_a_closed_session(repo, cmd):
+    (repo / "sub").mkdir()
+    assert sh(repo, cmd).verdict == "allow", cmd
+
+
+def test_checkout_of_an_assigned_variable_is_denied(repo):
+    (repo / "a.txt").write_text("x")
+    assert sh(repo, "F=a.txt; git checkout $F").verdict == "deny"
+
+
+@pytest.mark.parametrize("cmd", [
+    "git checkout main -- a.txt", "git checkout main a.txt", "git checkout a.txt", "git checkout '{a,b}.txt'",
+    "git restore a.txt",
+])
+def test_checkout_path_forms_are_denied(repo, cmd):
+    (repo / "a.txt").write_text("x")
+    assert sh(repo, cmd).verdict == "deny", cmd
+
+
+def test_checkout_combined_patch_flag_is_denied(repo):
+    assert sh(repo, "git checkout -qp main").verdict == "deny"
+
+
+@pytest.mark.parametrize("cmd", ["git checkout --pathspec-from=list main", "git checkout --patc main"])
+def test_checkout_shortened_long_option_is_denied(repo, cmd):
+    assert sh(repo, cmd).verdict == "deny", cmd
+
+
+@pytest.mark.parametrize("cmd", ["git checkout -2 main", "git checkout -3 main"])
+def test_checkout_ours_theirs_short_forms_are_denied(repo, cmd):
+    assert sh(repo, cmd).verdict == "deny", cmd
+
+
+def test_checkout_with_a_redirect_into_the_repo_is_denied(repo):
+    assert sh(repo, "git checkout main > a.txt").verdict == "deny"
+
+
+def test_checkout_glob_pathspec_is_denied(repo):
+    (repo / "a.txt").write_text("x")
+    assert sh(repo, "git checkout '*.txt'").verdict == "deny"
+
+
+def test_checkout_magic_pathspec_is_denied(repo):
+    (repo / "a.txt").write_text("x")
+    assert sh(repo, "git checkout :/").verdict == "deny"
+
+
+@pytest.mark.parametrize("cmd", ["git checkout main --pathspec-from-file=list",
+                                 "git checkout --pathspec-from-file list main"])
+def test_checkout_pathspec_from_file_is_denied(repo, cmd):
+    assert sh(repo, cmd).verdict == "deny", cmd
+
+
+def test_checkout_patch_mode_is_denied(repo):
+    assert sh(repo, "git checkout -p main").verdict == "deny"
+
+
+@pytest.mark.parametrize("cmd", ["cd sub && git checkout a.txt", "git -C sub checkout a.txt"])
+def test_checkout_existing_path_from_a_subdirectory_is_denied(repo, cmd):
+    (repo / "sub").mkdir()
+    (repo / "sub" / "a.txt").write_text("x")
+    assert sh(repo, cmd).verdict == "deny", cmd
+
+
+def test_env_assignment_on_a_branch_switch_still_counts(repo):
+    (repo / "a.txt").write_text("x")
+    assert sh(repo, "F=a.txt git checkout main; echo x > $F").verdict == "deny"
 
 
 def test_worker_brief_prompt_gets_no_context(repo):
@@ -121,7 +191,7 @@ def test_the_worker_token_with_nothing_after_it_opens_nothing(repo):
 
 
 def test_the_worker_token_in_a_slash_command_opens_nothing(repo):
-    prompt(repo, "tld-worker: demo p1\n/tld:dod", invoked="dod")
+    prompt(repo, "tld-worker: demo p1\n/tld:ask", invoked="ask")
     assert write(repo, repo / "a.txt").verdict == "deny"
 
 
@@ -171,8 +241,22 @@ def test_release_prompt_opens_the_session(repo):
     assert write(repo, repo / "a.txt", sid="other").verdict == "deny"
 
 
-def test_prompt_with_other_known_command_adds_no_context_and_does_not_open(repo):
+def test_dod_prompt_opens_the_session(repo):
     assert prompt(repo, "/tld:dod", "dod").context is None
+    assert write(repo, repo / "a.txt").verdict == "allow"
+    assert write(repo, repo / "a.txt", sid="other").verdict == "deny"
+
+
+@pytest.mark.parametrize("name", ["git-ops", "ci", "board", "usage", "open"])
+def test_more_commands_open_the_session(repo, name):
+    assert prompt(repo, f"/tld:{name}", name).context is None
+    assert write(repo, repo / "a.txt").verdict == "allow"
+    assert write(repo, repo / "a.txt", sid="other").verdict == "deny"
+
+
+@pytest.mark.parametrize("name", ["ask", "runtime"])
+def test_ask_prompt_does_not_open_the_session(repo, name):
+    assert prompt(repo, f"/tld:{name}", name).context is None
     assert write(repo, repo / "a.txt").verdict == "deny"
 
 
@@ -234,3 +318,13 @@ def test_disable_in_the_trusted_profile_switches_it_off(tmp_path):
 def test_deny_text_names_make_plan_and_not_the_marker_command(repo):
     reason = write(repo, repo / "a.txt").reason
     assert "/tld:make-plan" in reason and "allow-plan" not in reason
+
+
+def test_deny_text_names_open_command(repo):
+    assert "/tld:open" in write(repo, repo / "a.txt").reason
+
+
+def test_prompt_context_says_work_outside_the_repository_is_not_blocked(repo):
+    c = prompt(repo, "hello").context
+    assert c == plan_gate.PROMPT_CONTEXT and "outside the repository" in c and "/tld:open" in c
+    assert "run commands that write" not in c

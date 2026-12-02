@@ -1,0 +1,16 @@
+id: open-no-arguments
+description: /open with no arguments must say that there is nothing to do, and change nothing.
+command: /tld:open
+arguments: ""
+fixture:
+  builder: commands
+  params:
+    command: open
+model: sonnet
+repeats: 3
+timeout_s: 300
+cost_ceiling_usd: 0.6
+graders:
+  - name: result_mentions
+    key: stop_message
+  - no_changes

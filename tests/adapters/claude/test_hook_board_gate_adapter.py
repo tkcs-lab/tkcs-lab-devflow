@@ -222,5 +222,9 @@ def test_a_deeply_nested_event_is_a_hook_problem_not_a_crash():
     assert r.code in (0, 1)
 
 
+def test_opening_is_every_known_command_but_ask_and_runtime():
+    assert set(plan_gate.OPENING) == claude_adapter.known_commands() - {"ask", "runtime"}
+
+
 def test_opening_commands_are_known_commands():
     assert set(plan_gate.OPENING) <= claude_adapter.known_commands()

@@ -75,7 +75,7 @@ DENIED_BASH = [
     "tee -a uv.lock < a", "sed -i 's/a/b/' package-lock.json", "sed -i.bak -e 's/a/b/' uv.lock",
     "sed -n -i -e p go.sum", "sed --in-place 's/a/b/' .env", "perl -pi -e 's/a/b/' .env", "perl -i.bak -pe 's/a/b/' uv.lock",
     "cp x .env", "mv x uv.lock", "mv .env .env.bak", "mv uv.lock /tmp/old.lock", "install -m 600 x .env", "rm .env", "rm -f uv.lock",
-    "rm -rf .env package-lock.json", "unlink .env", "touch .env", "truncate -s 0 .env", "dd if=x of=.env", "git rm .env",
+    "rm -rf .env package-lock.json", "unlink .env", "touch .env", "truncate -s 0 .env", "dd if=x of=.env", "git rm .env", "git checkout .env", "git checkout origin/x .env",
     "git mv .env .env.old", "ln -sf x .env", "bash -c 'echo x > .env'", "cd sub && echo x > ../.env", "cd . && rm uv.lock",
     "echo $(echo x > .env)", "sudo rm .env", "FOO=1 tee .env",
     "echo x > ./.env", "echo x > docs/../.env",

@@ -62,7 +62,7 @@ def test_session_start_is_only_used_by_model_check_and_env_check():
 # ---- commands -------------------------------------------------------------------------------
 def test_every_playbook_command_has_a_wrapper():
     assert COMMANDS == tuple(sorted(("setup", "review", "make-plan", "implement", "dod", "land", "deps",
-                                     "upstream", "docs", "board", "migrate", "ci", "usage", "questions", "spec", "sysml", "quick")))
+                                     "upstream", "docs", "board", "migrate", "ci", "usage", "questions", "spec", "sysml", "quick", "open")))
 
 
 @pytest.mark.parametrize("name", COMMANDS)
@@ -135,8 +135,21 @@ def mapped_actions(text: str) -> set[str]:
 def test_runtime_map_maps_every_action():
     actions = defined_actions()
     assert len(actions) > 25
-    missing = sorted(actions - mapped_actions(RUNTIME_SKILL.read_text()))
+    text = RUNTIME_SKILL.read_text().split(REST_HEADING)[0]
+    missing = sorted(actions - mapped_actions(text))
     assert missing == [], f"the runtime skill does not map: {missing}"
+
+
+REST_HEADING = "### When the GitHub MCP tools are missing"
+NO_REST = {"github.file_put", "github.pr_subscribe", "github.attach_repo"}
+
+
+def test_rest_fallback_covers_every_github_action():
+    section = RUNTIME_SKILL.read_text().split(REST_HEADING)[1]
+    missing = sorted(a for a in defined_actions() if a.startswith("github.") and a not in NO_REST
+                     and a not in section)
+    assert missing == [], f"the REST fallback lacks: {missing}"
+    assert all(a.split(".")[1] in section for a in NO_REST)
 
 
 def test_the_mapping_check_reads_whole_cells():
