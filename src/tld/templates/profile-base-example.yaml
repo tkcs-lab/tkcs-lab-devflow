@@ -1,0 +1,21 @@
+tld:
+  version: ">=2.0,<3"
+  allow_override:
+    - hooks.dod_gate.enabled
+    - hooks.protect_paths
+    - hooks.protect_paths_allow
+    - hooks.disable.model-check
+    - hooks.disable.env-check
+    - roles.required.reflektor
+    - roles.posture.security
+git: {bot_login: andras-tkcs-agent, codeowners: [andras-tkcs]}
+roles:
+  posture: {security: critical}
+  required:
+    - {role: security-reviewer, at: [implement_final], blocking: true}
+    - {role: reflektor, at: [dod]}
+hooks:
+  dod_gate: {enabled: true, max_attempts: 3}
+  plan_gate: {enabled: true}
+  board_gate: {enabled: true}
+models: {worker: standard, reviewer: strong}
