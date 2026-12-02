@@ -8,7 +8,7 @@ tld:
     - hooks.disable.env-check
     - roles.required.reflektor
     - roles.posture.security
-git: {bot_login: andras-tkcs-agent, codeowners: [andras-tkcs]}
+git: {bot_login: example-org-agent, codeowners: [example-owner]}
 roles:
   posture: {security: critical}
   required:
