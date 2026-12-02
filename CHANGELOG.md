@@ -5,6 +5,14 @@ entry of the released version at the top of the GitHub release, above the list o
 
 ## [Unreleased]
 
+### Added
+
+- `/tld:open <what to do>` opens the plan gate for the session without a plan, for an operational or one-off task (a branch delete through git-ops, a clone, an issue). The hook cannot tell a typed prompt from a scheduled task's stored prompt, so the rule is "a prompt that starts with `/tld:open`". The runtime map has a `gh api` (REST) form for each GitHub action, for sessions without the GitHub MCP tools (#115).
+
+### Changed
+
+- The plan gate opens for every tld command and skill except `ask` and `runtime`, not only the plan-starting ones. In a closed session `git checkout <ref>` and `git checkout -b <new> [<start>]` are allowed when the one word named is plainly a ref and not a path. The gate's context sentence and deny text no longer say that every writing command is forbidden: work outside the repository is not blocked, and a prompt that starts with `/tld:open` opens the session without a plan (#115).
+
 ## [2.0.0] - 2026-11-30
 
 ### Added

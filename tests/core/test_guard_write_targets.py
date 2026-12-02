@@ -53,3 +53,7 @@ def test_unparseable_command_yields_nothing(tmp_path):
 def test_too_many_paths_raises(tmp_path):
     with pytest.raises(_writes.TooManyPaths):
         targets(tmp_path, "touch " + "{a,b}" * 7)
+
+
+def test_git_checkout_of_a_name_still_yields_the_name(tmp_path):
+    assert targets(tmp_path, "git checkout main") == ["main"]

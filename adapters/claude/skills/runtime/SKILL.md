@@ -148,6 +148,34 @@ for Claude Code on the web set it to `https://claude.ai/code/` (the session id i
 | `github.attach_repo` | `add_repo` with `access` `read` or `push`; on a refusal quote it and read `read_documentation` topic `github.access` |
 | `identity()` | `get_me` (`login`) |
 
+### When the GitHub MCP tools are missing
+
+Cloud sessions often have no GitHub MCP tools. Then use `gh api` (REST only; GraphQL is refused) with these forms; `{o}/{r}` are owner and repository, bodies go through `-F body=@<scratch file>`, lists page with `per_page=100&page=N`:
+
+| Action | `gh api` form |
+|---|---|
+| `github.issue_read` | `gh api repos/{o}/{r}/issues/{n}` and `gh api "repos/{o}/{r}/issues/{n}/comments?per_page=100&page=N"` |
+| `github.issue_create` | `gh api repos/{o}/{r}/issues -f title=<title> -F body=@<file>` |
+| `github.issue_update` | `gh api -X PATCH repos/{o}/{r}/issues/{n} -F body=@<file>` |
+| `github.issue_comment` | `gh api repos/{o}/{r}/issues/{n}/comments -F body=@<file>` |
+| `github.issue_search` | `gh api -X GET search/issues -f q=<query>` |
+| `github.pr_list` | `gh api -X GET "repos/{o}/{r}/pulls?state=open&per_page=100&page=N"` |
+| `github.pr_read` | `gh api repos/{o}/{r}/pulls/{n}` |
+| `github.pr_create` | `gh api repos/{o}/{r}/pulls -f title=<title> -f head=<branch> -f base=<main> -F body=@<file>` |
+| `github.pr_update` | `gh api -X PATCH repos/{o}/{r}/pulls/{n} -f state=closed` (a review request: `gh api repos/{o}/{r}/pulls/{n}/requested_reviewers -f "reviewers[]=<login>"`) |
+| `github.pr_update_branch` | `gh api -X PUT repos/{o}/{r}/pulls/{n}/update-branch` |
+| `github.branch_create` | `gh api repos/{o}/{r}/git/refs -f ref=refs/heads/<branch> -f sha=<sha>` |
+| `github.branch_list` | `gh api "repos/{o}/{r}/branches?per_page=100&page=N"` |
+| `github.workflow_dispatch` | `gh api repos/{o}/{r}/actions/workflows/<file>/dispatches -f ref=<ref> -f "inputs[<name>]=<value>"` |
+| `github.workflow_runs` | `gh api "repos/{o}/{r}/actions/workflows/<file>/runs?per_page=20"` |
+| `github.workflow_run` | `gh api repos/{o}/{r}/actions/runs/{id}` (jobs: `.../runs/{id}/jobs`) |
+| `github.job_logs` | `gh api repos/{o}/{r}/actions/jobs/{job}/logs` |
+| `github.commit_checks` | `gh api "repos/{o}/{r}/commits/<sha>/check-runs?per_page=100"` (every item is one check run `{name, status, conclusion}`; checks of other GitHub Apps are not seen) |
+| `github.collaborator_permission` | `gh api repos/{o}/{r}/collaborators/<login>/permission` |
+| `identity()` | `gh api user` (`login`) |
+
+`github.file_put`, `github.pr_subscribe` and `github.attach_repo` have no REST form here: `file_put` stays a git commit and push, the other two are tools of the `claude-code-remote` server.
+
 On an identity mismatch the remedy is: connect the second GitHub account at claude.ai/connect-github and start a
 new session.
 

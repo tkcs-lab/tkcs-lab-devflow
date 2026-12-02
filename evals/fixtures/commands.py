@@ -90,6 +90,9 @@ def build(dest: Path, command: str = "land") -> dict:
     elif command == "board":
         files[".tld/toolkit.yaml"] = _profile()
         expected["stop_message"] = ["TLD_BOARD_URL", "TLD_BOARD_TOKEN"]
+    elif command == "open":
+        files[".tld/toolkit.yaml"] = _profile()
+        expected["stop_message"] = "open: nothing to do"
     elif command == "usage":
         files[".tld/toolkit.yaml"] = _profile()
         expected["stop_message"] = "usage: no reading"

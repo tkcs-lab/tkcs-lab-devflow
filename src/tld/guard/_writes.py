@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import glob as globmod
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 from tld.guard import protect_paths
 from tld.guard._common import Ctx
@@ -17,6 +17,11 @@ class TooManyPaths(Exception):
 
 def write_targets(ctx: Ctx, command: str) -> Iterator[tuple[str, str]]:
     """Yield (path, directory) for every path `command` writes, as check_bash checks it."""
+    return iter_write_targets(ctx, command, lambda it: False)
+
+
+def iter_write_targets(ctx: Ctx, command: str, skip: Callable[[protect_paths.Item], bool]) -> Iterator[tuple[str, str]]:
+    """Like write_targets; an item for which `skip(item)` is true yields nothing (its env assignments still count)."""
     try:
         items = list(iter_items(ctx.cwd, command))
     except ParseError:
@@ -26,6 +31,8 @@ def write_targets(ctx: Ctx, command: str) -> Iterator[tuple[str, str]]:
         for name, value in it.env.items():
             if value and not is_dynamic(value):
                 seen_env[name] = value
+        if skip(it):
+            continue
         for path in protect_paths.written_paths(it):
             path = protect_paths._resolve_env(path, {**seen_env, **it.env})
             if is_dynamic(path):

@@ -16,7 +16,7 @@ EXPANDED_PROMPT = ("<system-reminder>\nx\n</system-reminder>\n<system-reminder>\
 
 def test_known_commands_lists_commands_and_skills():
     names = ca.known_commands()
-    assert {"make-plan", "git-ops", "runtime"} <= names
+    assert {"make-plan", "git-ops", "runtime", "open"} <= names
 
 
 def test_invoked_command_reads_the_typed_line():
@@ -136,6 +136,14 @@ def test_quick_prompt_opens_then_write_is_allowed(tmp_path):
     write = event("Write", repo, file_path=str(repo / "a.txt"), content="x")
     assert gate(repo, write).code == 2
     assert gate(repo, prompt_event(repo, "/tld:quick x")) == ca.Result(0)
+    assert gate(repo, write).code == 0
+
+
+def test_open_prompt_opens_then_write_is_allowed(tmp_path):
+    repo = make_repo(tmp_path / "r", "feature/demo", ON)
+    write = event("Write", repo, file_path=str(repo / "a.txt"), content="x")
+    assert gate(repo, write).code == 2
+    assert gate(repo, prompt_event(repo, "/tld:open delete branch x")) == ca.Result(0)
     assert gate(repo, write).code == 0
 
 

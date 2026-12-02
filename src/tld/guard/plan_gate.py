@@ -15,21 +15,30 @@ from pathlib import Path
 from tld.dod.gate import state_dir
 from tld.guard import _writes, markers, protect_paths
 from tld.guard._common import Ctx, ProfileError, gate_enabled
+from tld.guard._shell import is_dynamic
 
 NAME = "plan-gate"
-OPENING = ("make-plan", "implement", "review", "setup", "migrate", "land", "deps", "upstream", "questions", "docs", "repo-admin", "release", "spec", "sysml", "quick")
+OPENING = ("make-plan", "implement", "review", "setup", "migrate", "land", "deps", "upstream", "questions", "docs", "repo-admin", "release", "spec", "sysml", "quick", "git-ops", "dod", "ci", "board", "usage", "open")
 CONTENT_WRITES = ("push_files", "create_or_update_file", "delete_file")   # GitHub MCP tools that write files
 SESSION_TTL_SECONDS = 24 * 3600
 WORKER_COMMAND = "tld guard allow-" + "plan"   # in an /implement worker brief; split so the deny text path never names it
 
 WORKER_TOKEN = re.compile(r"(?m)^tld-worker: \S")   # first line of an /implement worker brief
 
-PROMPT_CONTEXT = ("tld plan-gate: this session has no plan. Answer or research only; do not edit files or run commands "
-                  "that write. If the message asks for a change, restate it in one or two sentences and propose "
-                  "/tld:make-plan. The tld:ask skill describes how.")
+PROMPT_CONTEXT = ("tld plan-gate: this session has no plan, so writes to files inside this repository are denied. "
+                  "Answering, research, read-only commands and work outside the repository (a clone elsewhere, a "
+                  "remote branch, an issue) are not blocked by this gate. If the message asks for a change to the "
+                  "repository, restate it in one or two sentences and propose /tld:make-plan (or /tld:quick for a "
+                  "small change); a prompt that starts with /tld:open opens this session without a plan. The tld:ask "
+                  "skill describes how.")
 DENY = ("blocked: {what} would change the repository, but this session was not started with a tld command, so there "
         "is no plan. Do not retry and do not look for another way to write. Tell the user what you would change and "
-        "suggest /tld:make-plan. The tld:ask skill describes how.")
+        "suggest /tld:make-plan (or /tld:open if the user wants to proceed without a plan). The tld:ask skill "
+        "describes how.")
+
+CHECKOUT_FLAGS = {"-q", "--quiet", "-f", "--force", "-b", "-B", "--orphan", "-t", "--track", "--no-track", "-d",
+                  "--detach", "-m", "--merge", "--guess", "--no-guess", "--progress", "--no-progress"}
+CHECKOUT_VALUE_OPTS = {"-b", "-B", "--orphan", "--conflict", "--pathspec-from-file"}
 
 
 def enabled(ctx: Ctx) -> bool:
@@ -77,6 +86,24 @@ def _counts(ctx: Ctx, path: str, here: str) -> bool:
     return any(rel != ".git" and not rel.startswith(".git/") for rel in protect_paths.relative(ctx, path, here))
 
 
+def _branch_switch(it) -> bool:
+    """`git checkout <ref>` and `git checkout -b <new> [<start>]` where the one word named is plainly a ref."""
+    git = it.git
+    if git is None or git.sub != "checkout" or "--" in git.args:
+        return False
+    if any(op in protect_paths.WRITE_OPS and t for op, t in it.redirects):
+        return False
+    pos, opts = protect_paths.parse_args(git.args, CHECKOUT_VALUE_OPTS)
+    if any(name not in CHECKOUT_FLAGS for name, _ in opts) or len(pos) > 1:
+        return False
+    if not pos:
+        return True
+    word = pos[0]
+    if is_dynamic(word) or any(ch in word for ch in "*?[{:\\"):
+        return False
+    return not os.path.lexists(os.path.join(it.dir, os.path.expanduser(word)))
+
+
 def _target(ctx: Ctx) -> str | None:
     """What the action would write inside the repository ("writing `x`" and so on); None when nothing."""
     a = ctx.action
@@ -85,7 +112,7 @@ def _target(ctx: Ctx) -> str | None:
             return f"writing `{a.path}`"
     elif a.kind == "shell":
         try:
-            for path, here in _writes.write_targets(ctx, a.command or ""):
+            for path, here in _writes.iter_write_targets(ctx, a.command or "", _branch_switch):
                 if _counts(ctx, path, here):
                     return f"a command that writes `{path}`"
         except _writes.TooManyPaths as exc:
