@@ -33,3 +33,6 @@ release:
   environment: tld-release
 workflows:
   - template: land
+profile:
+  base: tkcs-lab/.github/tld/profile-base.yaml
+  pin: 173560eb6197da65f362f78504178425b7a771d3
