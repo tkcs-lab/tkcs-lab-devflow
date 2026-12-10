@@ -1,0 +1,14 @@
+{
+  "model": "bifrost/ollama/REPLACE_WITH_LOCAL_MODEL",
+  "small_model": "bifrost/ollama/REPLACE_WITH_LOCAL_MODEL",
+  "provider": {
+    "bifrost": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Bifrost",
+      "options": {"baseURL": "http://127.0.0.1:8080/openai"},
+      "models": {
+        "ollama/REPLACE_WITH_LOCAL_MODEL": {"tool_call": true}
+      }
+    }
+  }
+}
