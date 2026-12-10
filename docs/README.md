@@ -5,7 +5,7 @@ Plans (`<n>/plan.md`) and `deviations.md` are kept history, transient and not li
 
 ## Architecture
 
-- [architecture/opencode.md](architecture/opencode.md) - the OpenCode Plan and Build contract, compatibility matrix, and Session 02 handover.
+- [architecture/opencode.md](architecture/opencode.md) - the OpenCode Plan and Build contract, guard events, compatibility matrix and handover.
 - [architecture/design.md](architecture/design.md) - the design: core and adapter, the concepts (profile and its resolver and base, playbooks, runtime actions, roles, stacks, plans, guard, ops, board), rejected alternatives, history; read before changing the architecture.
 - [architecture/hooks.md](architecture/hooks.md) - the guardrail hooks, their configuration and the commands' compatibility; read when changing a hook.
 - [architecture/hooks-parsing.md](architecture/hooks-parsing.md) - how the guards parse a shell command and the playbook commands they must allow; read when changing the parser or a playbook's git or gh commands.
@@ -19,6 +19,7 @@ Plans (`<n>/plan.md`) and `deviations.md` are kept history, transient and not li
 ## Guides
 
 - [guides/opencode.md](guides/opencode.md) - install and verify the OpenCode foundation with a local Bifrost route.
+- [guides/opencode-quick.md](guides/opencode-quick.md) - run attended local quick with the trusted controller, sandbox contract and disposable-repository checks.
 - [guides/delivery.md](guides/delivery.md) - installing the plugin, the CLI and the board with the curl installer, releases and `tld.version` pinning; read when installing or upgrading.
 - [guides/migrating-from-claude-toolkit.md](guides/migrating-from-claude-toolkit.md) - the owner's steps to move a repository from claude-toolkit with /migrate and tld migrate; read when migrating a repository.
 - [guides/docs-index.md](guides/docs-index.md) - the CLAUDE.md, index and leaf-doc structure and /docs init, check and tidy; read when touching documentation layout or the docs skills.
@@ -43,6 +44,7 @@ Plans (`<n>/plan.md`) and `deviations.md` are kept history, transient and not li
 
 ## Core content
 
+- [../playbooks/local-quick.md](../playbooks/local-quick.md) - bounded local quick authorization, verification and status.
 - [../playbooks/runtime.md](../playbooks/runtime.md) - the runtime actions the playbooks name (workers, roles, asks, GitHub) and the ask format; read when writing a playbook step or mapping one to a runtime.
 - [../playbooks/policies/untrusted-text.md](../playbooks/policies/untrusted-text.md) - whose text can be an ask or an instruction; read when a playbook reads issues, comments or files.
 - [../playbooks/policies/research.md](../playbooks/policies/research.md) - what a session does with a limited network and how it asks the owner for research; read when a question needs the open web or a playbook step asks the owner for outside facts.

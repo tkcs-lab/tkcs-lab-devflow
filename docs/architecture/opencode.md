@@ -4,14 +4,16 @@ Session 01 supports attended inspection and planning through the Linux launcher 
 [`adapters/opencode/`](../../adapters/opencode/). The Python core, profile resolution, and neutral playbooks
 remain the shared interfaces. The Claude plugin keeps its own runtime mapping, packaging, and hooks. This
 adapter is distributed through the toolkit checkout. The core wheel and Claude installer remain separate.
-Run tld commands, including profile validation, from the original checkout outside OpenCode.
+Session 02 adds a separate attended Build quick controller. Run installation and profile validation
+from the original checkout outside OpenCode.
 
 ## Release and lifecycle
 
 The exact supported CLI release is **1.19.6**. The contract targets the native terminal interface with the v1
 `agent`, `permission`, and `provider` configuration accepted by that binary. OpenCode also ships parallel v2
 surfaces. Its v2 configuration compatibility conversion and event types differ from the v1 plugin and session
-interfaces. This adapter makes no SDK, plugin, event-stream, or hook dependency. The version check accepts
+interfaces. The read-only launcher has no plugin dependency. Quick uses only the pinned v1 pre-action and
+post-action plugin events. The version check accepts
 exactly `1.19.6`, including neither another v1 release nor a `2.x` CLI. Changing the pin requires rechecking
 actual config resolution, permissions, and provider requests.
 
@@ -54,11 +56,11 @@ Native is a pinned OpenCode feature. Mapped is an attended or optional fallback 
 Deferred needs follow-up enforcement and tests. Unsupported is outside this launch path. A playbook step that
 requires a contract the mapping cannot supply must report the block.
 
-| OpenCode capability or tld action | Status | Session 01 behavior |
+| OpenCode capability or tld action | Status | Runtime behavior |
 | --- | --- | --- |
-| Plan and Build selection | Native | Operator selects the primary agent. Both remain read-only for implementation. |
+| Plan and Build selection | Native | The inspection launcher keeps both read-only. The attended quick controller selects Build for scoped edits. |
 | Repository inspection | Native | Read and search are available through the tool policy. |
-| `ask_human` | Mapped | Native Question or chat for the attending operator. Steps that require a board ask, durable answers or an authenticated owner stop. |
+| `ask_human` | Mapped | Native Question for the attending operator. Quick records its two decisions locally. Central-board asks stop. |
 | `notify_human` | Mapped | Current attended reply only. No background delivery. |
 | `environment_name` | Mapped | The optional name is unavailable. |
 | `read_usage` | Mapped | Account-wide utilization is unavailable. |
@@ -68,40 +70,74 @@ requires a contract the mapping cannot supply must report the block.
 | `stop_worker` | Deferred | Requires the worker implementation. |
 | `wait_for_workers` | Deferred | Requires wake, timer and worker lifecycle tests. |
 | `check_in` | Deferred | Requires wake, timer and worker lifecycle tests. |
-| `run_role` | Deferred | Shared cards are references. A required role needs a fresh review context and a verified report. |
+| `run_role` | Mapped | Quick starts a fresh read-only process per supported role and verifies its report. Unsupported required roles block. |
 | `run_helper` | Deferred | A read-only fresh context is not dispatched. |
 | `schedule_wakeup` | Deferred | No timer or re-entry driver. |
 | `watch_command` | Deferred | No shell execution, background watcher or exit callback. |
-| `github.issue_read` | Unsupported | Operator handoff. |
-| `github.issue_create` | Unsupported | Operator handoff. |
+| `github.issue_read` | Mapped | Quick reads an explicitly named open issue after checking its author. |
+| `github.issue_create` | Mapped | The controller can create one tracking issue after native approval. |
 | `github.issue_update` | Unsupported | Operator handoff. |
 | `github.issue_comment` | Unsupported | Operator handoff. |
 | `github.issue_search` | Unsupported | Operator handoff. |
 | `github.pr_list` | Unsupported | Operator handoff. |
-| `github.pr_read` | Unsupported | Operator handoff. |
-| `github.pr_create` | Unsupported | Operator handoff. |
-| `github.pr_update` | Unsupported | Operator handoff. |
+| `github.pr_read` | Mapped | Quick reads its PR to verify the reported head and open state. |
+| `github.pr_create` | Mapped | Only the controller can open the run's one verified PR. |
+| `github.pr_update` | Mapped | The controller requests the configured code owners' review. |
 | `github.pr_update_branch` | Unsupported | Operator handoff. |
 | `github.pr_subscribe` | Unsupported | No PR event subscription. |
-| `github.branch_create` | Unsupported | Operator handoff. |
+| `github.branch_create` | Mapped | The controller creates one local feature ref, then pushes the exact verified commit. |
 | `github.file_put` | Unsupported | Operator handoff. |
 | `github.branch_list` | Unsupported | Operator handoff. |
 | `github.workflow_dispatch` | Unsupported | Operator handoff. |
 | `github.workflow_runs` | Unsupported | Operator handoff. |
 | `github.workflow_run` | Unsupported | Operator handoff. |
 | `github.job_logs` | Unsupported | Operator handoff. |
-| `github.commit_checks` | Unsupported | Operator handoff. |
-| `github.collaborator_permission` | Unsupported | Operator handoff. |
+| `github.commit_checks` | Mapped | The controller reads check runs and commit statuses for the exact published head. |
+| `github.collaborator_permission` | Mapped | The controller checks the tracking issue author's permission. |
 | `github.attach_repo` | Unsupported | Operator handoff. |
-| `identity` | Unsupported | There is no authenticated GitHub identity. |
+| `identity` | Mapped | The controller verifies the trusted profile's scoped write account. OpenCode has no GitHub credentials. |
 | `show_human` | Unsupported | The operator receives text in the terminal. |
 | `secrets_help` | Unsupported | This profile takes no credential inputs. |
 
-## Session 02 handover
+## Quick authority and lifecycle
 
-Start with the exact installed configuration, version check, and effective-permission and local-gateway tests
-in `tests/adapters/opencode/`. Keep the read-only tests when adding enforcement. Verify v1 or v2 interception
-and approval semantics against a pin before using them. Define what authorizes a transition to implementation
-and how it stays bound to the repository, branch and approved plan. Exercise denied paths, role and worker
-lifecycle, GitHub gates, and failure handling on disposable repositories before exposing enforced quick or
-implement commands. Follow the [installation guide](../guides/opencode.md) for reproducible checks and their scope.
+The controller is an attended implementation of [the local quick playbook](../../playbooks/local-quick.md).
+It compares the advertised origin default branch with the profile at that exact commit, resolves the cached
+pinned base and fixes the approved path list before launch. The worker sees a disposable archive. The controller
+owns the original checkout, the Git object store for publication, the status file and the scoped GitHub identity.
+
+The primary session must complete the controller's exact native scope question. The bridge pairs the before and
+after events using the runtime's session and call IDs and checks the structured answer. Approval binds the
+repository, base SHA, feature branch, tracking issue, session, expiry and exact file paths. The authorization is
+held in the controller and closes on Finish, Stop or expiry. The answer to a different question, prose in a
+prompt, a branch switch and a child session confer no authority. The controller requires a clean runtime exit
+after the native Finish decision before importing any content for publication.
+
+The central board and Claude gates keep their existing behavior. Quick uses a private, per-run local status file
+from preflight through CI. It refuses to run with central board environment variables set. It uses no shared
+session marker, plan marker, DoD exemption or board bypass. The controller checks the complete proposed diff,
+runs fast verification and DoD, and requires fresh reports from the applicable roles. It allows one in-scope fix
+round. Unsupported required roles, policy rows or verification failures block publication.
+
+### Pinned event coverage
+
+| Surface | Handling |
+| --- | --- |
+| Native `write` and `edit` | Before-hook maps the absolute path and proposed text to a neutral write. Direct edits require the scoped grant. Full file content is rescanned before import, including text assembled by multiple edits. |
+| Native `bash` | Before-hook maps a Bash event, if presented, to a neutral shell action. Native policy disables Bash for quick. The grant never authorizes shell effects. |
+| Native `apply_patch`, custom tools, MCP and task | Patch and unexpected tool names fail closed. Native task delegation and remote tools are disabled. New runtime tools require explicit review before enablement. |
+| Native `question` | Before-hook pairs the exact approval and Finish prompts with successful after-hook replies. Missing, rejected, stale or mismatched approval leaves the run unpublishable. Other questions after approval can inform the session. |
+| Git and GitHub | Available only to the controller. It applies the neutral Git and GitHub shell guards and uses fixed request shapes for tracking, feature push, PR creation, review requests and status reads. Workers have no GitHub tools. |
+| Plugin error or missing hook | A malformed event, non-allow verdict, transport failure or timeout aborts the tool when the plugin is active. OpenCode can proceed without a plugin that failed to load. Absent paired native decisions, the controller refuses all publication. |
+
+The hooks see named tool actions. They cannot mediate TUI shell and command-template shell routes, runtime
+internals, side effects of verifiers or subprocesses, or another process that shares the worker's privileges.
+The config disables the interactive shell, formatter, LSP, task delegation and external tools. Verification
+commands run in a separate sandbox on a disposable copy. The controller imports only checked text at approved
+paths. OS isolation protects the machine and other files, and GitHub protects repository state.
+
+## Next-session handover
+
+Keep the pinned bridge test and the unchanged Claude and read-only tests when extending the runtime. Wider plan
+implementation still needs trusted plan approval, worker lifecycle and cancellation, and board and role contracts.
+Before enabling quick on a workstation, complete the [disposable-repo checklist](../guides/opencode-quick.md).

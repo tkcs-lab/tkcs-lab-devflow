@@ -4,6 +4,8 @@
 # "Tests") and the survivors pinned by tests/core/test_guard_mutations.py, ported to src/tld, plus a few more.
 # tests/core/test_mutants_file.py keeps this list in step with the code.
 tests:
+  src/tld/guard/quick.py:
+  - tests/adapters/opencode/test_quick.py
   src/tld/guard/no_merge.py:
   - tests/core/test_hook_no_merge.py
   - tests/core/test_guard_mutations.py
@@ -1241,3 +1243,13 @@ mutants:
   why: "derive_logins accepts an owner login that is not a plain login (killed by test_derive_logins)"
   old: "if LOGIN_RE.fullmatch(owner):"
   new: "if owner:"
+- id: QK1
+  file: src/tld/guard/quick.py
+  why: a child session cannot inherit the primary session's write grant
+  old: 'if not self.issue or action.session_id != self.session or time.monotonic() >= self.expires:'
+  new: 'if not self.issue or time.monotonic() >= self.expires:'
+- id: QK2
+  file: src/tld/guard/quick.py
+  why: quick scopes apply the neutral action guards before rejecting invisible side effects
+  old: 'guards = (no_merge, no_force_push, no_git_tag, protect_paths, secret_scan)'
+  new: 'guards = (no_force_push, no_git_tag, protect_paths, secret_scan)'

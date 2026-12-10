@@ -1,4 +1,4 @@
-# Install the OpenCode foundation on Linux
+# Install the read-only OpenCode launcher on Linux
 
 Keep a reviewed checkout of this toolkit available. The installer uses Python 3.11+ and takes an existing
 OpenCode **1.19.6** executable. Acquire that exact version from the [upstream release](https://github.com/anomalyco/opencode/releases/tag/v1.19.6)
@@ -67,3 +67,5 @@ OPENCODE_TEST_BINARY=/absolute/path/to/opencode .venv/bin/python -m pytest tests
 Set up the test environment as described in [Contributing](../../CONTRIBUTING.md#setup).
 The installer and matrix tests also run with a fake executable. The integration tests are reported as skipped
 when `OPENCODE_TEST_BINARY` is absent and fail if it names an incompatible binary.
+
+For attended implementation, use the separate [local quick controller](opencode-quick.md).
