@@ -13,6 +13,8 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
+# The toolkit checkout can also be the project selected for inspection.
+sys.dont_write_bytecode = True
 from gateway import local_gateway
 
 

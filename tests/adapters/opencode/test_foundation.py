@@ -5,6 +5,7 @@ import fnmatch
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -106,8 +107,25 @@ def test_empty_committed_tree_reaches_runtime_check(tmp_path, fake_binary):
                     "commit", "--allow-empty", "-qm", "fixture"], check=True)
     root = tmp_path / "config"
     assert adapter(fake_binary, root, "install").returncode == 0
-    result = adapter(fake_binary, root, "check", "--project", project, "--model-config", SAMPLE)
+    # This fake runtime checks that it is reached. It never uses the search executable.
+    ripgrep = tmp_path / "rg"
+    ripgrep.write_text("#!/bin/sh\nexit 98\n")
+    ripgrep.chmod(0o700)
+    env = {**os.environ, "PATH": os.pathsep.join((str(tmp_path), os.defpath))}
+    result = adapter(fake_binary, root, "check", "--project", project, "--model-config", SAMPLE, env=env)
     assert result.returncode == 97, result.stderr  # The fake binary returns 97 after its version check.
+
+
+def test_preview_leaves_the_toolkit_checkout_untouched(tmp_path, fake_binary):
+    checkout = tmp_path / "toolkit" / "adapters" / "opencode"
+    shutil.copytree(ADAPTER, checkout, ignore=shutil.ignore_patterns("__pycache__"))
+    original = {path.relative_to(checkout) for path in checkout.rglob("*")}
+    env = {key: value for key, value in os.environ.items() if key != "PYTHONDONTWRITEBYTECODE"}
+    result = subprocess.run([sys.executable, checkout / INSTALLER.name, "--opencode", fake_binary,
+                             "--config-root", tmp_path / "config", "install", "--dry-run"],
+                            capture_output=True, text=True, env=env, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert {path.relative_to(checkout) for path in checkout.rglob("*")} == original
 
 
 @pytest.mark.parametrize(("case", "diagnostic"), [
