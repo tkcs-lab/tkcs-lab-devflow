@@ -5,6 +5,7 @@ Plans (`<n>/plan.md`) and `deviations.md` are kept history, transient and not li
 
 ## Architecture
 
+- [architecture/opencode.md](architecture/opencode.md) - the OpenCode Plan and Build contract, compatibility matrix, and Session 02 handover.
 - [architecture/design.md](architecture/design.md) - the design: core and adapter, the concepts (profile and its resolver and base, playbooks, runtime actions, roles, stacks, plans, guard, ops, board), rejected alternatives, history; read before changing the architecture.
 - [architecture/hooks.md](architecture/hooks.md) - the guardrail hooks, their configuration and the commands' compatibility; read when changing a hook.
 - [architecture/hooks-parsing.md](architecture/hooks-parsing.md) - how the guards parse a shell command and the playbook commands they must allow; read when changing the parser or a playbook's git or gh commands.
@@ -17,6 +18,7 @@ Plans (`<n>/plan.md`) and `deviations.md` are kept history, transient and not li
 
 ## Guides
 
+- [guides/opencode.md](guides/opencode.md) - install and verify the OpenCode foundation with a local Bifrost route.
 - [guides/delivery.md](guides/delivery.md) - installing the plugin, the CLI and the board with the curl installer, releases and `tld.version` pinning; read when installing or upgrading.
 - [guides/migrating-from-claude-toolkit.md](guides/migrating-from-claude-toolkit.md) - the owner's steps to move a repository from claude-toolkit with /migrate and tld migrate; read when migrating a repository.
 - [guides/docs-index.md](guides/docs-index.md) - the CLAUDE.md, index and leaf-doc structure and /docs init, check and tidy; read when touching documentation layout or the docs skills.
