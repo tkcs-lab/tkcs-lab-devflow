@@ -141,7 +141,7 @@ def install(path, expected, dry_run):
     print(f"OpenCode {VERSION} contract installed at {path}")
 
 
-def project_snapshot(project, home, env):
+def project_snapshot(project, home, env, *, tree="HEAD", preserve_modes=False):
     # OpenCode writes project metadata into a discovered Git directory. Give it only committed text and
     # assets, with no access through checkout symlinks, and keep the original Git metadata out of its view.
     git = shutil.which("git", path=os.defpath)
@@ -150,7 +150,7 @@ def project_snapshot(project, home, env):
     snapshot = home / "project"
     snapshot.mkdir()
     with tempfile.TemporaryFile(dir=home) as archive:
-        result = subprocess.run([git, "-C", project, "archive", "--format=tar", "HEAD^{tree}"], env=env,
+        result = subprocess.run([git, "-C", project, "archive", "--format=tar", f"{tree}^{{tree}}"], env=env,
                                 stdout=archive, stderr=subprocess.PIPE, timeout=120)
         if result.returncode:
             raise ValueError("--project must be a Git checkout with an archivable HEAD commit")
@@ -166,6 +166,8 @@ def project_snapshot(project, home, env):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with files.extractfile(entry) as source, target.open("xb") as output:
                     shutil.copyfileobj(source, output)
+                if preserve_modes:
+                    target.chmod(0o755 if entry.mode & 0o111 else 0o644)
     return snapshot
 
 
