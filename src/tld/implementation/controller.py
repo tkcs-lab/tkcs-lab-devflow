@@ -398,7 +398,7 @@ class Implementation:
             plan = self.repo.files(catalog, {self.plan_path}).get(self.plan_path)
             if plan != File(0o644, self.candidate["plan"].encode()):
                 raise Blocked("the final plan blob differs from the approved plan")
-            checks = finish.structural_checks(self.workers, head, self.data, self.candidate, self.tool)
+            checks = finish.structural_checks(self.workers, self.base, head, self.data, self.candidate, self.tool)
             entry["structural"] = checks
             self.ledger.save()
             if any(row.get("errors") for row in checks):

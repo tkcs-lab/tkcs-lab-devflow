@@ -304,6 +304,10 @@ def test_retirement_archives_sysml_and_validates_specs_in_the_offline_runner(exe
     (spec_folder / "proposal.md").write_text("Fixture spec change\n")
     files = {path.relative_to(project).as_posix(): path.read_text()
              for folder in (sysml_folder, spec_folder) for path in folder.rglob("*") if path.is_file()}
+    for ident in ("local-plan", "other-local-plan"):
+        archived = project / f"openspec/changes/archive/2026-01-01-{ident}"
+        archived.mkdir(parents=True)
+        (archived / "proposal.md").write_text("Previously archived proposal\n")
     git(project, "add", "sysml", "openspec")
     git(project, "commit", "-qm", "approved changes")
     base = git(project, "rev-parse", "HEAD")
@@ -314,7 +318,7 @@ import sys
 from pathlib import Path
 if sys.argv[1:] == ['archive', 'local-plan', '--yes']:
     dest = Path('openspec/changes/archive')
-    dest.mkdir()
+    dest.mkdir(exist_ok=True)
     Path('openspec/changes/local-plan').rename(dest / '2026-12-11-local-plan')
 else:
     assert sys.argv[1:] == ['validate', '--all', '--strict', '--no-interactive']
@@ -332,7 +336,7 @@ else:
         assert any(row.path == "sysml/model/core.sysml" and b"New part" in row.after.data for row in delta)
         assert any(row.path.startswith("sysml/changes/archive/") for row in delta)
         head = repo.stage(base, delta, "retire specification and model")
-        assert [row["check"] for row in finish.structural_checks(workers, head, data, {"files": files}, argv)] == [
+        assert [row["check"] for row in finish.structural_checks(workers, base, head, data, {"files": files}, argv)] == [
             "OpenSpec archive and validation", "SysML archive, model and render"]
         with pytest.raises(Blocked, match="outside the approved retirement scope"):
             finish.retire(workers, base, SimpleNamespace(touches=["openspec/**"]), data,

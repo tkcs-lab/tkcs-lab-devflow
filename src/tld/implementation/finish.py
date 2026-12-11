@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from argparse import Namespace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -45,10 +46,11 @@ def retire(workers, commit, phase, data, record, tool):
     return checked_changes(before, after, paths, repo.profile)
 
 
-def structural_checks(workers, head, data, candidate, tool):
+def structural_checks(workers, base, head, data, candidate, tool):
     repo = workers.repo
     docs = repo.profile["docs"]
     checks = []
+    baseline = repo.catalog(base)
     with TemporaryDirectory(prefix="tld-final-") as directory:
         tree = Path(directory) / "tree"
         files = repo.files(repo.catalog(head), None)
@@ -61,8 +63,11 @@ def structural_checks(workers, head, data, candidate, tool):
             archive = f"{folder}/changes/archive/"
             if (tree / source).exists():
                 raise Blocked(f"the active {folder} change was not retired")
+            name = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}-" + re.escape(ident))
+            old_archives = {path.removeprefix(archive).split("/", 1)[0]
+                            for path in baseline if path.startswith(archive)}
             destinations = [path for path in (tree / archive).iterdir()
-                            if path.name.endswith("-" + ident) and path.is_dir()]
+                            if name.fullmatch(path.name) and path.name not in old_archives and path.is_dir()]
             if len(destinations) != 1:
                 raise Blocked(f"expected exactly one retired {folder} change")
             for path, text in candidate["files"].items():
