@@ -207,13 +207,18 @@ def _restore(root: Path, path: str, old: str | None) -> None:
 
 
 def _cmd_archive(ns: argparse.Namespace, root: Path) -> int:
+    return archive(root, ns.id, _today())
+
+
+def archive(root: Path, ident: str, today: datetime.date) -> int:
+    """Apply a checked model change using the caller's selected archive date."""
     base_files = _model_files(root)
-    composed, model, findings = change.check_change(root, ns.id, base_files)
+    composed, model, findings = change.check_change(root, ident, base_files)
     if findings or model is None:  # `archive_plan` trusts its caller: nothing below runs with a finding
         return _print_findings(findings)
-    plan = change.archive_plan(root, ns.id, _today(), composed, base_files)
+    plan = change.archive_plan(root, ident, today, composed, base_files)
     outputs = dict(zip(OUTPUTS, _render(model)))
-    source = f"{change.CHANGES_DIR}/{ns.id}"
+    source = f"{change.CHANGES_DIR}/{ident}"
     model_paths = {rel: f"{files.MODEL_DIR}/{rel}" for rel in (*plan.write, *plan.delete)}
     for path in (*model_paths.values(), *OUTPUTS, plan.dest):
         files.check_writable(root, path)

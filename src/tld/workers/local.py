@@ -292,7 +292,10 @@ class Controller:
         """Run pinned-profile checks offline. These observations are not a full DoD decision."""
         if gate not in ("fast", "dod"):
             raise Blocked("local verification requires a trusted fast or DoD command list")
-        rows = self.repo.profile["verify"].get(gate, [])
+        return self.verify_commands(commit, gate, self.repo.profile["verify"].get(gate, []), cancel=cancel)
+
+    def verify_commands(self, commit, gate, rows, *, cancel=None):
+        """Execute commands selected by the trusted workflow in fresh offline snapshots."""
         if not rows:
             raise Blocked(f"the trusted profile has no {gate} verification")
         with self._lock:
@@ -309,9 +312,7 @@ class Controller:
                     if cwd != "." and (not canonical_path(cwd) or not (tree / cwd).is_dir()):
                         raise Blocked("verification cwd is missing or unsafe")
                     argv = ("/bin/sh", "-ec", 'cd -- "$1"; exec /bin/sh -ec "$2"', "verify", str(tree / cwd), command)
-                    invocation = Invocation(argv, {"HOME": str(home), "PATH": os.defpath, "LANG": "C.UTF-8",
-                                                   "TMPDIR": str(home), "GIT_ALLOW_PROTOCOL": ""})
-                    outcome = self._sandbox("worker-verify", tree, home, invocation, run.cancel, lambda: None)
+                    outcome = self._offline(tree, home, argv, run)
                     if outcome.state == State.COMPLETED:
                         try:
                             check_inputs(tree, files)
@@ -323,6 +324,22 @@ class Controller:
                 if outcome.state in (State.CANCELLED, State.TIMED_OUT):
                     break
             return tuple(evidence)
+        finally:
+            self._release(run)
+
+    def _offline(self, tree, home, argv, run):
+        invocation = Invocation(argv, {"HOME": str(home), "PATH": os.defpath, "LANG": "C.UTF-8",
+                                       "TMPDIR": str(home), "GIT_ALLOW_PROTOCOL": "",
+                                       "OPENSPEC_TELEMETRY": "0", "CI": "1"})
+        return self._sandbox("worker-verify", tree, home, invocation, run.cancel, lambda: None)
+
+    def offline_command(self, tree, argv):
+        """Run an administrator-selected tool against a disposable controller snapshot."""
+        with self._lock:
+            run = self._register()
+        try:
+            with tempfile.TemporaryDirectory(prefix="tld-offline-") as directory:
+                return self._offline(tree, Path(directory), argv, run)
         finally:
             self._release(run)
 

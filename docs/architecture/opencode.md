@@ -188,7 +188,7 @@ comparison uses current state. If the remote restores the exact original pin, th
 again until it expires. A change to plan or artifact contents requires approval of a new record. The controller must consume the returned candidate
 verbatim and verify the corresponding Git blobs whenever it uses a materialized copy.
 
-## Local execution and Phase 5 handover
+## Local worker execution
 
 The [local execution guide](../guides/opencode-workers.md) describes the Phase 4 APIs and runner contract.
 `open_phase` authenticates the Phase 3 record, independently checks the selected concrete paths, and
@@ -204,13 +204,38 @@ creates candidate Git commits from checked bytes using a temporary index. Worker
 approval or completion status. Required role reports are checked against the assigned role and point.
 Verification runs on independent offline copies and records command exit evidence tied to the candidate SHA.
 
-Phase 5 should reload the approval and check the approved blobs before using any materialized branch.
-Associate lifecycle and evidence records with the approval ID, candidate digest, pinned base, phase and
-assigned scope. Use the existing manifest and command validators before dispatch. Implement dependency and
-manual gates, approved verification commands, scoped adoption with compare-and-swap, final review, DoD and
-GitHub-side checks in the controller. For resume, prove that the branch and its recorded evidence came from
-the controller. Preserve the plan-start gate, the private approval store and human publication decisions.
-Run host isolation canaries before using the layer with credentials or a real repository.
+## Deterministic implementation
+
+The [local implementation controller](../guides/opencode-implement.md) authenticates the planning
+approval and verifies the materialized Git blobs. TLD core owns the dependency scheduler, phase
+states, local ledger, Git integration, final gates and publication state machine. The OpenCode
+adapter provides the existing local runtime, attended confirmations and a guarded GitHub transport.
+
+A wave is selected in manifest order from phases with integrated prerequisites. Explicit read/write
+overlap and path-prefix conflicts prevent concurrency. A human-gated phase runs by itself. Each
+worker gets the wave base and validated literal paths. The controller applies applicable roles and
+fast checks before integrating in manifest order. A proposal can advance from an older wave base
+only when the controller can replay the same bytes and modes over untouched inputs. The integration
+candidate passes fast and approved post-integration checks before compare-and-swap updates the feature
+ref. The controller retains failed proposals and retries once from the latest integrated head.
+
+The controller owns retirement, the deviations file, final verification, role dispatch and the
+publication summary. The worker's final review response supplies a structured qualitative verdict
+and findings. One repair round can address findings assigned to explicit authorized paths, after
+which final gates rerun. Required-role findings without a supported disposition stop for human
+triage. The operator confirms applicable manual evidence and authorizes publication for the final SHA.
+
+The private ledger and approval store are trusted host state. The detached integration worktree holds
+Git metadata. The runtime sees neither of those, the feature checkout, credentials nor other worker
+state. The controller publishes only a guarded non-force update of the final feature ref. It creates
+one PR, records uncertain writes before sending them and checks the exact head on every CI observation.
+It only requests review from trusted human accounts and relies on GitHub rulesets to enforce landing.
+
+The next phase should use the existing approval binding and execution ledger when integrating new
+entry points. Keep worker execution, Git import and human gates in core and runtime bridges in adapters.
+Before broadening support for project steward, board, post-publication repairs or richer role evidence,
+specify and test how each requirement is enforced. Use the fake GitHub seam for deterministic tests
+and keep host isolation and live repository checks separate.
 
 Keep the pinned tests for inspection, Quick and Plan when extending the adapter. Before enabling the local
 controllers, run the disposable-repository checks in the [Quick guide](../guides/opencode-quick.md) and
