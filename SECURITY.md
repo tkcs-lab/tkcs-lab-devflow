@@ -84,6 +84,11 @@ delta and records role and verification evidence before returning a phase propos
 runner enforces filesystem, network and process isolation. Verify that boundary on the intended host
 using disposable repositories before using real credentials. [Runner and verification guide](docs/guides/opencode-workers.md)
 
+The implementation ledger, Git refs and publication credential are controller-only. The controller checks
+each phase's parent and literal paths, verifies integrated commits, and requires attended confirmation
+before a guarded feature push. It binds the PR and CI observations to that exact head. GitHub still applies
+the repository's rules and human review requirements. [Implementation guide](docs/guides/opencode-implement.md)
+
 ## The curl installer
 
 `install.sh` (the curl line in [docs/guides/delivery.md](docs/guides/delivery.md)) downloads the release wheel

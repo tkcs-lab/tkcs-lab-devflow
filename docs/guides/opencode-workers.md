@@ -58,6 +58,9 @@ Reflektor, refactorer and website-maintainer roles stop this route until a contr
 dedicated execution or evidence contracts. A new conditional role requirement triggered by edit-role
 changes also stops the gate.
 
+For a complete approved plan, use the [local implementation controller](opencode-implement.md).
+The single-phase API above also supports isolated proposal checks.
+
 ## Administrator-provisioned runner
 
 The runner uses the [Phase 2 argument layout](opencode-quick.md#os-and-github-setup) with three worker

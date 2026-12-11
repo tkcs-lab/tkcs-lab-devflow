@@ -116,3 +116,5 @@ The controller prints an approval ID on success. Use `--load APPROVAL_ID` with t
 If the advertised base SHA changes, run planning and approval again against the new base. Treat the state
 directory and its key as controller credentials. The [approved-plan contract](../architecture/opencode.md#approved-plan-contract-for-phases-4-and-5)
 defines the implementation entry gate and branch handoff.
+
+Use the [local implementation controller](opencode-implement.md) to execute an approved multi-phase plan.

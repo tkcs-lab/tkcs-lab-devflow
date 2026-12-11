@@ -84,6 +84,26 @@ def _fields(entry, fields):
     return all(isinstance(entry.get(key), str) and entry[key].strip() for key in fields)
 
 
+def _new_spec_purposes(files, slug, tracked):
+    prefix = f"openspec/changes/{slug}/"
+    for path, body in files.items():
+        relative = path.removeprefix(prefix)
+        if (relative == path or not re.fullmatch(r"specs/[^/]+/spec[.]md", relative)
+                or f"openspec/{relative}" in tracked):
+            continue
+        lines = body.splitlines()
+        headings = [i for i, kind in enumerate(summary.scan(lines)) if kind == "heading"]
+        purposes = [index for index, line_number in enumerate(headings) if lines[line_number] == "## Purpose"]
+        if len(purposes) == 1:
+            heading = purposes[0]
+            start = headings[heading] + 1
+            end = headings[heading + 1] if heading + 1 < len(headings) else len(lines)
+            purpose = " ".join(" ".join(lines[start:end]).split())
+            if len(purpose) >= 50:
+                continue
+        raise Invalid("a new OpenSpec capability needs a Purpose of at least 50 characters in its approved delta")
+
+
 def validate(candidate, profile, binding, tracked, guarded):
     plan = candidate["plan"]
     lines = plan.splitlines()
@@ -187,6 +207,8 @@ def validate(candidate, profile, binding, tracked, guarded):
         if profile.get(kind) and not expected and any(manifest.paths_overlap(entry, pattern) for phase in data["phases"]
                                 for entry in phase["touches"] for pattern in manifest.FENCES[field]["paths"]):
             raise Invalid(f"scope touches {kind} paths without a declared change")
+    if binding["spec"]:
+        _new_spec_purposes(candidate["files"], data["spec_change"], tracked)
     return data, acceptance
 
 
