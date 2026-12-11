@@ -6,7 +6,8 @@ the [worker guide](opencode-workers.md). Resolve and cache the trusted profile a
 Use the profile's scoped write identity with GitHub CLI and configure human reviewers through
 `git.codeowners` or `git.owner_login`. Configure Git's author and committer identity in the trusted checkout.
 Keep the pinned runtime and model route from the worker guide. Provide the preinstalled, profile-pinned
-OpenSpec package when the plan declares a specification change.
+OpenSpec package when the plan declares a specification change. A delta that adds a capability
+needs an explicit Purpose, which OpenSpec carries into the generated specification during archive.
 
 Set the worker's literal scope for each approved phase in a JSON file outside the checkout and controller
 state. Use `edit` for explicitly authorized paths, including new files, and `read` for committed context.

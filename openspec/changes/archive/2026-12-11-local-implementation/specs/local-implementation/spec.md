@@ -1,3 +1,7 @@
+## Purpose
+
+Run an approved multi-phase plan with deterministic local scheduling, integration and publication.
+
 ## ADDED Requirements
 
 ### Requirement: Trusted implementation entry

@@ -233,6 +233,7 @@ def test_spec_and_sysml_artifacts_are_validated(repo, tmp_path):
     proposal["files"] = {
         "openspec/changes/local-plan/proposal.md": "## Why\nExpose an example.\n",
         "openspec/changes/local-plan/specs/fixture/spec.md": (
+            "## Purpose\n\nExplain how to display and verify the example capability.\n\n"
             "## ADDED Requirements\n### Requirement: Example\nIt SHALL appear.\n"
             "#### Scenario: Show example\n- **WHEN** opened\n- **THEN** it appears\n"
         ),
@@ -258,6 +259,11 @@ def test_spec_and_sysml_artifacts_are_validated(repo, tmp_path):
             return 0
 
     runtime = Runtime(SimpleNamespace(sandbox=None), tmp_path, None, None)
+    delta_path = "openspec/changes/local-plan/specs/fixture/spec.md"
+    incomplete = {**proposal, "files": {**proposal["files"], delta_path: "## ADDED Requirements\n...\n"}}
+    with pytest.raises(controller.Invalid, match="new OpenSpec capability needs a Purpose"):
+        controller.prepare(incomplete, project, binding, profile, tree, runtime, package)
+
     path, data = controller.prepare(proposal, project, binding, profile, tree, runtime, package)
     assert path == "docs/local-plan/plan.md"
     assert data["sysml_change"] == "local-plan"
