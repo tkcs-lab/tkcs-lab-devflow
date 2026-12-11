@@ -11,9 +11,10 @@ were rejected. The decisions D1 to D14 it cites are recorded in
   (`src/tld/`, `cli/tld`, [cli.md](../reference/cli.md)) and plain-text content: playbooks, roles, checklists,
   stacks and policies. It is neutral about Claude, not about GitHub (D4): issues, pull requests, workflows,
   rulesets and environments are GitHub's.
-- **The adapter** maps the core to one runtime. The only one is Claude Code, `adapters/claude/`: commands,
-  agents, the `runtime` skill, the hook entries and `mcp.json`. A second runtime would add a sibling directory,
-  not change the core.
+- **The adapters** map the core to their runtimes. Claude Code uses `adapters/claude/` for commands, agents,
+  the `runtime` skill, hooks and `mcp.json`. OpenCode uses `adapters/opencode/` for its Linux launcher and
+  attended controllers. Its full-plan controller validates the candidate and binds the operator's approval
+  to the trusted repository and exact plan. See the [OpenCode contract](opencode.md).
 
 The plugin is sourced from the repository root (`.claude-plugin/marketplace.json`, `source: "./"`), so
 `${CLAUDE_PLUGIN_ROOT}` holds the whole core and a command calls `"${CLAUDE_PLUGIN_ROOT}/cli/tld"` directly.

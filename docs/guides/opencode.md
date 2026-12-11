@@ -69,3 +69,49 @@ The installer and matrix tests also run with a fake executable. The integration 
 when `OPENCODE_TEST_BINARY` is absent and fail if it names an incompatible binary.
 
 For attended implementation, use the separate [local quick controller](opencode-quick.md).
+
+## Attended full planning
+
+Use the planning controller from a reviewed toolkit checkout with Python 3.11+, PyYAML and the same model
+configuration as inspection. It supports canonical GitHub HTTPS origins and the profile branch pattern `<type>/<kebab-case>`. The controller
+needs to read the remote default branch and resolve the profile and cached pinned base. Keep the executable
+and model configuration outside the target checkout. Run it at a terminal.
+
+```sh
+python3 adapters/opencode/plan.py \
+  --project /path/to/repository \
+  --state-dir /private/controller/plans \
+  --sandbox /admin/bin/tld-sandbox \
+  --model-config /private/config/model.json \
+  --branch feature/example \
+  --request "Describe the change and its intended outcome"
+```
+
+With a trusted `spec` or `sysml` block, pass `--spec-change yes|no` for observable behavior and
+`--architecture-change yes|no` for components, ports, composition or dependencies, respectively. A
+spec change also requires `--openspec-package /admin/path/to/node_modules/@fission-ai/openspec`, the
+administrator-preinstalled version in the trusted profile. The offline verification sandbox must expose
+that package and its dependencies read-only, with a compatible Node runtime. Initialize enabled spec and
+architecture trees on the default branch before planning.
+
+The administrator's runner extends the [Quick runner interface](opencode-quick.md) with a `plan` mode.
+Expose the toolkit and project snapshot read-only. In the runtime home, expose the briefing read-only and
+allow disposable OpenCode data plus the handoff directory. Deny visibility into the original checkout,
+approval store, credential files, parent processes and terminal device. Relay operator input and output
+through a separate PTY, and terminate the process group or container before returning. Deny execution of
+repository code and allow network access only to the per-run inference relay. The guard-socket argument
+is `-`. The controller also uses the existing read-only `review` mode and offline `verify` mode.
+Check the runner with harmless file, process, network and terminal canaries before using it with a real
+checkout. This route requires the administrator's runner to enforce those restrictions.
+
+Work through design questions in Plan. Once it submits the candidate, quit the OpenCode session normally.
+The controller shows the complete plan, artifacts, digest and role reports. Type the displayed challenge in
+the controller terminal to approve that bundle. Type `revise` to reject it and give revision instructions,
+or press Enter to stop. If validation fails, `revise` opens a fresh Plan session with the diagnostic. Changing
+the branch or the impact flags requires a fresh controller invocation.
+
+The controller prints an approval ID on success. Use `--load APPROVAL_ID` with the same `--project`,
+`--state-dir` and `--branch` to check and print the verified record. The record expires after 24 hours.
+If the advertised base SHA changes, run planning and approval again against the new base. Treat the state
+directory and its key as controller credentials. The [approved-plan contract](../architecture/opencode.md#approved-plan-contract-for-phases-4-and-5)
+defines the implementation entry gate and branch handoff.

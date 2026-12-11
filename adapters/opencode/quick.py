@@ -161,7 +161,8 @@ class Runtime:
             if bridge:
                 with serve(socket, bridge):
                     return subprocess.run(cmd, cwd=home, env=env, timeout=1800)
-            return subprocess.run(cmd, cwd=home, env=env, capture_output=True, text=True, timeout=300)
+            return subprocess.run(cmd, cwd=home, env=env, stdin=subprocess.DEVNULL,
+                                  capture_output=True, text=True, timeout=300)
 
     def options(self):
         return model_relay(self.models)
