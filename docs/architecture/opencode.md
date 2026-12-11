@@ -4,8 +4,9 @@ Session 01 supports attended inspection and planning through the Linux launcher 
 [`adapters/opencode/`](../../adapters/opencode/). The Python core, profile resolution, and neutral playbooks
 remain the shared interfaces. The Claude plugin keeps its own runtime mapping, packaging, and hooks. This
 adapter is distributed through the toolkit checkout. The core wheel and Claude installer remain separate.
-Session 02 adds a separate attended Build quick controller. Phase 3 adds attended full-plan approval. Run installation and profile validation
-from the original checkout outside OpenCode.
+Session 02 adds a separate attended Build quick controller. Phase 3 adds attended full-plan approval.
+Phase 4 adds the local worker controller and its pinned non-interactive adapter. Run installation and profile
+validation from the original checkout outside OpenCode.
 
 ## Release and lifecycle
 
@@ -64,14 +65,14 @@ requires a contract the mapping cannot supply must report the block.
 | `notify_human` | Mapped | Current attended reply only. No background delivery. |
 | `environment_name` | Mapped | The optional name is unavailable. |
 | `read_usage` | Mapped | Account-wide utilization is unavailable. |
-| `start_worker` | Deferred | Native subtasks lack the fresh-checkout, branch and completion contract. |
-| `read_worker` | Deferred | Requires the worker implementation. |
-| `message_worker` | Deferred | Requires worker identity and doorbell handling. |
-| `stop_worker` | Deferred | Requires the worker implementation. |
-| `wait_for_workers` | Deferred | Requires wake, timer and worker lifecycle tests. |
-| `check_in` | Deferred | Requires wake, timer and worker lifecycle tests. |
-| `run_role` | Mapped | The attended controllers start a fresh read-only process per supported role and verify its report. Unsupported required roles block. |
-| `run_helper` | Deferred | A read-only fresh context is not dispatched. |
+| `start_worker` | Mapped | The local controller starts a pinned process on a fresh snapshot at a Git commit. All ref operations remain with the controller. |
+| `read_worker` | Mapped | The worker handle exposes typed events and the checked result. |
+| `message_worker` | Unsupported | Local callers use lifecycle events and start a fresh invocation for another brief. |
+| `stop_worker` | Mapped | A handle cancels the supervised sandbox invocation. |
+| `wait_for_workers` | Mapped | The local controller waits on its handles. |
+| `check_in` | Deferred | Re-entry after controller exit and implementation scheduling are outside the current layer. |
+| `run_role` | Mapped | Local roles use fresh execution and the shared role gate. Edit mode requires an explicit path scope. Unsupported required roles block. |
+| `run_helper` | Mapped | The local controller starts a fresh read-only context. |
 | `schedule_wakeup` | Deferred | No timer or re-entry driver. |
 | `watch_command` | Deferred | No shell execution, background watcher or exit callback. |
 | `github.issue_read` | Mapped | Quick reads an explicitly named open issue after checking its author. |
@@ -187,15 +188,29 @@ comparison uses current state. If the remote restores the exact original pin, th
 again until it expires. A change to plan or artifact contents requires approval of a new record. The controller must consume the returned candidate
 verbatim and verify the corresponding Git blobs whenever it uses a materialized copy.
 
-Phase 4 owns branch materialization and implementation entry. It must create the intended branch from exactly
-the approved base using a compare-and-create operation, or verify an existing controller-created branch and
-identical plan bundle before resuming. It must independently enforce protected-path, scope, manual,
-human-gate, command and implementation-role checks. A scope glob can cover new paths, so evaluate the
-protected-path policy again against every concrete change. Unknown verification commands still require the
-existing confirmation. Use only a checked non-worker Git identity and keep approval records out of Git.
-Phase 5 owns scheduling, per-worker isolation, cancellation and status. It must associate phase work with the
-controller's approval ID, digest, pinned base and assigned phase, and treat worker text and completion messages
-as observations. Phase 3 has no branch publication, dispatcher or scheduler.
+## Local execution and Phase 5 handover
+
+The [local execution guide](../guides/opencode-workers.md) describes the Phase 4 APIs and runner contract.
+`open_phase` authenticates the Phase 3 record, independently checks the selected concrete paths, and
+compare-and-creates the intended local branch at a controller commit containing the approved bundle. Its
+parent is the approved base. The controller checks the materialized blobs against the approval before
+creating the ref. Existing branches stop, as do dependencies and manual-before steps requiring evidence.
+
+The core executes a bounded set of concurrent workers. Each sees a new snapshot at the selected commit
+with its own runtime home. The adapter runs pinned `opencode run --format json` with the approved level's
+local model and a single-model relay. The OS runner enforces isolation, including read-only review and helper
+contexts. The controller interprets the event stream and process state, compares the disposable tree, and
+creates candidate Git commits from checked bytes using a temporary index. Worker output supplies no
+approval or completion status. Required role reports are checked against the assigned role and point.
+Verification runs on independent offline copies and records command exit evidence tied to the candidate SHA.
+
+Phase 5 should reload the approval and check the approved blobs before using any materialized branch.
+Associate lifecycle and evidence records with the approval ID, candidate digest, pinned base, phase and
+assigned scope. Use the existing manifest and command validators before dispatch. Implement dependency and
+manual gates, approved verification commands, scoped adoption with compare-and-swap, final review, DoD and
+GitHub-side checks in the controller. For resume, prove that the branch and its recorded evidence came from
+the controller. Preserve the plan-start gate, the private approval store and human publication decisions.
+Run host isolation canaries before using the layer with credentials or a real repository.
 
 Keep the pinned tests for inspection, Quick and Plan when extending the adapter. Before enabling the local
 controllers, run the disposable-repository checks in the [Quick guide](../guides/opencode-quick.md) and

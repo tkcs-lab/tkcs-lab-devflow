@@ -26,6 +26,11 @@ a `tld` command.
 A worker is a separate agent session with its own checkout, started by the playbook's session (the
 **orchestrator**). It reports in its final message and rings the orchestrator when it is done.
 
+For local execution, the core worker controller takes a commit ID and explicit file scope. It delivers
+typed lifecycle events and validated Git proposals to the controller. Worker text carries no status or authority.
+The controller handles adopting changes and remote operations. Every model level needs an approved local mapping.
+The remote-session actions below continue to define the messaging and branch contract for that route.
+
 ### start_worker(brief, level, base, branch, title)
 
 Start a worker on a fresh checkout of this repository at `base` (a branch), told to push only to

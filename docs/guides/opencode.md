@@ -69,6 +69,7 @@ The installer and matrix tests also run with a fake executable. The integration 
 when `OPENCODE_TEST_BINARY` is absent and fail if it names an incompatible binary.
 
 For attended implementation, use the separate [local quick controller](opencode-quick.md).
+Controller authors can use the [local worker API](opencode-workers.md) for a bounded approved phase.
 
 ## Attended full planning
 
