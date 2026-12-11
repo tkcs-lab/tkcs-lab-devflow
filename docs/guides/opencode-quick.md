@@ -1,6 +1,6 @@
 # Attended OpenCode quick on Linux
 
-The [read-only launcher](opencode.md) remains the Plan entry point. Quick uses the same pinned OpenCode
+Use the [read-only launcher](opencode.md) for inspection or the [attended planning controller](opencode.md#attended-full-planning) for full-plan approval. Quick uses the same pinned OpenCode
 1.19.6 binary and single loopback Bifrost model. It also needs Python 3.11+ with PyYAML, Git, ripgrep, the
 GitHub CLI, a trusted checkout of the target repository and an administrator-provisioned sandbox runner.
 The target checkout must already contain the remote default commit and its pinned profile base cache.

@@ -7,6 +7,8 @@ entry of the released version at the top of the GitHub release, above the list o
 
 ### Added
 
+- Attended OpenCode Plan sessions can submit, revise and approve full TLD plans in a local controller. Approval binds the exact plan and its change artifacts to the trusted base, profile, repository and feature branch.
+
 - An attended OpenCode Build quick route with scoped native approval, a pre-action bridge to the shared guards, isolated verification and review, local status and one pull request for human review.
 - A Linux installer for the OpenCode 1.19.6 foundation, with read-only Plan and Build, a local Bifrost sample, and a runtime compatibility matrix.
 - `/tld:open <what to do>` opens the plan gate for the session without a plan, for an operational or one-off task (a branch delete through git-ops, a clone, an issue). The hook cannot tell a typed prompt from a scheduled task's stored prompt, so the rule is "a prompt that starts with `/tld:open`". The runtime map has a `gh api` (REST) form for each GitHub action, for sessions without the GitHub MCP tools (#115).

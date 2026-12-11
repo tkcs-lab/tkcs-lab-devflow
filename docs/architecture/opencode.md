@@ -4,7 +4,7 @@ Session 01 supports attended inspection and planning through the Linux launcher 
 [`adapters/opencode/`](../../adapters/opencode/). The Python core, profile resolution, and neutral playbooks
 remain the shared interfaces. The Claude plugin keeps its own runtime mapping, packaging, and hooks. This
 adapter is distributed through the toolkit checkout. The core wheel and Claude installer remain separate.
-Session 02 adds a separate attended Build quick controller. Run installation and profile validation
+Session 02 adds a separate attended Build quick controller. Phase 3 adds attended full-plan approval. Run installation and profile validation
 from the original checkout outside OpenCode.
 
 ## Release and lifecycle
@@ -24,7 +24,7 @@ actual config resolution, permissions, and provider requests.
 2. The operator can switch the active primary agent with the native agent selector (Tab by default). **Build**
    is available for inspection with the same permission policy. The switch records neither repository approval
    nor permission to implement. The experimental `plan_exit` tool is excluded, and there is no assumption of
-   a corresponding CLI event. Record and approve implementation through the repository's existing process.
+   a corresponding CLI event. Full-plan approval uses the separate attended planning controller.
 3. A step requiring implementation, a worker, a required role report, or a remote mutation stops here. The
    operator can take the proposed plan to an implementation runtime where the applicable gates are enforced.
 
@@ -58,9 +58,9 @@ requires a contract the mapping cannot supply must report the block.
 
 | OpenCode capability or tld action | Status | Runtime behavior |
 | --- | --- | --- |
-| Plan and Build selection | Native | The inspection launcher keeps both read-only. The attended quick controller selects Build for scoped edits. |
+| Plan and Build selection | Native | The inspection launcher keeps both read-only. The full-plan controller selects Plan with one submission path. Quick selects Build for scoped edits. |
 | Repository inspection | Native | Read and search are available through the tool policy. |
-| `ask_human` | Mapped | Native Question for the attending operator. Quick records its two decisions locally. Central-board asks stop. |
+| `ask_human` | Mapped | Native Question for design decisions and Quick's scope and finish decisions. Full-plan approval uses the controller terminal. Central-board asks stop. |
 | `notify_human` | Mapped | Current attended reply only. No background delivery. |
 | `environment_name` | Mapped | The optional name is unavailable. |
 | `read_usage` | Mapped | Account-wide utilization is unavailable. |
@@ -70,7 +70,7 @@ requires a contract the mapping cannot supply must report the block.
 | `stop_worker` | Deferred | Requires the worker implementation. |
 | `wait_for_workers` | Deferred | Requires wake, timer and worker lifecycle tests. |
 | `check_in` | Deferred | Requires wake, timer and worker lifecycle tests. |
-| `run_role` | Mapped | Quick starts a fresh read-only process per supported role and verifies its report. Unsupported required roles block. |
+| `run_role` | Mapped | The attended controllers start a fresh read-only process per supported role and verify its report. Unsupported required roles block. |
 | `run_helper` | Deferred | A read-only fresh context is not dispatched. |
 | `schedule_wakeup` | Deferred | No timer or re-entry driver. |
 | `watch_command` | Deferred | No shell execution, background watcher or exit callback. |
@@ -136,8 +136,67 @@ The config disables the interactive shell, formatter, LSP, task delegation and e
 commands run in a separate sandbox on a disposable copy. The controller imports only checked text at approved
 paths. OS isolation protects the machine and other files, and GitHub protects repository state.
 
-## Next-session handover
+## Attended full-plan approval
 
-Keep the pinned bridge test and the unchanged Claude and read-only tests when extending the runtime. Wider plan
-implementation still needs trusted plan approval, worker lifecycle and cancellation, and board and role contracts.
-Before enabling quick on a workstation, complete the [disposable-repo checklist](../guides/opencode-quick.md).
+The [planning controller](../../adapters/opencode/plan.py) resolves the canonical origin's live default branch
+and commit, then reads the resolved profile at that SHA, including its cached pinned base. It gives native Plan
+an archive of that commit, a fresh runtime home and the same loopback model relay as Quick. It starts with
+the operator's request, intended branch and classification of spec and architecture impact. The planner uses
+native Question for design decisions. Native edit permission allows one JSON handoff file under the disposable
+runtime home. The snapshot is mounted read-only. The runner isolates the process and supplies a separate PTY.
+Plan receives no GitHub credentials, Git metadata, approval state, or approval transport.
+
+After the sandbox terminates, the controller accepts one bounded UTF-8 JSON submission containing
+`plan` (Markdown), `files` (repo-relative file-to-text map for change artifacts) and `sysml_remove` (a list
+of model-relative files to delete). Duplicate JSON and YAML keys, YAML aliases, unsafe text, path traversal
+and unexpected artifact paths block approval. The controller applies the existing manifest and Summary
+validators and the shared scope matcher. It checks dependency and phase fences, scope shape and protected paths,
+branch naming, phase sizing fields, acceptance item types, and manual step fields. The trusted classifications
+determine which change declarations and artifacts must be present. The controller validates OpenSpec with the
+profile-pinned release in an offline verifier sandbox and composes and checks SysML with TLD's model validator.
+It generates the SysML base record and includes it in the candidate reviewed by the operator.
+
+Required planning roles come from the trusted profile. Multi-phase plans also get an architect review when
+enabled. Fresh read-only sessions review the checked candidate and the controller checks their report lines.
+Reviewers and the operator assess the work estimates, mechanical acceptance, whether the proposed scopes cover
+the design, whether the impact classifications are correct, and whether the manual instructions can be followed.
+The controller displays all reviewed files and reports before issuing a terminal challenge. An invalid or
+rejected attempt can restart Plan with diagnostics or operator feedback. A revision always goes through
+validation, review and a new challenge. Quick's native scope question and grant remain confined to Quick's
+bounded edits. A native agent change, a model reply, a worker report or text in a repository is data for the
+controller and carries no implementation authorization.
+
+### Approved-plan contract for Phases 4 and 5
+
+The trusted controller calls `load_approved(project, state_root, approval_id, intended_branch)` immediately
+before starting implementation. Its version 1 return value contains the approval ID, decision, operator UID,
+approval timestamp, destination plan path, checked planning-role reports, and the complete candidate. The
+binding contains the canonical origin URL, controller checkout root, default branch, base commit, resolved
+profile SHA-256, feature branch and impact classifications. The candidate digest covers the plan text, all
+artifact paths and text, and model removals. Digests use sorted-key compact UTF-8 JSON. The private controller
+store signs the entire record with HMAC-SHA-256 and writes the envelope atomically. Both the key and records
+stay outside all sandboxes. A copied record only has authority in the store that can authenticate it and the
+bound checkout. The trust boundary includes the operator account, trusted checkout, reviewed toolkit,
+administrator's sandbox, and controller host. Access to the signing key confers controller authority.
+
+Loading fails closed on missing, fabricated, modified or expired evidence, a different intended branch,
+an unavailable remote or trusted profile, or any mismatch with the currently advertised default branch and
+base SHA. Approval expires 24 hours after the decision. While the advertised base or resolved profile differs from the
+recorded pin, the controller requires a fresh plan and approval even if planned paths are unaffected. The
+comparison uses current state. If the remote restores the exact original pin, the unchanged record can pass
+again until it expires. A change to plan or artifact contents requires approval of a new record. The controller must consume the returned candidate
+verbatim and verify the corresponding Git blobs whenever it uses a materialized copy.
+
+Phase 4 owns branch materialization and implementation entry. It must create the intended branch from exactly
+the approved base using a compare-and-create operation, or verify an existing controller-created branch and
+identical plan bundle before resuming. It must independently enforce protected-path, scope, manual,
+human-gate, command and implementation-role checks. A scope glob can cover new paths, so evaluate the
+protected-path policy again against every concrete change. Unknown verification commands still require the
+existing confirmation. Use only a checked non-worker Git identity and keep approval records out of Git.
+Phase 5 owns scheduling, per-worker isolation, cancellation and status. It must associate phase work with the
+controller's approval ID, digest, pinned base and assigned phase, and treat worker text and completion messages
+as observations. Phase 3 has no branch publication, dispatcher or scheduler.
+
+Keep the pinned tests for inspection, Quick and Plan when extending the adapter. Before enabling the local
+controllers, run the disposable-repository checks in the [Quick guide](../guides/opencode-quick.md) and
+the isolation checks in the [Plan guide](../guides/opencode.md#attended-full-planning).

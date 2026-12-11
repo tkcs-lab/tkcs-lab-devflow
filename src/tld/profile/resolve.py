@@ -353,9 +353,11 @@ def _is_repo_profile(path: Path, root: Path) -> bool:
 
 
 def load(path, *, ref: str | None = None, root=None, fetch: bool = True, trusted: bool = True,
-         file_checks: bool = True) -> Resolved:
+         file_checks: bool = True, default_branch: str | None = None) -> Resolved:
     """Read the profile (or `git show REF:path`), get the base, resolve. With `trusted` and an origin the
-    default branch's profile is resolved on its own and clamps the guarded keys. File checks are skipped at a ref."""
+    default branch's profile is resolved on its own and clamps the guarded keys. File checks are skipped at a ref.
+    A controller that has verified the remote default branch can supply it for resolving defaults.
+    """
     path = Path(path)
     root = Path(root) if root is not None else Path(os.path.abspath(path)).parent.parent  # not through a symlink
     sha = None
@@ -374,7 +376,7 @@ def load(path, *, ref: str | None = None, root=None, fetch: bool = True, trusted
         return Resolved(errors=errors, base=base_ref)
     url = origin_url(root)
     owner = _owner_of(url)
-    branch = _head_branch(root)
+    branch = default_branch if default_branch is not None else _head_branch(root)
     if trusted and not _is_repo_profile(path, root):  # another file (e.g. the starter) is no copy of main's profile
         trusted = False
         warnings.append("not the repository's .tld/toolkit.yaml; guarded keys are not clamped to the default branch")

@@ -18,7 +18,7 @@ Plans (`<n>/plan.md`) and `deviations.md` are kept history, transient and not li
 
 ## Guides
 
-- [guides/opencode.md](guides/opencode.md) - install and verify the OpenCode foundation with a local Bifrost route.
+- [guides/opencode.md](guides/opencode.md) - install and verify the OpenCode foundation and run attended full planning with a local Bifrost route.
 - [guides/opencode-quick.md](guides/opencode-quick.md) - run attended local quick with the trusted controller, sandbox contract and disposable-repository checks.
 - [guides/delivery.md](guides/delivery.md) - installing the plugin, the CLI and the board with the curl installer, releases and `tld.version` pinning; read when installing or upgrading.
 - [guides/migrating-from-claude-toolkit.md](guides/migrating-from-claude-toolkit.md) - the owner's steps to move a repository from claude-toolkit with /migrate and tld migrate; read when migrating a repository.
