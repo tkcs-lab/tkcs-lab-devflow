@@ -48,6 +48,17 @@ class RolesError(Exception):
     """A usage or input problem; the message is printed as `tld roles: <message>`."""
 
 
+def single_report(report: str, role: str, point: str) -> None:
+    """Validate a fresh invocation's own final report before aggregating required roles."""
+    lines = report.rstrip().splitlines()
+    markers = [line for line in lines if line.lstrip("> `\t").startswith("AGENT-REPORT")]
+    match = REPORT_LINE.fullmatch(lines[-1]) if lines and lines[-1].startswith("AGENT-REPORT ") else None
+    if (len(markers) != 1 or match is None or match["agent"] != role or match["at"] != point
+            or match["verdict"] == "n/a"
+            or (match["verdict"] == "pass") != (int(match["b"]) + int(match["nb"]) == 0)):
+        raise RolesError(f"{role} at {point} did not return one usable AGENT-REPORT")
+
+
 def required(profile: dict, point: str, changed: list[str] | None) -> dict:
     """The roles required at `point` for a profile (a dict as `tld profile validate` accepts it)."""
     if point not in POINTS:

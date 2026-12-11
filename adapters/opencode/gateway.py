@@ -16,7 +16,7 @@ MAX_BODY = 64 * 1024 * 1024
 
 
 @contextmanager
-def local_gateway(host, port):
+def local_gateway(host, port, *, model=None):
     route = uuid4().hex
     route_path = f"/{route}{CHAT}".encode()
 
@@ -50,6 +50,16 @@ def local_gateway(host, port):
             if len(body) != size:
                 self.reply_error(400, "the local Bifrost request ended before its declared length")
                 return
+            if model is not None:
+                try:
+                    request = json.loads(body)
+                    if not isinstance(request, dict) or request.get("model") != model:
+                        raise ValueError
+                    # Forward one interpretation of the model field even if the request had duplicate keys.
+                    body = json.dumps(request, allow_nan=False).encode()
+                except (ValueError, RecursionError):
+                    self.reply_error(400, "the worker relay requires the configured local model")
+                    return
             request_headers = {name: self.headers[name] for name in REQUEST_HEADERS if name in self.headers}
             # http.client never follows redirects. Do not pass Location on to the inference client.
             connection = HTTPConnection(host, port, timeout=300)

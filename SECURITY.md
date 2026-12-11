@@ -76,6 +76,14 @@ the security of the runtime itself.
   override sets (a base may set only `template` on a workflow entry). The guarded keys are listed in
   [docs/guides/admin.md](docs/guides/admin.md).
 
+## Local OpenCode workers
+
+The local controller authenticates approved plans and keeps the original checkout, approval store and
+credentials outside worker contexts. Worker output supplies observations. The controller checks the Git
+delta and records role and verification evidence before returning a phase proposal. The administrator's
+runner enforces filesystem, network and process isolation. Verify that boundary on the intended host
+using disposable repositories before using real credentials. [Runner and verification guide](docs/guides/opencode-workers.md)
+
 ## The curl installer
 
 `install.sh` (the curl line in [docs/guides/delivery.md](docs/guides/delivery.md)) downloads the release wheel

@@ -19,6 +19,9 @@ package Core {
     part def Roles {
         doc /* Decides which review roles a point requires and verifies their reports. */
     }
+    part def LocalWorkers {
+        doc /* Supervises local workers, builds controlled Git snapshots, stages checked proposals and records verification evidence. */
+    }
     part def Guard {
         doc /* Tool-agnostic guard rules and the definition-of-done gate; each rule maps an action to a decision. */
     }
@@ -36,6 +39,9 @@ package Core {
     dependency from Cli to Board::BoardClient;
     dependency from Guard to Board::BoardClient;
     dependency from Plan to Guard;
+    dependency from LocalWorkers to Guard;
+    dependency from LocalWorkers to Plan;
+    dependency from LocalWorkers to Roles;
     dependency from Roles to Plan;
     dependency from Roles to Profile;
     dependency from Profile to Plan;
