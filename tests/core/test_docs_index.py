@@ -558,3 +558,208 @@ def test_move_with_an_explicit_profile_and_without_one(tmp_path):
     assert read(tmp_path, "conf/profile.yaml") == "docs:\n  must_read: [docs/b.md]\n"
     r = mv(tmp_path, "docs/b.md", "docs/c.md", "--apply")  # no .tld/toolkit.yaml: nothing else to rewrite
     assert r.returncode == 0 and (tmp_path / "docs" / "c.md").is_file()
+
+
+PROFILE = "docs:\n  index: docs/README.md\n"
+STALE_WARNING = "CLAUDE.md: the reading guide is out of date (run tld ops docs-index guide --write)"
+
+
+def guide_repo(root, *, link_agents=False, profile=PROFILE, docs=("docs/guide.md",)):
+    """A clean repo with the default profile (docs.index only): no spec, sysml, ADRs or changelog."""
+    if link_agents:
+        claude = "# Demo\n\nOpen [docs/README.md](docs/README.md) and [AGENTS.md](AGENTS.md) first.\n"
+    else:
+        claude = "# Demo\n\nOpen [docs/README.md](docs/README.md) first.\n"
+    write(root, "CLAUDE.md", claude)
+    if link_agents:
+        write(root, "AGENTS.md", "# Agents\n\nEntry point.\n")
+    write(root, "docs/README.md", "# Docs index\n\n" + "".join(
+        f"- [{Path_name(d)}]({d[len('docs/'):]}) - {ROW}\n" for d in docs))
+    for d in docs:
+        write(root, d, f"# {Path_name(d)}\n\nA short summary of the doc.\n")
+    write(root, ".tld/toolkit.yaml", profile)
+    return root
+
+
+def test_guide_prints_block_and_writes_nothing(tmp_path):
+    guide_repo(tmp_path)
+    before = (tmp_path / "CLAUDE.md").read_text()
+    r = run(tmp_path, mode="guide")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout.startswith("<!-- tld:reading-guide v1 -->\n")
+    assert r.stdout.endswith("<!-- /tld:reading-guide -->\n")
+    assert "How it works or how to do something: [docs/README.md](docs/README.md), then only the rows that match." in r.stdout
+    assert "The code: search for the symbol" in r.stdout
+    assert (tmp_path / "CLAUDE.md").read_text() == before
+
+
+def test_guide_write_targets_agents_md_when_claude_md_links_it(tmp_path):
+    guide_repo(tmp_path, link_agents=True)
+    claude_before = (tmp_path / "CLAUDE.md").read_text()
+    r = run(tmp_path, "--write", mode="guide")
+    assert r.returncode == 0 and r.stdout == "wrote AGENTS.md\n"
+    assert (tmp_path / "CLAUDE.md").read_text() == claude_before
+    assert (tmp_path / "AGENTS.md").read_text().startswith("# Agents\n\nEntry point.\n\n## Docs\n\n<!-- tld:reading-guide v1 -->")
+
+
+def test_guide_write_targets_claude_md_otherwise(tmp_path):
+    guide_repo(tmp_path)
+    write(tmp_path, "AGENTS.md", "# Agents\n\nEntry point.\n")
+    agents_before = (tmp_path / "AGENTS.md").read_text()
+    r = run(tmp_path, "--write", mode="guide")
+    assert r.returncode == 0 and r.stdout == "wrote CLAUDE.md\n"
+    assert (tmp_path / "AGENTS.md").read_text() == agents_before
+    assert (tmp_path / "CLAUDE.md").read_text().startswith("# Demo\n\nOpen [docs/README.md](docs/README.md) first.\n\n## Docs\n\n<!-- tld:reading-guide v1 -->")
+
+
+def test_guide_write_twice_is_byte_identical(tmp_path):
+    guide_repo(tmp_path)
+    r1 = run(tmp_path, "--write", mode="guide")
+    text = (tmp_path / "CLAUDE.md").read_text()
+    r2 = run(tmp_path, "--write", mode="guide")
+    assert r1.stdout == "wrote CLAUDE.md\n" and r2.stdout == "unchanged CLAUDE.md\n"
+    assert r2.returncode == 0
+    assert (tmp_path / "CLAUDE.md").read_text() == text
+
+
+def test_guide_write_refuses_symlink_entry(tmp_path):
+    guide_repo(tmp_path, link_agents=True)
+    outside = tmp_path.parent / "outside.md"
+    write(tmp_path.parent, "outside.md", "# Outside\n")
+    (tmp_path / "AGENTS.md").unlink()
+    (tmp_path / "AGENTS.md").symlink_to(outside)
+    before = outside.read_text()
+    r = run(tmp_path, "--write", mode="guide")
+    assert r.returncode == 1
+    assert "is a symbolic link or outside the repository" in r.stderr
+    assert outside.read_text() == before
+
+
+def test_guide_write_refuses_unterminated_marker(tmp_path):
+    guide_repo(tmp_path)
+    write(tmp_path, "CLAUDE.md", "# Demo\n\nOpen [docs/README.md](docs/README.md) first.\n\n<!-- tld:reading-guide v1 -->\nstale\n")
+    before = (tmp_path / "CLAUDE.md").read_text()
+    r = run(tmp_path, "--write", mode="guide")
+    assert r.returncode == 1
+    assert "docs index guide: reading guide markers are duplicated or unbalanced" in r.stderr
+    assert (tmp_path / "CLAUDE.md").read_text() == before
+
+
+def test_guide_write_refuses_duplicate_markers(tmp_path):
+    guide_repo(tmp_path)
+    text = ("# Demo\n\nOpen [docs/README.md](docs/README.md) first.\n\n<!-- tld:reading-guide v1 -->\n"
+            "a\n<!-- tld:reading-guide v1 -->\nb\n<!-- /tld:reading-guide -->\n")
+    write(tmp_path, "CLAUDE.md", text)
+    before = (tmp_path / "CLAUDE.md").read_text()
+    r = run(tmp_path, "--write", mode="guide")
+    assert r.returncode == 1
+    assert "docs index guide: reading guide markers are duplicated or unbalanced" in r.stderr
+    assert (tmp_path / "CLAUDE.md").read_text() == before
+
+
+def test_guide_write_refuses_over_line_limit(tmp_path):
+    guide_repo(tmp_path)
+    lines = [f"line {i}" for i in range(1, 59)]
+    write(tmp_path, "CLAUDE.md", "\n".join(lines) + "\n")
+    before = (tmp_path / "CLAUDE.md").read_text()
+    r = run(tmp_path, "--write", mode="guide")
+    assert r.returncode == 1
+    assert "docs index guide: CLAUDE.md: 70 lines after the write, over 60: move detail into docs/ first" in r.stderr
+    assert (tmp_path / "CLAUDE.md").read_text() == before
+
+
+def test_guide_write_without_claude_md_exits_one(tmp_path):
+    guide_repo(tmp_path)
+    (tmp_path / "CLAUDE.md").unlink()
+    r = run(tmp_path, "--write", mode="guide")
+    assert r.returncode == 1
+    assert "docs index guide: no CLAUDE.md in the repository root" in r.stderr
+    assert not (tmp_path / "CLAUDE.md").exists()
+
+
+def test_guide_refuses_bad_profile_path(tmp_path):
+    guide_repo(tmp_path, profile="docs:\n  index: docs/README.md\n  changelog:\n    file: \"../x.md\"\n")
+    r = run(tmp_path, mode="guide")
+    assert r.returncode == 1
+    assert "docs index guide: changelog: '../x.md' cannot go into the entry file" in r.stderr
+
+
+def test_check_after_guide_write_is_clean(tmp_path):
+    guide_repo(tmp_path, docs=("docs/architecture.md", "docs/guide.md"))
+    r = run(tmp_path, "--write", mode="guide")
+    assert r.returncode == 0, r.stdout + r.stderr
+    r = run(tmp_path)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not any("reading guide" in line for line in r.stdout.splitlines())
+
+
+def test_check_without_reading_guide_prints_nothing_about_it(tmp_path):
+    guide_repo(tmp_path)
+    r = run(tmp_path)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "reading guide" not in r.stdout
+
+
+def test_check_stale_reading_guide_is_a_warning(tmp_path):
+    guide_repo(tmp_path)
+    run(tmp_path, "--write", mode="guide")
+    t = (tmp_path / "CLAUDE.md").read_text().replace("then only the rows that match.", "then only matching rows.")
+    write(tmp_path, "CLAUDE.md", t)
+    r = run(tmp_path)
+    assert r.returncode == 0
+    assert r.stdout.strip().splitlines()[-1] == "docs index: 0 error(s), 1 warning(s)"
+    assert STALE_WARNING in r.stdout
+    r = run(tmp_path, "--strict")
+    assert r.returncode == 1
+    assert STALE_WARNING in r.stdout
+    r = run(tmp_path, "--json")
+    assert json.loads(r.stdout)["warnings"] == [STALE_WARNING]
+
+
+def test_check_stale_after_profile_gains_sysml(tmp_path):
+    guide_repo(tmp_path)
+    run(tmp_path, "--write", mode="guide")
+    write(tmp_path, ".tld/toolkit.yaml", PROFILE + "sysml:\n  subset: 1\n")
+    r = run(tmp_path)
+    assert r.returncode == 0
+    assert STALE_WARNING in r.stdout
+
+
+def test_check_broken_markers_is_an_error(tmp_path):
+    guide_repo(tmp_path)
+    write(tmp_path, "CLAUDE.md", "# Demo\n\nOpen [docs/README.md](docs/README.md) first.\n\n<!-- tld:reading-guide v1 -->\nstale\n")
+    r = run(tmp_path)
+    assert r.returncode == 1
+    assert "error: CLAUDE.md: reading guide markers are duplicated or unbalanced" in r.stdout
+
+
+def test_check_two_guides_is_an_error(tmp_path):
+    guide_repo(tmp_path, link_agents=True)
+    write(tmp_path, "CLAUDE.md", "# Demo\n\nOpen [docs/README.md](docs/README.md) and [AGENTS.md](AGENTS.md) first.\n\n<!-- tld:reading-guide v1 -->\nguide in claude\n<!-- /tld:reading-guide -->\n")
+    write(tmp_path, "AGENTS.md", "# Agents\n\n<!-- tld:reading-guide v1 -->\nold guide\n<!-- /tld:reading-guide -->\n")
+    r = run(tmp_path)
+    assert r.returncode == 1
+    assert "error: CLAUDE.md and AGENTS.md both hold a reading guide: keep it only in AGENTS.md" in r.stdout
+
+
+def test_check_malformed_entry_markers_with_other_marked_is_an_error(tmp_path):
+    """R1 regression at the CLI: the other file holds markers, the entry has malformed ones."""
+    guide_repo(tmp_path, link_agents=True)
+    write(tmp_path, "CLAUDE.md", "# Demo\n\nOpen [docs/README.md](docs/README.md) and [AGENTS.md](AGENTS.md) first.\n\n<!-- tld:reading-guide v1 -->\nguide\n<!-- /tld:reading-guide -->\n")
+    write(tmp_path, "AGENTS.md", "# Agents\n\n<!-- tld:reading-guide v1 -->\nbroken\n")
+    r = run(tmp_path)
+    assert r.returncode == 1
+    assert "error: AGENTS.md: reading guide markers are duplicated or unbalanced" in r.stdout
+
+
+def test_docs_index_guide_is_a_subcommand(tmp_path):
+    r = subprocess.run([*SCRIPT_CMD, "--help"], capture_output=True, text=True)
+    assert r.returncode == 0
+    assert "guide" in r.stdout
+
+
+def test_guide_help_lists_its_flags(tmp_path):
+    r = run(tmp_path, "--help", mode="guide")
+    assert r.returncode == 0
+    for flag in ("--profile", "--root", "--index", "--write"):
+        assert flag in r.stdout
