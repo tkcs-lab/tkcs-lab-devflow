@@ -130,7 +130,9 @@ def _read(entry: Path) -> str:
     try:
         return raw.decode("utf-8")
     except UnicodeDecodeError as e:
-        raise GuideError(f"{entry.name}: is not valid UTF-8 ({e.reason} at byte {e.start})") from e
+        raise GuideError(
+            f"{entry.name}: is not valid UTF-8 ({e.reason} at byte {e.start})"
+        ) from e
 
 
 _LINK_AGENTS = re.compile(r"\]\((?:\./)?AGENTS\.md\)")
@@ -192,11 +194,13 @@ def apply(text: str, block: str) -> str:
         head.append(lines[i])
         if _FENCE.match(lines[i]):
             fenced = not fenced
-        elif not fenced and lines[i].strip().rstrip() == "## Docs":
+        elif not fenced and lines[i].rstrip() == "## Docs":
             break
         i += 1
     if i < len(lines):
         tail = lines[i + 1 :]
+        if not head[-1].endswith("\n"):
+            head[-1] += newline
         head.append(newline)
         head += block_lines
         if tail and tail[0].strip():
