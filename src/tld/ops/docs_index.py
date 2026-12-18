@@ -5,12 +5,16 @@
                             [--max-claude-lines 60] [--max-index-lines 150] [--max-doc-lines 400]
                             [--strict] [--json]
     docs_index.py inventory [--profile .tld/toolkit.yaml] [--root .] [--index PATH] [--json]
+    docs_index.py guide     [--profile .tld/toolkit.yaml] [--root .] [--index PATH] [--write]
     docs_index.py move SRC DST [--root .] [--profile .tld/toolkit.yaml] [--apply] [--exclude GLOB]... [--json]
 
 `move` renames one file and rewrites every reference to it (markdown links, root path mentions, quoted
 path expressions in .py files, and the paths in the profile, such as `docs.must_read` or `docs.index`);
 it is a dry run unless --apply is given, and it reports mentions it cannot rewrite safely as
-`unresolved:` lines. The other two modes never write anything.
+`unresolved:` lines. The other modes never write anything; `guide` writes only with --write.
+
+`guide` prints the reading guide the entry file's profile shapes, from the profile only (no filesystem,
+git or clock), and writes it into the entry file with --write.
 
 `check` exits 1 on an error (and, with --strict, on a warning); 2 when it cannot run (no `docs.index`
 in the profile and no --index). `inventory` always exits 0 and prints, for every markdown file under
@@ -21,10 +25,12 @@ Errors:  CLAUDE.md missing, too long, or not linking to the index; the index mis
          a broken relative link in CLAUDE.md or an index file; a doc no index file links to
          (transient docs named *-plan.md, *-plan-manual-steps.md|html, *-review.md and *-deviations.md,
          <plan_dir>/<n>/plan.md and deviations.md, the archive and archived directories, and the index files themselves excepted); an ADR the
-         ADR index does not list (when the profile has `docs.adr_dir`).
+         ADR index does not list (when the profile has `docs.adr_dir`); broken or duplicated reading
+         guide markers in the entry file, or a reading guide in both CLAUDE.md and AGENTS.md.
 Warnings: a broken link in another doc; a doc longer than --max-doc-lines; an index entry with no
          description; an index link listed twice; with --stale-days, a doc not changed in git for that
-         many days (the cheapest cleanup signal; never an error).
+         many days (the cheapest cleanup signal; never an error); the entry file's reading guide being
+         out of date for the profile (a warning, not an error, because check runs after every merge).
 
 Messages are one per line, "error: ..." or "warning: ...", and the last line is always
 `docs index: <e> error(s), <w> warning(s)`; --json prints {"errors": [...], "warnings": [...]}.
@@ -34,7 +40,8 @@ Without `docs.index` in the profile and without --index both modes print
 "toolkit.yaml: missing required key 'docs.index' (or pass --index)" to stderr and exit 2.
 
 Index files are the index itself plus every README.md reachable from it by links (the ADR index is
-one). Python 3.11+, stdlib and PyYAML, no network. `check` and `inventory` read files only.
+one). Python 3.11+, stdlib and PyYAML, no network. `check`, `inventory` and `guide` read files only
+(unless `guide --write`).
 """
 from __future__ import annotations
 
@@ -48,7 +55,9 @@ import sys
 import time
 from pathlib import Path
 
+import yaml
 
+from tld.ops import reading_guide
 from tld.plan import manifest as vm  # noqa: E402
 
 DEFAULT_PROFILE = ".tld/toolkit.yaml"
@@ -104,7 +113,8 @@ def resolve(path: Path, target: str) -> Path:
 
 def load_config(args) -> dict:
     root = Path(args.root).resolve()
-    cfg = {"root": root, "index": None, "adr_dir": None, "adr_index": None, "plan_dir": "docs/plans"}
+    cfg = {"root": root, "index": None, "adr_dir": None, "adr_index": None, "plan_dir": "docs/plans",
+           "guide_inputs": {}}
     profile = Path(args.profile) if args.profile else root / DEFAULT_PROFILE
     if profile.is_file():
         from tld.profile import resolve as rs
@@ -118,6 +128,12 @@ def load_config(args) -> dict:
         cfg["adr_dir"] = docs.get("adr_dir")
         cfg["adr_index"] = docs.get("adr_index")
         cfg["plan_dir"] = str(docs.get("plan_dir") or "docs/plans").rstrip("/")
+        # The guide is shaped from the repository profile only: resolver-supplied values (base
+        # profile, filesystem defaults, STATIC) are not the repository's own configuration, so
+        # they never reach the guide, even when they would enable a source. The raw YAML is the
+        # repository's profile as written.
+        raw = yaml.safe_load(profile.read_text()) or {}
+        cfg["guide_inputs"] = reading_guide.guide_inputs(raw, args.index or cfg["index"])
     if args.index:
         cfg["index"] = args.index
     if not cfg["index"]:
@@ -187,6 +203,10 @@ def check(cfg, args) -> tuple[list[str], list[str]]:
         for n, _, target, _ in links_of(claude):
             if not resolve(claude, target).exists():
                 errors.append(f"CLAUDE.md:{n}: broken link '{target}'")
+
+    e, w = reading_guide.check_entry(root, cfg["guide_inputs"])
+    errors += e
+    warnings += w
 
     if not index.is_file():
         errors.append(f"{rel(root, index)}: the docs index is missing")
@@ -557,7 +577,7 @@ def run_move(args) -> int:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("check", "inventory"):
+    for name in ("check", "inventory", "guide"):
         p = sub.add_parser(name)
         p.add_argument("--profile", help=f"profile path (default {DEFAULT_PROFILE} under --root)")
         p.add_argument("--root", default=".", help="repository root (default: the current directory)")
@@ -572,6 +592,7 @@ def main(argv: list[str] | None = None) -> int:
     mv.add_argument("--exclude", action="append", default=[], metavar="GLOB",
                     help="skip files matching this glob (repeatable; added to the default excludes)")
     mv.add_argument("--json", action="store_true")
+    sub.choices["guide"].add_argument("--write", action="store_true", help="write the guide into the entry file")
     c = sub.choices["check"]
     c.add_argument("--stale-days", type=int, default=0, help="warn about docs unchanged in git for this many days")
     c.add_argument("--max-claude-lines", type=int, default=MAX_CLAUDE_LINES)
@@ -582,6 +603,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "move":
         return run_move(args)
     cfg = load_config(args)
+    if args.cmd == "guide":
+        try:
+            inputs = cfg["guide_inputs"]
+            if args.write:
+                print(reading_guide.write(cfg["root"], inputs))
+            else:
+                print(reading_guide.render(inputs), end="")
+        except reading_guide.GuideError as e:
+            print(f"docs index guide: {e}", file=sys.stderr)
+            return 1
+        return 0
 
     if args.cmd == "inventory":
         items = inventory(cfg)
