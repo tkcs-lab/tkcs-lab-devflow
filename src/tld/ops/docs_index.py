@@ -116,6 +116,7 @@ def load_config(args) -> dict:
     cfg = {"root": root, "index": None, "adr_dir": None, "adr_index": None, "plan_dir": "docs/plans",
            "guide_inputs": {}}
     profile = Path(args.profile) if args.profile else root / DEFAULT_PROFILE
+    raw = {}
     if profile.is_file():
         from tld.profile import resolve as rs
         loaded = rs.load(profile, root=root, trusted=False, fetch=False)
@@ -128,12 +129,12 @@ def load_config(args) -> dict:
         cfg["adr_dir"] = docs.get("adr_dir")
         cfg["adr_index"] = docs.get("adr_index")
         cfg["plan_dir"] = str(docs.get("plan_dir") or "docs/plans").rstrip("/")
-        # The guide is shaped from the repository profile only: resolver-supplied values (base
-        # profile, filesystem defaults, STATIC) are not the repository's own configuration, so
-        # they never reach the guide, even when they would enable a source. The raw YAML is the
-        # repository's profile as written.
         raw = yaml.safe_load(profile.read_text()) or {}
-        cfg["guide_inputs"] = reading_guide.guide_inputs(raw, args.index or cfg["index"])
+    # The guide is shaped from the repository profile only: resolver-supplied values (base
+    # profile, filesystem defaults, STATIC) are not the repository's own configuration, so
+    # they never reach the guide, even when they would enable a source. The raw YAML is the
+    # repository's profile as written; an explicit --index also works without a profile.
+    cfg["guide_inputs"] = reading_guide.guide_inputs(raw, args.index or cfg["index"])
     if args.index:
         cfg["index"] = args.index
     if not cfg["index"]:

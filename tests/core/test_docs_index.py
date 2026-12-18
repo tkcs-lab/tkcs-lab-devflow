@@ -788,3 +788,84 @@ def test_guide_never_shows_a_source_the_repository_profile_did_not_configure(tmp
     r = run(tmp_path, mode="guide")
     assert r.returncode == 0, r.stdout + r.stderr
     assert "CHANGELOG" not in r.stdout
+
+
+def bare_repo(root, *, guide=True):
+    """A clean repo with no profile at all, reachable only through an explicit --index."""
+    claude = "# Demo\n\nOpen [docs/README.md](docs/README.md) first.\n"
+    if guide:
+        claude += (
+            "\n<!-- tld:reading-guide v1 -->\nold guide\n<!-- /tld:reading-guide -->\n"
+        )
+    write(root, "CLAUDE.md", claude)
+    write(
+        root, "docs/README.md", "# Docs index\n\n" + f"- [guide.md](guide.md) - {ROW}\n"
+    )
+    write(root, "docs/guide.md", "# Guide\n\nA short summary of the doc.\n")
+    return root
+
+
+def test_guide_without_a_profile_prints_block_and_writes_nothing(tmp_path):
+    bare_repo(tmp_path, guide=False)
+    before = (tmp_path / "CLAUDE.md").read_text()
+    r = run(tmp_path, mode="guide")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout.startswith("<!-- tld:reading-guide v1 -->\n")
+    assert r.stdout.endswith("<!-- /tld:reading-guide -->\n")
+    assert (
+        "How it works or how to do something: [docs/README.md](docs/README.md), then only the rows that match."
+        in r.stdout
+    )
+    assert "The code: search for the symbol" in r.stdout
+    assert (tmp_path / "CLAUDE.md").read_text() == before
+
+
+def test_guide_without_a_profile_shows_no_optional_source(tmp_path):
+    bare_repo(tmp_path, guide=False)
+    r = run(tmp_path, mode="guide")
+    assert r.returncode == 0, r.stdout + r.stderr
+    for source in ("openspec/specs/", "docs/architecture.md", "ADR", "CHANGELOG"):
+        assert source not in r.stdout
+
+
+def test_guide_write_without_a_profile(tmp_path):
+    bare_repo(tmp_path, guide=False)
+    before = (tmp_path / "CLAUDE.md").read_text()
+    r = run(tmp_path, "--write", mode="guide")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout == "wrote CLAUDE.md\n"
+    text = (tmp_path / "CLAUDE.md").read_text()
+    assert text.startswith(
+        before.rstrip("\n") + "\n\n## Docs\n\n<!-- tld:reading-guide v1 -->"
+    )
+    assert "<!-- /tld:reading-guide -->" in text
+
+
+def test_guide_write_without_a_profile_twice_is_byte_identical(tmp_path):
+    bare_repo(tmp_path, guide=False)
+    r1 = run(tmp_path, "--write", mode="guide")
+    text = (tmp_path / "CLAUDE.md").read_text()
+    r2 = run(tmp_path, "--write", mode="guide")
+    assert r1.stdout == "wrote CLAUDE.md\n" and r2.stdout == "unchanged CLAUDE.md\n"
+    assert r2.returncode == 0
+    assert (tmp_path / "CLAUDE.md").read_text() == text
+
+
+def test_check_without_a_profile_and_valid_guide_is_clean(tmp_path):
+    bare_repo(tmp_path, guide=False)
+    w = run(tmp_path, "--write", mode="guide")
+    assert w.returncode == 0 and w.stdout == "wrote CLAUDE.md\n"
+    r = run(tmp_path)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "reading guide" not in r.stdout
+
+
+def test_missing_index_without_a_profile_still_exits_two(tmp_path):
+    bare_repo(tmp_path, guide=False)
+    (tmp_path / "docs" / "README.md").unlink()
+    r = run(tmp_path, index=None)
+    assert r.returncode == 2
+    assert (
+        r.stderr
+        == "toolkit.yaml: missing required key 'docs.index' (or pass --index)\n"
+    )
