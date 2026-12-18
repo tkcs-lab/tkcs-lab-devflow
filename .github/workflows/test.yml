@@ -22,8 +22,8 @@ jobs:
       PLAYWRIGHT_VERSION: "1.63.0"
       CLAUDE_CODE_VERSION: "2.1.322"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: actions/checkout@11bd705e8117b72180a81262764f6354d9e01243 # v4.2.1
+      - uses: actions/setup-python@39cd14950378088e1839872f7b06a4347c502685 # v5.3.0
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install the test requirements

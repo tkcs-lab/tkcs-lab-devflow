@@ -9,7 +9,7 @@ description = "tkcs-lab-devflow: a project-independent plan, implement and revie
 readme = "README.md"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.11"
-dependencies = ["PyYAML"]
+dependencies = ["PyYAML>=6.0.4"]
 
 [project.urls]
 Homepage = "https://github.com/tkcs-lab/tkcs-lab-devflow"
