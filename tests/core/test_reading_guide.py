@@ -447,3 +447,23 @@ def test_check_entry_malformed_markers_with_other_marked(tmp_path):
     errors, warnings = rg.check_entry(tmp_path, inputs)
     assert errors == ["CLAUDE.md: reading guide markers are duplicated or unbalanced"]
     assert warnings == []
+
+
+def test_reading_protocol_names_every_guide_source():
+    """The policy's Reading protocol names every source the renderer can emit."""
+    from conftest import ROOT
+
+    text = (ROOT / "playbooks" / "policies" / "docs.md").read_text()
+    for term in [
+        "`Read first:`",
+        "openspec/specs/",
+        "### Requirement",
+        "docs/architecture.md",
+        "sysml/model/",
+        "ADR index",
+        "changelog",
+        "archive/",
+        "openspec/changes/",
+        "sysml/changes/",
+    ]:
+        assert term in text, f"policy does not mention {term!r}"

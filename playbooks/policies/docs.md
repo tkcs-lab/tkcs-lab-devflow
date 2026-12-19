@@ -15,17 +15,26 @@ index; the index routes to leaf docs that are opened only when a row matches the
 - `docs/archive/`: superseded docs, kept for history, never read by default.
 - Transient docs (`*-plan.md`, `*-review.md`, `<n>/plan.md`, `<n>/deviations.md`) are never indexed. A doc over 400 lines is a warning: split it.
 - The entry file holds the title with a two-line description, a layout list (at most 8 lines), the commands
-  (at most 10), the hard rules (at most 10) and a `## Docs` section:
-  `Open [docs/README.md](docs/README.md) first, then only the rows that match your task.` (with the profile's
-  index path).
+  (at most 10), the hard rules (at most 10) and a `## Docs` section: the reading guide that
+  `tld ops docs-index guide --profile .tld/toolkit.yaml --write` writes from the profile, plus any rule lines
+  the repository adds.
 
 ## Reading protocol
 
-1. The entry file is already loaded. Open the index and nothing else.
-2. Open only the rows that match the task.
-3. For decisions read the ADR index, then only the ADRs whose one-line decision touches the area.
-4. Never read `archive/` or another change's plan. Never read every doc.
-5. A brief with a `Read first:` line names the exact docs: open those, and the index only if they are not enough.
+The entry file's reading guide (`tld ops docs-index guide`) is this protocol for one repository, limited to the
+sources its profile declares.
+
+1. The entry file is already loaded. A brief with a `Read first:` line names the exact docs: open those, and the
+   index only if they are not enough.
+2. Otherwise open the index and only the rows that match the task.
+3. Behaviour, with specs: list `openspec/specs/`, then read only the matching `### Requirement` block.
+4. Structure, with an architecture model: read `docs/architecture.md`; open `sysml/model/` only to change the
+   model.
+5. Decisions: read the ADR index, then only the ADRs whose one-line decision touches the area.
+6. Release history: only the changelog section you need.
+7. Code: search for the symbol, path or exact message text and read only the lines around each hit.
+8. Never read `archive/`, another change's plan, or another change's `openspec/changes/` or `sysml/changes/`.
+   Never read every doc.
 
 ## Writing rules
 
@@ -47,7 +56,8 @@ An error of `tld ops docs-index check` has one severity: **blocking** (a doc add
 row, a broken link, an entry file over 60 lines). A warning is non-blocking. The dod playbook fails on an error.
 
 Only three things edit the index or the entry file: the retirement phase of a plan, `docs init` (which builds
-the index) and `docs tidy` (its mechanical fixes). Every other change, and every role, reports index errors and
+the index) and `docs tidy` (its mechanical fixes) (the retirement phase and docs init write the reading guide;
+tidy only refreshes it). Every other change, and every role, reports index errors and
 does not fix them: a phase reports `docs-changed: <added|moved|deleted> <path>` lines, and the retirement
 phase adds the rows.
 
@@ -61,6 +71,9 @@ What any change does:
 2. Run `tld ops docs-index check --profile .tld/toolkit.yaml` before finishing.
 3. The entry file changes only to keep a layout, command or rule line true. New detail is a new doc plus a
    row, never more entry file.
+4. A change to the profile's `docs`, `spec` or `sysml` keys runs `tld ops docs-index guide --profile
+   .tld/toolkit.yaml --write` in the same change (in a plan: the retirement phase); `check` warns about a stale
+   guide.
 
 ## Never
 

@@ -342,6 +342,8 @@ sysml check --profile .tld/toolkit.yaml` and `tld ops sysml render --check --pro
 
 Index parts: the retirement phase also updates the docs index: one row per doc the plan added, moved or deleted
 (the plan document is never indexed), the ADR-index rows, and the entry-file lines a change made untrue; it runs
+`tld ops docs-index guide --profile .tld/toolkit.yaml --write` when the plan changes the profile's `docs`,
+`spec` or `sysml` keys or the entry file holds no reading guide yet, and it runs
 `tld ops docs-index check --profile .tld/toolkit.yaml` until it exits 0. No other phase edits the index or the
 entry file ([policies/docs.md](policies/docs.md)); a phase that adds, moves or deletes a doc reports a
 `docs-changed:` line and you list the expected rows in the retirement phase's brief.

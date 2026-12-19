@@ -41,7 +41,8 @@ and open one pull request, never to merge.
    paths. Fix each unresolved line by hand.
 5. The entry file: when it is longer than 60 lines or holds detail, move each section's text, verbatim, into a
    doc under `guides/` or `architecture/` named for the section, then rewrite the entry file to the shape in the
-   policy. No sentence is dropped; list every moved section in the pull request under `## CLAUDE.md`.
+   policy, leaving the `## Docs` section with only its rule lines (step 10 writes the reading guide). No sentence
+   is dropped; list every moved section in the pull request under `## CLAUDE.md`.
 6. Write the index with one row per doc, grouped under headings named after the directories. Over 150 lines,
    give a directory its own `README.md` and link only that from the index.
 7. With ADRs (`docs.adr_dir`), make `docs.adr_index` list every ADR, mirroring the existing rows.
@@ -50,6 +51,9 @@ and open one pull request, never to merge.
 10. Edit the profile's `docs` block by hand: set `index` to the index path, shrink `must_read` to at most three
     entries every task needs (the limit setup proposes too, C6), set `plan_dir: docs/plans/`. Change nothing
     else, comments included. Then `tld profile validate .tld/toolkit.yaml` until it exits 0.
+    Then run `tld ops docs-index guide --profile .tld/toolkit.yaml --write`; on exit 1 show its message,
+    shorten the entry file and run it again, then `tld ops docs-index check --profile .tld/toolkit.yaml` until
+    it exits 0.
 11. Commit, `git push -u origin chore/docs-init-<yyyymmdd>` and `github.pr_create` one pull request with the
     headings `## What changed`, `## Moved files` (a table: old path, new path), `## CLAUDE.md` (which section
     went to which doc), `## Profile changes` (the `docs` block before and after, as a fenced `yaml` block) and
@@ -77,9 +81,12 @@ Unattended, meant to run on a schedule with nobody watching.
    - a row whose target was deleted in git (`git log --diff-filter=D -- <path>` is not empty) is removed;
    - a missing ADR-index row, mirroring the existing rows (title from the first heading);
    - other broken links only when the intended target is unambiguous.
+   - an out-of-date reading guide (the check's warning): `tld ops docs-index guide --profile
+     .tld/toolkit.yaml --write`; tidy never writes a first guide into an entry file that has none.
 4. **Judgement items** are listed, never done: stale docs and docs over 400 lines, an index over 150 lines, two
    docs whose summaries say the same, plan files left in the plan directory, a broken link with no obvious target,
-   an ADR row whose format cannot be mirrored. With judgement items and no fix, open no pull request: update the
+   an ADR row whose format cannot be mirrored, a reading guide that `guide --write` refuses (with its message).
+   With judgement items and no fix, open no pull request: update the
    open issue whose title starts with `Docs tidy:` (`github.issue_search`, `github.issue_update`), else
    `github.issue_create` the issue `Docs tidy: <n> items to decide` with the checklist.
 5. `github.pr_subscribe` the pull request when the runtime offers it; never wait.
