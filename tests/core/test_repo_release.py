@@ -134,13 +134,13 @@ def test_build_step_has_platforms_and_file(doc):
 
 def test_new_actions_are_the_pinned_shas_of_d4(doc):
     expected = {
-        "Set up Python": "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
-        "Set up QEMU": "docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130",
+        "Set up Python": "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+        "Set up QEMU": "docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1",
         "Upload the release assets": "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
         "Download the release assets": "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333",
-        "Set up Buildx": "docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f",
-        "Log in to ghcr": "docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9",
-        "Build the board image": "docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8",
+        "Set up Buildx": "docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069",
+        "Log in to ghcr": "docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550",
+        "Build the board image": "docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc",
     }
     for name, uses in expected.items():
         assert step(doc, name)["uses"] == uses, name
