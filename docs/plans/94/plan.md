@@ -149,7 +149,7 @@ Stale is a warning and not an error because `check` runs after every merge, and 
 
 ### 3.7 This repository's entry file (p3)
 
-After `guide --write`, the `## Docs` section of `AGENTS.md` is: the heading, an empty line, the block, an empty line, and the single kept line `If you add, move or delete a doc, update its row in the same change.` The two old sentences "Open [docs/README.md](docs/README.md) first, then only the rows that match your task. Do not read other docs for context." are removed by hand, because the guide's items 1 and 2 and its last line say the same. That removes no rule.
+After `guide --write`, the `## Docs` section of `AGENTS.md` is: the heading, an empty line, the block, an empty line, and the single kept line `If you add, move or delete a doc, update its row in the same change.` The two old sentences "Open `docs/README.md` first, then only the rows that match your task. Do not read other docs for context." are removed by hand, because the guide's items 1 and 2 and its last line say the same. That removes no rule.
 
 ### 3.8 The spec change
 
