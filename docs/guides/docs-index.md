@@ -28,9 +28,9 @@ A doc starts with `# Title` and a summary of at most 3 lines; each fact lives in
 
 ## How a session reads
 
-`CLAUDE.md` is already loaded. Open the index and nothing else, then only the rows that match the task.
-For decisions read the ADR index and only the ADRs whose one-line decision touches the area. Never read
-`archive/` or another change's plan, and never read every doc.
+The entry file's reading guide lists, in order, the sources this repository has: a brief's `Read first:` docs,
+the index and its matching rows, then specs, the architecture doc, the ADR index and the changelog where they
+exist, then a code search. Never read `archive/` or another change's plan, and never read every doc.
 
 ## Keeping it current
 
@@ -40,6 +40,20 @@ For decisions read the ADR index and only the ADRs whose one-line decision touch
 - `/dod` reports a `docs index` row; an index error fails it (C3).
 - The `tech-writer` role reports index errors through `checklists/docs.md` when the profile requires it; it never fixes the index (only the retirement phase, `/docs init` and `/docs tidy` edit it).
 - `/docs tidy` repairs drift: missing rows, repointable links, rows for deleted docs.
+
+## The reading guide
+
+The reading guide is a block between `<!-- tld:reading-guide v1 -->` and `<!-- /tld:reading-guide -->` in the
+entry file. It lists, in order, the sources this repository has and what to skip, so a session reads only what
+it needs. Run `tld ops docs-index guide [--write]` to render or write it. The entry file is `AGENTS.md` when
+`CLAUDE.md` links it; otherwise it is `CLAUDE.md`.
+
+Three write cases: the markers are already present (the block is replaced), the entry file has a `## Docs`
+heading (the block is inserted under it), or no heading (the section is appended). No line outside the markers
+is dropped. The write is refused when the entry file is a symlink, the markers are broken, a profile path is
+invalid, or the result exceeds 60 lines. `check` warns when the guide is stale, errors on broken markers, and
+reports nothing when no guide exists. The guide is written by docs init and a plan's retirement phase; docs
+tidy only refreshes an existing one.
 
 ## /docs
 
