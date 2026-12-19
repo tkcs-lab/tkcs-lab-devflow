@@ -4,19 +4,19 @@ Decision for running OpenCode 2.5.1 as a persistent server with controller-creat
 
 Status: Proposed, pending owner approval (issue 131).
 
-Revision checked: main `17f1444` (the cited code is unchanged since `f79c5da`, where the plan was verified; main has since moved to `035339f`, a change to `tests/requirements.txt` only). Owner baseline means the private master memory v7.27, accepted by the owner on 19 December 2026, cited as `(R3 baseline)`; it is not published and raw evidence is never copied. Facts not verified here say `unverified`, `agent-reported` or name a probe (P1 to P7, [probe pack](opencode-native-delivery.md#5-ordered-work-packages)).
+Revision checked: main `17f1444` (the cited code is unchanged since `f79c5da`, where the plan was verified; main has since moved to `035339f`, a change to `tests/requirements.txt` only). Owner baseline means the private master memory v7.27, accepted by the owner on 19 December 2026, cited as `(R3 baseline)`; it is not published and raw evidence is never copied. Facts not verified here say `unverified`, `agent-reported` or name a probe (P1 to P7, checked just in time by the gates G1 to G4 of [delivery 5](opencode-native-delivery.md#5-ordered-work-packages)).
 
 ## 1. Decision summary
 
 - D1: one controller and one ledger; a runtime seam (`SessionRuntime`, `Workspace`) separates provisioning and execution from scheduling, gates and publication ([section 5](#5-target-architecture-and-the-runtime-boundary)).
-- D2: the native persistent server is driven by `opencode run --server` first; the HTTP API replaces the subprocess later, behind the same seam.
+- D2: the native persistent server is driven by `opencode run --server` first (flags beyond the R3-proven ones unverified, [section 5](#5-target-architecture-and-the-runtime-boundary)); the HTTP API replaces the subprocess later, behind the same seam.
 - D3: the controller creates linked worktrees and checks invariants around every turn ([section 6](#6-worktree-safety-model)).
 - D4: correction by a resumed session when eligible, otherwise a fresh worktree and session ([section 7](#7-execution-correction-and-resume-semantics)).
-- D5: review bound to the exact commit; each cloud call explicitly authorized, no fallback ([section 8](#8-exact-revision-review-and-verification-binding)).
-- D6: plan contract version 2 and a second approval source for Claude plans ([delivery 1](opencode-native-delivery.md#1-plan-contract-and-approval-binding-r41)).
+- D5: review bound to the exact commit; each cloud call explicitly authorized by an authenticated, exact-gate human answer, no fallback ([section 8](#8-exact-revision-review-and-verification-binding)).
+- D6: plan contract v2 and a second approval source for Claude plans; manifest schema, approval record and installed tld versions are separate ([delivery 1](opencode-native-delivery.md#1-plan-contract-and-approval-binding-r41)).
 - D7: namespaced `tld-*` assets in a two-phase install ([delivery 2](opencode-native-delivery.md#2-installation-r42)).
-- D8: telemetry events emitted by the controller, local file first, exporter optional ([delivery 3](opencode-native-delivery.md#3-telemetry-contract)).
-- D9: Board per-item session link and best-effort reporting instead of refusal ([delivery 4](opencode-native-delivery.md#4-board-integration-r44)).
+- D8: controller events written to a local journal; the already deployed `tkcs_workflow.py` helper stays the only exporter ([delivery 3](opencode-native-delivery.md#3-telemetry-contract)).
+- D9: Board per-item session link and best-effort status reporting, kept apart from authenticated gate authorization ([delivery 4](opencode-native-delivery.md#4-board-integration-r44)).
 - D10: freeze now, retire after R4.5 acceptance: the 1.19.6 adapter, quick and OpenCode planning. Hardware, model and context choices are frozen as the owner set them.
 
 ## 2. Baseline and evidence
@@ -85,13 +85,13 @@ Both tables restate the R3 acceptance of the owner; nothing here was re-measured
 | Layer | Role | Status |
 |---|---|---|
 | Claude plan | manifest and prose, written by `/tld:make-plan` | unchanged |
-| Approval | sealed record bound to plan, base and profile (`src/tld/plan/local.py:215-235`) | adapted (D6) |
+| Approval | sealed record bound to plan, base and profile (`src/tld/plan/local.py:215-235`); an integrity check, not an authority boundary (W8) | adapted (D6) |
 | Controller core | scheduler, ledger, gates, publication (`src/tld/implementation/controller.py:80`) | reused |
 | Runtime seam | `SessionRuntime` and `Workspace` protocols | new, proposed |
 | Native OpenCode driver | supervised `opencode run --server`, later HTTP | new, proposed |
 | Bifrost | gateway, per-level alias, virtual key (R3 baseline) | owner infrastructure, unchanged |
 | Board | best-effort status, per-item session link | adapted (D9) |
-| Telemetry | `telemetry.jsonl` beside the ledger, optional export | new, proposed |
+| Telemetry | `telemetry.jsonl` journal beside the ledger; the deployed helper is the only exporter | new journal, proposed |
 
 ```mermaid
 flowchart LR
@@ -113,41 +113,54 @@ flowchart LR
 - `SessionRuntime` protocol in core (new module `src/tld/workers/session.py`, proposed): `open(job, workspace) -> SessionHandle` returns the OpenCode session id; `turn(handle, prompt, deadline, cancel) -> TurnResult(events, final_text, state)` serves the first turn and corrections alike; `cancel(handle)`; `close(handle)`.
 - `Workspace` protocol: `provision(base_sha, name) -> path`, `invariants(path) -> Digest`, `release(path)`.
 - The legacy snapshot path implements the old `Runtime` (`src/tld/workers/local.py:62-70`) unchanged. The native path implements `SessionRuntime` plus a worktree `Workspace`. `Controller._execute` (`src/tld/workers/local.py:245`) chooses by the explicit flag `--runtime native`; the default stays legacy. There is no second scheduler, ledger or publication path.
-- Native driver (D2): the first implementation drives `opencode run --server URL --model ALIAS --format json --title T --dir WORKTREE [-s SESSION]` as a supervised subprocess (proven in R3 on 2.5.1, R3 baseline). The session id is read from the first JSON event, never from the title.
+- Native driver (D2): the first implementation runs `opencode run --server URL --model ALIAS --format json --title T [-s SESSION]` as a supervised subprocess whose working directory is the worktree. R3 proved on 2.5.1 only `run --server URL --model ALIAS --format json --title T` from a worker directory, native worktrees and `-s` resume (R3 baseline). The `--dir` flag (used by the 1.19.6 adapter, `adapters/opencode/worker.py:74-75`) is unverified on 2.5.1 and is not relied on (probe P2). The session id is read from the first JSON event, never from the title.
 - After every turn the driver checks the session with `opencode session export ID --server URL` (the command comes from the R3 baseline; unverified on 2.5.1, probe P4). Process exit status alone is never acceptance (R3 baseline F05, F08). An unexpected second session (F09) is recorded as `orphan_sessions` in the ledger and reported.
-- Server URL and model alias come from the operator's configuration outside the checkout. The HTTP API (`interrupt`, `wait`, events) replaces the subprocess only after probes P4 and P5 pass, behind the same protocol.
+- Server URL and model alias come from the operator's configuration outside the checkout. The HTTP API (`interrupt`, `wait`, events) replaces the subprocess only after probe P5 passes (and P4 for abort behaviour), behind the same protocol.
 - Limits for native turns: attempt deadline 3600 s, stall limit 1800 s without a JSON event (one long generation lasted about 21 min in R3 history), kill by process group, reusing `src/tld/workers/process.py:26-66`.
 
 ## 6. Worktree safety model
 
 - W1: the controller, not the model, runs `git worktree add --detach <worktree root>/<run>/<phase>-<attempt> <base sha>` from the trusted checkout. The worktree root lies outside the canonical checkout. Every worktree is recorded in the ledger (`worktrees[]`: path, base, attempt); only recorded worktrees are ever removed. Never `prune`, `reset`, `clean` or `stash` anything else (the owner's checkout held dirty worktrees of unknown provenance, R3 baseline, agent-reported).
 - W2: preflight on the canonical checkout: clean, expected branch, `HEAD` equals the approval's base after fetch. A mismatch blocks (an earlier session started at the wrong revision).
-- W3: the session directory equals the worktree. The driver passes `--dir`, and probe P2 must show the exported session directory. Until then the first line of every worker brief is `git rev-parse HEAD` with a stop on mismatch, and the controller compares the worktree `HEAD` after the turn.
+- W3: the session directory equals the worktree. The driver starts the process with the worktree as its working directory; whether 2.5.1 records that directory for the session, and whether `--dir` is accepted, is unverified (probe P2). Until P2 passes, the first line of every worker brief is `git rev-parse HEAD` with a stop on mismatch, and the controller compares the worktree `HEAD` after the turn.
 - W4: invariants digest before and after each turn: `git for-each-ref` of the shared repository, `git worktree list`, repository and worktree config files, the hooks directory listing. Any change except the worktree's own files rejects the attempt (`rejection: invariants`) and preserves the worktree.
-- W5: proposal extraction by the controller only. `read_snapshot` (`src/tld/workers/repository.py:154`) is extended to accept the single root `.git` link file of a linked worktree (a regular file whose content is `gitdir:` plus the recorded path) and skip it. Then the same `checked_changes` (`src/tld/workers/repository.py:194`), scope, size, secret and mode rules apply. `Repository.stage` (`src/tld/workers/repository.py:121`) builds the proposal commit from checked bytes with a temporary index. Git runs with the isolated environment of `src/tld/workers/repository.py:63-72` and hooks disabled.
+- W5: Git-backed proposal extraction by the controller only, never by a model or from the model's own diff. Inputs: the recorded base commit and the worktree, read with the isolated Git environment of `src/tld/workers/repository.py:63-72`, hooks disabled and the worktree index ignored (a worker's `git add` changes nothing). The controller enumerates tracked changes against the base (`git diff --raw -z --no-renames BASE`), untracked files and ignored files (`git status --porcelain=v2 --ignored -z`), then reads each listed path with `lstat`, no symlink followed.
+  - Accepted into the proposal: a regular text file that is listed in the phase's literal edit scope, is not ignored, keeps its mode, and passes the size, secret and path rules of `checked_changes` (`src/tld/workers/repository.py:194`). `Repository.stage` (`src/tld/workers/repository.py:121`) builds the proposal commit from those bytes with a temporary index.
+  - Rejected (`rejection: scope`): a tracked change outside the edit scope, a mode change, a symlink, submodule or special file, a binary or oversized file, a secret hit, an ignored file named in the edit scope, a moved `HEAD` (the worker committed or switched branch).
+  - Unexpected and generated files (untracked or ignored outside the scope: caches, build output, virtual environments): never proposed, never deleted by the controller, listed by path and size in `attempt.unexpected[]` with a count in the report. More than 100 such entries or any inside `.git` rejects the attempt (`rejection: invariants`).
+  - Preservation: a rejected, failed, interrupted or abandoned worktree is kept unmodified, with the digest of its raw diff, until the owner discards it; it is the evidence of the attempt. An accepted worktree is released only after the integration commit is recorded. `read_snapshot` (`src/tld/workers/repository.py:154`) is not used on a worktree: it rejects `.git` by design, which is why the Git enumeration replaces it for the native path.
 - W6: workers never commit, push, switch branch, stash or edit Git configuration. Native permission rules deny those shell patterns; the detective control W4 backs it.
 - W7: stale worktree: when `ledger.head` moved since the attempt base, the existing `git.integrate` conflict check (`src/tld/implementation/git.py:62-69`) decides. A conflict or an invariant failure starts a fresh worktree and session from the latest head (the existing second attempt, `ATTEMPTS = 2` at `src/tld/implementation/controller.py:18`).
-- W8: the controller and the worker share one operating-system user in the accepted container. The ledger (directory mode 0700, `src/tld/implementation/ledger.py:23`) and the approval key are therefore protected only by that mode, the native `external_directory` permission (a rejected external-directory request was observed in R3.2, R3 baseline) and re-verification: the controller trusts no worker-written file and re-runs every check itself. Delivery needs a human gate plus the GitHub rulesets, the hard control (`SECURITY.md:9`).
+- W8: threat model. The controller and the worker run as one operating-system user in the accepted container. Directory mode 0700 (`src/tld/implementation/ledger.py:23`) does not isolate them: any process of that user, including a model-driven shell, can read or rewrite the ledger, the telemetry journal and the approval key, and can alter Git state and configuration. Controller checks (W4, W5, re-verification) are therefore detective and catch model mistakes and accidents; they are not an authority boundary against a worker that acts deliberately. The native `external_directory` permission (a rejected external-directory request was observed in R3.2, R3 baseline) lowers the chance of accidents; it is a policy of the same runtime, not a boundary.
+- The actual external authority boundary is outside that user: the GitHub rulesets (pull request with one approval, required checks, no force push, `SECURITY.md:9`), the owner's authenticated approval of the pull request and merge, and any credential the worker environment does not hold (the push token and the cloud-review alias are given to the controller step only, never exported to the session environment; with one user this limits exposure but does not prevent a deliberate read). Everything the sealed approval, the ledger or the `human[]` entries record is integrity evidence for the owner, not an authorization a hostile worker could not forge.
 
 | Aspect | Legacy sandbox | Native worktree |
 |---|---|---|
 | Isolation unit | OS runner on a disposable copy | permission policy on a linked worktree |
 | Who creates the commit | controller from checked bytes | controller from checked bytes, same |
 | Ref safety | refs unreachable | shared object store, detective invariants W4 |
-| State tamper resistance | separate runner | same user, mode 0700 plus re-verification |
+| State tamper resistance | separate runner | same user: no isolation, detective checks only; authority rests on GitHub and the owner |
 | Network | offline verify copies | verification commands run by the controller in a scratch copy of the proposal commit, offline when the platform allows, otherwise documented |
 | Cost | one fresh copy per job | one worktree per attempt, cheap |
 
-A worktree is not an operating-system security boundary. Accepting it for the owner's private-project use is recommended, pending owner decision O1 ([delivery 7](opencode-native-delivery.md#7-unresolved-owner-decisions)).
+A worktree is not an operating-system security boundary, and neither is mode 0700. Accepting that residual risk for the owner's private-project use is recommended, pending owner decision O1 ([delivery 7](opencode-native-delivery.md#7-unresolved-owner-decisions)); the isolating alternative is a controller under a separate user or host (O7).
 
 ## 7. Execution, correction and resume semantics
 
 - Attempt states: `prepared`, `running`, `proposed`, `checked`, then `accepted` or `rejected`; a rejection may lead to `correcting`. Today an attempt is `running` then `integrated` (`src/tld/implementation/controller.py:201`, `src/tld/implementation/controller.py:333`).
-- Correction is a new attempt record `{kind: correction, mode: resumed|fresh, parent_attempt, round}`.
-- Resume eligibility predicate R holds only when all hold: a session id is recorded; `session export` succeeds on the server; the worktree exists; its `HEAD` equals the attempt base; invariants W4 hold; rounds used are fewer than 2; every finding path lies inside the phase's authorized edit scope.
+- Counters are separate. An attempt is one worktree plus one session (`attempt.number`, total `attempts_total`). A correction round is a returned finding set (`correction_rounds`). Correction is a new attempt record `{kind: correction, mode: resumed|fresh, parent_attempt, round}` and counts in both. The existing `ATTEMPTS = 2` (`src/tld/implementation/controller.py:18`) bounds execution attempts only.
+- Resume eligibility predicate R holds only when all hold: a session id is recorded; `session export` succeeds on the server (unverified on 2.5.1, probe P4); the worktree exists; its `HEAD` equals the attempt base; invariants W4 hold; correction rounds used are fewer than 2; every finding path lies inside the phase's authorized edit scope.
 - R true: send the correction brief with `-s`. R false: a fresh worktree from the latest head and a new session; the brief carries the findings and the digest of the rejected diff, not a transcript. Both paths end in the same checks.
-- Limits: two correction rounds per phase, then `HumanRequired` (`src/tld/implementation/controller.py:21`). Final-review repair rounds rise from one (`src/tld/implementation/controller.py:427-429`) to two, recommended, pending O4; each re-runs gates and the final review for the new head.
-- Interrupted execution: `tld implement --resume` (proposed) re-verifies approval, binding and that `refs/heads/<feature>` equals `ledger.head`; marks attempts left `running` as `abandoned`; records their sessions under `orphan_sessions`; starts fresh attempts from the head. It never reuses an abandoned worktree. Today there is no resume of execution (`src/tld/implementation/controller.py:153`).
+
+| Event | Handling | Counts as |
+|---|---|---|
+| Interruption (controller or server stops) | `tld implement --resume` (proposed) re-verifies approval, binding and that `refs/heads/<feature>` equals `ledger.head`, marks attempts left `running` as `abandoned`, records their sessions under `orphan_sessions`, preserves their worktrees, starts a fresh attempt from the head; never reuses an abandoned worktree (today there is no resume, `src/tld/implementation/controller.py:153`) | attempt in `attempts_total`, no correction round |
+| Execution failure, timeout, cancel | one retry from the latest head, as today | execution attempt, within `ATTEMPTS` |
+| Verification failure of the proposal | `rejected`; correction by R-true resume or fresh attempt with the failing evidence | correction round |
+| Review finding (phase roles, final review) | same correction path; final-review repair rounds rise from one (`src/tld/implementation/controller.py:427-429`) to two, recommended, pending O4, each re-running gates and the final review for the new head | correction round, or repair round |
+| Integration conflict (`git.integrate`, `src/tld/implementation/git.py:62-69`) or invariant failure | fresh worktree and session from the latest head; no findings sent | execution attempt, no correction round |
+
+- Limits (proposed, pending O11): at most 2 correction rounds and at most 4 attempts in total per phase; exceeding either raises `HumanRequired` (`src/tld/implementation/controller.py:21`). Preserved worktrees stay until the owner discards them.
 - Parallelism: `min(operator limit, manifest.max_parallel, 2)` (the cap today is `src/tld/implementation/controller.py:186`). Capacity is not tied to inference: one inference slot, sessions may queue at the gateway, and no simultaneous-inference or speedup claim is made (Not proven, R3 baseline).
 
 ## 8. Exact-revision review and verification binding
@@ -155,12 +168,12 @@ A worktree is not an operating-system security boundary. Accepting it for the ow
 - Every verification record already carries `commit` (`src/tld/workers/local.py:89`); add `tree` (the tree SHA) and `attempt`.
 - Review record `{commit, base, input_sha256, reviewer_alias, session_id, verdict, findings_sha256, authorized_by}`, stored in `ledger.final[]` (`src/tld/implementation/controller.py:391`).
 - The review input is generated from the committed SHA only: `git diff base..commit`, the changed-file blobs from that commit and the evidence list, never a working tree. Its SHA-256 is recorded; this closes the R3 gap that a reviewed dirty tree was not proven equal to the commit (R3 baseline).
-- The cloud reviewer runs with `--dir` set to an empty scratch directory and receives the input as the prompt. The verdict is the strict JSON of `finish.review_findings` (`src/tld/implementation/finish.py:118`).
-- A cloud call needs a `human[]` gate `cloud-review` (`src/tld/implementation/controller.py:167-173`) with evidence `{commit, input_sha256, alias, bytes}`. There is no automatic fallback: a missing alias or a failed call blocks and never substitutes a local model. The authorization covers one commit; any head change voids the verdict and requires a new review.
+- The cloud reviewer runs from an empty scratch working directory (not `--dir`, unverified, probe P2) and receives the input as the prompt. The verdict is the strict JSON of `finish.review_findings` (`src/tld/implementation/finish.py:118`).
+- A cloud call needs a `human[]` gate `cloud-review` (`src/tld/implementation/controller.py:167-173`) with evidence `{commit, input_sha256, alias, bytes}`. The answer must be authenticated and bound to exactly that gate ([delivery 4](opencode-native-delivery.md#4-board-integration-r44)); a status write never satisfies it. There is no automatic fallback: a missing alias or a failed call blocks and never substitutes a local model. The authorization covers one commit; any head change voids the verdict and requires a new review.
 - The publication gate requires `review.commit == ledger.head` (`src/tld/implementation/publication.py:87`). Roles at `implement_phase` stay bound to the proposal commit through `RoleGate.commit` (`src/tld/workers/local.py:98`).
 
 ## 9. Compatibility and rollback
 
 - All changes are additive: `--runtime native` is opt-in; the 1.19.6 path and its tests (`tests/adapters/opencode/test_worker.py:1`) stay green until R4.5 is accepted and the owner retires them.
 - New manifest keys are optional, approval records of version 1 stay valid, the Board field is optional, and each work package ships alone ([delivery 5](opencode-native-delivery.md#5-ordered-work-packages)).
-- Rollback of any package: do not pass `--runtime native`, or restore the previous namespaced asset directory.
+- Rollback of any package: do not pass `--runtime native`, or reinstate the previous versioned asset directory ([installation assumptions](opencode-native-delivery.md#2-installation-r42)).
