@@ -17,8 +17,20 @@ project fact comes from the project profile `.tld/toolkit.yaml`.
 
 ## Docs
 
-Open [docs/README.md](docs/README.md) first, then only the rows that match your task. Do not read other
-docs for context. If you add, move or delete a doc, update its row in the same change.
+<!-- tld:reading-guide v1 -->
+Take each answer from the first source below that has it, read only the part you need, then stop.
+
+1. A `Read first:` line in your prompt or brief: open those docs first.
+2. How it works or how to do something: [docs/README.md](docs/README.md), then only the rows that match.
+3. Required behaviour, rules and exact messages: list `openspec/specs/`, then read only the matching `### Requirement` block of `openspec/specs/<capability>/spec.md`.
+4. Which parts exist and how they connect: [docs/architecture.md](docs/architecture.md); open `sysml/model/` only to change the model.
+5. What changed in a release: [CHANGELOG.md](CHANGELOG.md), only the section you need.
+6. The code: search for the symbol, path or exact message text, then read only the lines around each hit.
+
+Do not read every doc. Skip `archive/` directories, the plans under `docs/plans/`, `openspec/changes/` and `sysml/changes/` unless your task names them.
+<!-- /tld:reading-guide -->
+
+If you add, move or delete a doc, update its row in the same change.
 
 ## Commands
 
