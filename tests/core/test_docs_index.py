@@ -524,6 +524,7 @@ def test_this_repository_docs_index_is_clean():
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
     assert "error:" not in r.stdout
+    assert "reading guide" not in r.stdout
 
 
 def test_claude_md_is_thin():
@@ -533,6 +534,7 @@ def test_claude_md_is_thin():
     assert "(AGENTS.md)" in text, "CLAUDE.md points to AGENTS.md, the agent entry"
     agents = (REPO_ROOT / "AGENTS.md").read_text()
     assert len(agents.splitlines()) <= 60 and "docs/README.md" in agents
+    assert "<!-- tld:reading-guide v1 -->" in agents
 
 
 def test_there_is_one_plugin():
