@@ -4,7 +4,7 @@ Decision for running OpenCode 2.5.1 as a persistent server with controller-creat
 
 Status: Proposed, pending owner approval (issue 131).
 
-Revision checked: main `17f1444` (the cited code is unchanged since `f79c5da`, where the plan was verified). Owner baseline means the private master memory v7.27, accepted by the owner on 19 December 2026, cited as `(R3 baseline)`; it is not published and raw evidence is never copied. Facts not verified here say `unverified`, `agent-reported` or name a probe (P1 to P7, [probe pack](opencode-native-delivery.md#5-ordered-work-packages)).
+Revision checked: main `17f1444` (the cited code is unchanged since `f79c5da`, where the plan was verified; main has since moved to `035339f`, a change to `tests/requirements.txt` only). Owner baseline means the private master memory v7.27, accepted by the owner on 19 December 2026, cited as `(R3 baseline)`; it is not published and raw evidence is never copied. Facts not verified here say `unverified`, `agent-reported` or name a probe (P1 to P7, [probe pack](opencode-native-delivery.md#5-ordered-work-packages)).
 
 ## 1. Decision summary
 
@@ -31,7 +31,7 @@ Both tables restate the R3 acceptance of the owner; nothing here was re-measured
 | R3.2 verification (R3 baseline) | independent verification about 30 min 54 s; full suites about 16 min and 24.5 min |
 | R3.2 review (R3 baseline) | both independent cloud reviews ACCEPT, about 23 s and 33 s, about 0.13 USD together, through an explicitly selected alias, no automatic fallback |
 | R3.2 gateway (R3 baseline) | 185 gateway requests, of which 182 local; an extra orchestrator-like local session produced 67.6 percent of local completion tokens (role inferred, not confirmed) |
-| Contrast with this repository | the shipped contract is OpenCode 1.19.6: exact pin (`adapters/opencode/install.py:21`, `adapters/opencode/install.py:101-111`), snapshot of Git HEAD (`adapters/opencode/install.py:144`), one-shot `--pure run` (`adapters/opencode/worker.py:74-75`), administrator sandbox runner and loopback relay (`docs/architecture/opencode.md:13`); none of it is the 2.5.1 runtime R3 proved |
+| Contrast with this repository | the shipped contract is OpenCode 1.19.6: exact pin (`adapters/opencode/install.py:21`, `adapters/opencode/install.py:101-111`), snapshot of Git HEAD (`adapters/opencode/install.py:144`), one-shot `--pure run` (`adapters/opencode/worker.py:74-75`), administrator sandbox runner and loopback relay (`docs/architecture/opencode.md:46`, `docs/architecture/opencode.md:203`); none of it is the 2.5.1 runtime R3 proved |
 
 | Not proven or observed defect | Consequence for the design |
 |---|---|
@@ -53,7 +53,7 @@ Both tables restate the R3 acceptance of the owner; nothing here was re-measured
 | `git.py` | `src/tld/implementation/git.py:14-17`, `src/tld/implementation/git.py:62-69` | Reuse | compare-and-swap ref advance and the integrate conflict check |
 | `Verification`, `RoleGate`, role dispatch | `src/tld/workers/local.py:89`, `src/tld/workers/local.py:98`, `src/tld/implementation/controller.py:272` | Reuse | records already carry the commit |
 | `quick_git.py` and `implement.GitHub` | `adapters/opencode/quick_git.py:28`, `adapters/opencode/implement.py:31` | Reuse | runtime-independent Git and GitHub transport |
-| manifest, scope and phase validators | `src/tld/plan/manifest.py:56`, `src/tld/plan/scope.py:1`, `src/tld/plan/phases.py:226` | Reuse | extended additively by D6 |
+| manifest, scope and phase validators | `src/tld/plan/manifest.py:56`, `src/tld/plan/scope.py:49`, `src/tld/plan/phases.py:226` | Reuse | extended additively by D6 |
 | approval seal and `authenticated` | `src/tld/plan/local.py:215-235` | Reuse | HMAC seal, 24 hours, bound content |
 | `Controller` in `workers/local.py` | `src/tld/workers/local.py:148` | Adapt | split provisioning and execution behind the seam of D1 |
 | `Lifecycle` | `src/tld/workers/local.py:72-75` | Adapt | add session id and attempt |
