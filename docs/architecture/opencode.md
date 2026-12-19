@@ -8,6 +8,8 @@ Session 02 adds a separate attended Build quick controller. Phase 3 adds attende
 Phase 4 adds the local worker controller and its pinned non-interactive adapter. Run installation and profile
 validation from the original checkout outside OpenCode.
 
+A reassessment for native OpenCode 2.5.1 sessions and worktrees is proposed in [opencode-native.md](opencode-native.md); this document describes the pinned 1.19.6 adapter that exists today.
+
 ## Release and lifecycle
 
 The exact supported CLI release is **1.19.6**. The contract targets the native terminal interface with the v1
