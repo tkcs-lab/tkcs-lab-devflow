@@ -77,6 +77,8 @@ def check_target(target, *, write: bool) -> None:
         raise TargetError(f"target is not writable: {t} (check works on a read-only mount; apply and remove do not)")
     if write and not _owned(t):
         raise TargetError(f"target is not owned by the running user: {t}")
+    if write and os.stat(t).st_mode & 0o022:
+        raise TargetError(f"target is writable by group or others: {t}")
 
 
 def _state(obj: dict) -> dict:

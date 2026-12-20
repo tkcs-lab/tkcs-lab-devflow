@@ -640,3 +640,19 @@ def test_install_tree_group_writable_parent_refused(target):
     tree.apply(target, V1, "1.0.0")
     (target / "agents").chmod(0o775)
     assert ("agents", "not owned by the running user or writable by others") in refusal(target)
+
+
+@pytest.mark.parametrize("mode", [0o775, 0o757, 0o777])
+def test_install_tree_target_root_writable_by_others_refused(tmp_path, mode):
+    t = tmp_path / "d"
+    t.mkdir()
+    t.chmod(0o755)
+    tree.check_target(t, write=True)
+    t.chmod(mode)
+    tree.check_target(t, write=False)
+    with pytest.raises(tree.TargetError) as e:
+        tree.check_target(t, write=True)
+    assert str(e.value) == f"target is writable by group or others: {t}"
+    with pytest.raises(tree.TargetError):
+        tree.apply(t, V1, "1.0.0")
+    assert list(t.iterdir()) == []
