@@ -25,7 +25,7 @@ The installer SHALL write only skills, agents and commands whose names start wit
 - **THEN** apply and a later upgrade leave every one of them in place
 
 ### Requirement: Refuse collisions before writing
-Before it writes anything the installer SHALL refuse the whole apply, name each offending path and write nothing when a path it would write is held by a file it did not install, by an installed file that was changed since, by a symbolic link or by something that is not a regular file, or when a temporary file of an owned path exists that no pending apply explains.
+Before it writes anything the installer SHALL refuse the whole apply, name each offending path and write nothing when a path it would write is held by a file it did not install, by an installed file that was changed since, by a symbolic link or by something that is not a regular file, when a directory it would write through is not owned by the running user or is writable by group or others, or when a temporary file of an owned path exists that no pending apply explains.
 
 #### Scenario: Foreign file at an asset path
 - **WHEN** a file that the installer did not install exists at the path of a tld asset
@@ -37,6 +37,10 @@ Before it writes anything the installer SHALL refuse the whole apply, name each 
 
 #### Scenario: Symlink in the way
 - **WHEN** an asset path or one of its parent directories inside the target is a symbolic link
+- **THEN** apply refuses that path, writes nothing, and exits 1
+
+#### Scenario: Directory not owned or writable by others
+- **WHEN** a directory inside the target that apply would write through is owned by another user or is writable by group or others
 - **THEN** apply refuses that path, writes nothing, and exits 1
 
 #### Scenario: Singular folder or foreign skill name
@@ -100,7 +104,7 @@ Before it changes any asset, apply SHALL record the previous and the intended st
 - **THEN** it refuses, writes nothing and exits 1
 
 ### Requirement: Validate recovery metadata
-The manifest and the journal SHALL be validated completely (schema, owned paths, hashes, digests and the list of removals) before they are trusted. A journal SHALL be accepted only when the installed manifest equals its previous state or its intended state.
+The manifest and the journal SHALL be validated completely (schema, owned paths, hashes, digests and the list of removals) before they are trusted. An owned path has no dot or dot-dot component and no trailing newline, and the schema version SHALL be an integer. A journal SHALL be accepted only when the installed manifest equals its previous state or its intended state.
 
 #### Scenario: Inconsistent recovery metadata is refused
 - **WHEN** the journal or the manifest is malformed, lists a path that is not an owned asset, has a digest that does not match its files, or the journal's previous state matches neither the installed manifest nor its intended state
@@ -131,6 +135,10 @@ Remove SHALL delete only the files listed in the manifest whose content still ma
 #### Scenario: Modified file is kept
 - **WHEN** an owned file was edited after install and remove runs
 - **THEN** that file is kept and named, the manifest lists only the kept files, and remove exits 1
+
+#### Scenario: Journal that disagrees with the manifest
+- **WHEN** a well-formed journal matches neither state of the installed manifest and remove runs
+- **THEN** remove reports unreadable metadata instead of a pending apply, deletes nothing and exits 1
 
 #### Scenario: Remove refuses while an apply is pending
 - **WHEN** a journal exists and remove runs
