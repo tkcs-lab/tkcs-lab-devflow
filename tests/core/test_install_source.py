@@ -73,3 +73,17 @@ def test_install_source_symlink_skipped(tmp_path, monkeypatch):
     (tmp_path / "roles" / "leak.md").symlink_to(tmp_path / "outside.txt")
     monkeypatch.setattr(source, "_installed_root", lambda: tmp_path)
     assert read_tree("roles") == {"ok.md": b"ok"}
+
+
+def test_pyproject_build_requirement_is_bounded():
+    import tomllib
+
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    assert data["build-system"]["requires"] == ["setuptools>=84.2.1,<85"]
+
+
+def test_pyproject_runtime_dependency_has_a_floor():
+    import tomllib
+
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    assert data["project"]["dependencies"] == ["PyYAML>=6.0.5"]

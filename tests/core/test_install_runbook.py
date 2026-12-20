@@ -79,3 +79,33 @@ def test_install_runbook_safety():
     acceptance = [int(m) for m in re.findall(r"^(\d+)\. ", section("Live acceptance"), re.M)]
     assert acceptance == list(range(1, 12))
     assert "separate approval" in TEXT and "released tld" in TEXT
+
+
+def test_install_runbook_exec_scripts_take_variables_through_the_environment():
+    for line in LINES:
+        if "docker compose exec" in line and "sh -c" in line:
+            assert "'\"$" not in line, f"a variable is spliced into the script text: {line}"
+
+
+def test_install_runbook_names_the_shim_tests_without_a_count():
+    assert "hook tests of `SHIM_TESTS`" in TEXT and "23 hook tests" not in TEXT
+
+
+def test_install_runbook_resumed_downgrade_rule_is_stated_once_and_linked_from_rollback():
+    rule = "A resumed downgrade repeats `--allow-downgrade`"
+    assert TEXT.count(rule) == 1 and rule in section("Interrupted apply and stale lock")
+    assert "(#interrupted-apply-and-stale-lock)" in section("Rollback")
+
+
+def test_install_runbook_recoveries_are_two_subsections_with_preconditions():
+    body = section("Interrupted apply and stale lock")
+    parts = re.split(r"^### (.+)$", body, flags=re.M)
+    assert parts[1::2] == ["Move the journal aside", "Restore from backup"]
+    for text in parts[2::2]:
+        assert "Precondition" in text
+    assert "mv " in parts[2] and "test -f" in parts[4]
+
+
+def test_architecture_doc_marks_the_old_install_design_as_superseded():
+    text = (ROOT / "docs" / "architecture" / "opencode-native-delivery.md").read_text()
+    assert text.count('superseded by "Built (#133)"') >= 3 and "Built (#133):" in text

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import re
 
 import yaml
@@ -16,6 +17,7 @@ OWNED = re.compile(
 MANIFEST = "tld-assets.json"
 PENDING = "tld-assets.pending.json"
 LOCK = "tld-assets.lock"
+CREATE_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
 TEMP_SUFFIX = ".tld-tmp"
 MANIFEST_SCHEMA = 1
 TOP_DIRS = ("skills", "agents", "commands")

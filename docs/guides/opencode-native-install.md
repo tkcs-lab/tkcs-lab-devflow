@@ -101,7 +101,7 @@ tld install opencode apply --target "$CONFIG_DIR" --allow-downgrade
 tld install opencode check --target "$CONFIG_DIR" --strict
 ```
 
-For the first release there is no previous version: rollback is Uninstall. A resumed downgrade repeats `--allow-downgrade`.
+For the first release there is no previous version: rollback is Uninstall. A killed downgrade is resumed as described in [Interrupted apply and stale lock](#interrupted-apply-and-stale-lock).
 
 ## Uninstall
 
@@ -121,21 +121,20 @@ tld install opencode apply --target "$CONFIG_DIR" --break-lock
 tld install opencode check --target "$CONFIG_DIR" --strict
 ```
 
-The flag overrides only a lock whose process is gone on this host; a live holder or one on another host is always refused, so a second administrator never needs it while the first run is alive. A resumed downgrade repeats `--allow-downgrade`. When the journal cannot be finished (an asset was edited during the window, or the manifest was deleted by hand), choose one of two ways. Read the journal (`tld-assets.pending.json`) and move it aside, then run `check`:
+The flag overrides only a lock whose process is gone on this host; a live holder or one on another host is always refused, so a second administrator never needs it while the first run is alive. A resumed downgrade repeats `--allow-downgrade`. When the journal cannot be finished (an asset was edited during the window, or the manifest was deleted by hand), use one of the two recoveries below.
+
+### Move the journal aside
+Precondition: no install is running, and you have read the journal (`tld-assets.pending.json`). Move it to `"$WORK/"` with `mv "$CONFIG_DIR/tld-assets.pending.json" "$WORK/"`, then run `check` again.
+
+### Restore from backup
+Preconditions: no install is running; `BACKUP` is the noted path of the Apply step and holds `tld-assets.json` (a backup made before a first install holds none, so for the first release use Uninstall instead); you have read every unlisted `tld-` entry, because the `rm` deletes it. `opencode.json` is never restored.
 
 ```bash
-mv "$CONFIG_DIR/tld-assets.pending.json" "$WORK/"
-tld install opencode check --target "$CONFIG_DIR"
-```
-
-Or restore only the `tld-` entries from the backup of the Apply step, which needs a backup made before a first install to hold a manifest, so for the first release use Uninstall instead (set `BACKUP` to its noted path; read any unlisted `tld-` entry first, the `rm` deletes it; `opencode.json` is never restored), after confirming no install runs:
-
-```bash
-test -f "${BACKUP:?}/tld-assets.json" || { echo "BACKUP holds no manifest: stop"; exit 1; }
-rm -rf -- "${CONFIG_DIR:?}"/skills/tld-* "${CONFIG_DIR:?}"/agents/tld-* "${CONFIG_DIR:?}"/commands/tld-* "${CONFIG_DIR:?}"/tld-assets.*
-for d in skills agents commands; do for e in "$BACKUP/$d"/tld-*; do [ -e "$e" ] && cp -a -- "$e" "${CONFIG_DIR:?}/$d/"; done; done
-cp -a -- "$BACKUP/tld-assets.json" "${CONFIG_DIR:?}/"
-tld install opencode check --target "$CONFIG_DIR" --strict
+test -f "${BACKUP:?}/tld-assets.json" && {
+  rm -rf -- "${CONFIG_DIR:?}"/skills/tld-* "${CONFIG_DIR:?}"/agents/tld-* "${CONFIG_DIR:?}"/commands/tld-* "${CONFIG_DIR:?}"/tld-assets.*
+  for d in skills agents commands; do for e in "$BACKUP/$d"/tld-*; do [ -e "$e" ] && cp -a -- "$e" "${CONFIG_DIR:?}/$d/"; done; done
+  cp -a -- "$BACKUP/tld-assets.json" "${CONFIG_DIR:?}/" && tld install opencode check --target "$CONFIG_DIR" --strict
+}
 ```
 
 ## Troubleshooting
@@ -162,10 +161,10 @@ The owner runs these steps after a released tld exists and records pass, fail or
     cd "$COMPOSE_DIR" && docker compose exec -u coder opencode sh -c 'opencode --version; /opt/tkcs-python/bin/python3 --version'
     ```
 
-2. Container test baseline. As `coder`, clone the release tag into a writable directory, create a venv with `/opt/tkcs-python/bin/python3`, install `tests/requirements.txt` and run the full suite, slow tests included. Record the failing test IDs as the new container baseline; the two read-only tests skip as root. The release carries the `python3` shim, so the 23 hook tests are not expected to fail and the historical eleven cannot be reproduced from this tag; any failure that remains is a new fact to report. No inference is called.
+2. Container test baseline. As `coder`, clone the release tag into a writable directory, create a venv with `/opt/tkcs-python/bin/python3`, install `tests/requirements.txt` and run the full suite, slow tests included. Record the failing test IDs as the new container baseline; the two read-only tests skip as root. The release carries the `python3` shim, so the hook tests of `SHIM_TESTS` are not expected to fail and the historical eleven cannot be reproduced from this tag; any failure that remains is a new fact to report. No inference is called.
 
     ```bash
-    cd "$COMPOSE_DIR" && docker compose exec -u coder opencode sh -c 'git clone --depth 1 --branch v'"$TLD_VERSION"' https://github.com/tkcs-lab/tkcs-lab-devflow /home/coder/tld-src'
+    cd "$COMPOSE_DIR" && docker compose exec -u coder -e TLD_VERSION="$TLD_VERSION" opencode sh -c 'git clone --depth 1 --branch "v$TLD_VERSION" https://github.com/tkcs-lab/tkcs-lab-devflow /home/coder/tld-src'
     docker compose exec -u coder opencode sh -c 'cd /home/coder/tld-src && /opt/tkcs-python/bin/python3 -m venv .venv && .venv/bin/python -m pip install -q -r tests/requirements.txt && .venv/bin/python -m pytest -q -p no:cacheprovider tests'
     ```
 
@@ -210,7 +209,7 @@ The owner runs these steps after a released tld exists and records pass, fail or
 6. Discovery on OpenCode 2.6.4. Find the list routes from the server's own route documentation (record the probe), then confirm the server lists all eleven `tld-` agents, both skills (`tld-native`, `tld-methodology`) and both commands (`tld-check`, `tld-validate-plan`). When they are not listed record "not listed, may need a restart" and restart nothing. Where no list route exists record "not observable" and use the weaker evidence of a smoke run that names the skill; it is not discovery of commands.
 
     ```bash
-    cd "$COMPOSE_DIR" && docker compose exec -u coder opencode sh -c '/opt/tkcs-python/bin/python3 -c "import sys,urllib.request;print(urllib.request.urlopen(sys.argv[1]).read().decode())" '"$SERVER"'/doc'
+    cd "$COMPOSE_DIR" && docker compose exec -u coder -e SERVER="$SERVER" opencode sh -c '/opt/tkcs-python/bin/python3 -c "import sys,urllib.request;print(urllib.request.urlopen(sys.argv[1]).read().decode())" "$SERVER/doc"'
     docker compose exec -u coder opencode opencode run --agent tld-code-reviewer --model bifrost/local-coder --server "$SERVER" "Name the skill tld-native in one line."
     ```
 

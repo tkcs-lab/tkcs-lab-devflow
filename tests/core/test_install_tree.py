@@ -640,3 +640,103 @@ def test_install_tree_group_writable_parent_refused(target):
     tree.apply(target, V1, "1.0.0")
     (target / "agents").chmod(0o775)
     assert ("agents", "not owned by the running user or writable by others") in refusal(target)
+
+
+@pytest.mark.parametrize("mode", [0o775, 0o757, 0o777])
+def test_install_tree_target_root_writable_by_others_refused(tmp_path, mode):
+    t = tmp_path / "d"
+    t.mkdir()
+    t.chmod(0o755)
+    tree.check_target(t, write=True)
+    t.chmod(mode)
+    tree.check_target(t, write=False)
+    with pytest.raises(tree.TargetError) as e:
+        tree.check_target(t, write=True)
+    assert str(e.value) == f"target is writable by group or others: {t}"
+    with pytest.raises(tree.TargetError):
+        tree.apply(t, V1, "1.0.0")
+    assert list(t.iterdir()) == []
+
+
+def test_install_tree_non_ascii_digit_versions_are_not_plain(target):
+    assert tree._PLAIN.fullmatch("1.2.3") and not tree._PLAIN.fullmatch("\u0661.\u0662.\u0663")
+    assert not tree._PLAIN.fullmatch("1.2.3\n")
+    assert tree._newer("2.0.0", "\u0661.0.0") is True  # cannot be compared: needs --allow-downgrade
+
+
+def _stale_lstat(monkeypatch, path, shown):
+    """Make os.lstat describe `path` as `shown` (what it was before a swap) and everything else as it is."""
+    real = os.lstat
+    monkeypatch.setattr(os, "lstat", lambda p, *a, **k: shown if str(p) == str(path) else real(p, *a, **k))
+
+
+def test_install_tree_current_rejects_a_file_swapped_after_lstat(tmp_path, monkeypatch):
+    (tmp_path / "other").write_bytes(b"other\n")
+    seen = os.lstat(tmp_path / "other")
+    (tmp_path / "a").write_bytes(b"swapped in\n")
+    assert tree.current(tmp_path, "a")[0] == "file"
+    _stale_lstat(monkeypatch, tmp_path / "a", seen)  # same type, other inode
+    assert tree.current(tmp_path, "a") == ("special", None)
+    monkeypatch.undo()
+    (tmp_path / "a").unlink()
+    os.mkfifo(tmp_path / "a")  # a FIFO swapped in: never blocks, never read
+    _stale_lstat(monkeypatch, tmp_path / "a", seen)
+    assert tree.current(tmp_path, "a") == ("special", None)
+
+
+def test_install_tree_front_matter_name_rejects_a_file_swapped_after_lstat(tmp_path, monkeypatch):
+    skill = tmp_path / "SKILL.md"
+    skill.write_text("---\nname: tld-x\n---\n")
+    assert tree._front_matter_name(skill) is True
+    (tmp_path / "other").write_text("x")
+    _stale_lstat(monkeypatch, skill, os.lstat(tmp_path / "other"))
+    assert tree._front_matter_name(skill) is False
+    monkeypatch.undo()
+    skill.unlink()
+    os.mkfifo(skill)
+    _stale_lstat(monkeypatch, skill, os.lstat(tmp_path / "other"))
+    assert tree._front_matter_name(skill) is False
+
+
+def test_install_tree_new_folder_is_never_group_or_world_writable_under_umask_zero(target, monkeypatch):
+    real_mkdir, seen = os.mkdir, []
+
+    def spy(path, mode=0o777, *a, **k):
+        real_mkdir(path, mode, *a, **k)
+        seen.append((Path(path).name, stat.S_IMODE(os.stat(path).st_mode)))
+
+    monkeypatch.setattr(os, "mkdir", spy)
+    old = os.umask(0)
+    try:
+        tree.apply(target, UP1, "1.0.0")
+    finally:
+        os.umask(old)
+    assert ("tld-a", 0o700) in seen and all(mode == 0o700 for _, mode in seen)
+    assert stat.S_IMODE(os.stat(target / "skills/tld-a").st_mode) == 0o755
+
+
+def test_install_tree_read_regular_refuses_links_fifos_and_caps_the_read(tmp_path):
+    (tmp_path / "f").write_bytes(b"abcdef")
+    os.symlink(tmp_path / "f", tmp_path / "l")
+    os.mkfifo(tmp_path / "p")
+    assert tree.read_regular(tmp_path / "f") == b"abcdef"
+    assert tree.read_regular(tmp_path / "f", limit=3) == b"abc"
+    assert [tree.read_regular(tmp_path / n) for n in ("l", "p", "d", "missing")] == [None] * 4
+
+
+def test_install_tree_parent_owned_by_someone_else_refused_and_tree_unchanged(target, monkeypatch):
+    tree.apply(target, V1, "1.0.0")
+    before = snap(target, times=True)
+    monkeypatch.setattr(tree, "_owned", lambda p: True)  # the root passes; the folders below belong to "someone else"
+    monkeypatch.setattr(os, "geteuid", lambda: os.stat(target).st_uid + 1)
+    problems = refusal(target, V2, "2.0.0")
+    assert ("agents", "not owned by the running user or writable by others") in problems
+    assert snap(target, times=True) == before
+
+
+def test_install_tree_group_writable_parent_refusal_changes_nothing(target):
+    tree.apply(target, V1, "1.0.0")
+    (target / "agents").chmod(0o775)
+    before = snap(target, times=True)
+    assert ("agents", "not owned by the running user or writable by others") in refusal(target, V2, "2.0.0")
+    assert snap(target, times=True) == before

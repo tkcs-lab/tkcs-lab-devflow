@@ -35,7 +35,7 @@ def _read_journal(root: Path):
 
 def _link_in_parents(root: Path, rel: str) -> bool:
     """True when an ancestor of `rel` is a symbolic link or not a directory (read-only look, no ownership rule)."""
-    for d in tree._ancestors(rel):
+    for d in tree.ancestors(rel):
         try:
             mode = os.lstat(root / d).st_mode
         except OSError:
@@ -85,12 +85,18 @@ def check(target) -> CheckResult:
     listed = dict(manifest["files"]) if manifest else {}
     for path in sorted(listed):
         kind, current = (
-            ("link", None) if _link_in_parents(root, path) else tree._current(root, path)
+            ("link", None) if _link_in_parents(root, path) else tree.current(root, path)
         )
         if kind == "absent":
             add(path, "missing")
         elif kind != "file" or current != listed[path]:
             add(path, "modified")
+
+    dir_cache: dict = {}
+    for path in sorted(listed):
+        problem = tree.parent_problem(root, path, dir_cache)
+        if problem and problem[1] == tree.UNSAFE_DIR:
+            add(problem[0], "folder not owned by the running user or writable by others")
 
     known = set(listed)
     justified = set()
@@ -103,7 +109,7 @@ def check(target) -> CheckResult:
     for entry in tree.namespace_entries(root):
         if entry in known:
             continue
-        if entry in justified and tree._current(root, entry)[0] == "file":
+        if entry in justified and tree.current(root, entry)[0] == "file":
             leftovers.append(entry)
         else:
             add(entry, "unlisted")
@@ -130,7 +136,7 @@ def _pending_refusal(journal: dict) -> Refused:
         [
             (
                 assets.PENDING,
-                f"pending apply of {tree._safe(to['version'])} ({to['digest'][:12]}): "
+                f"pending apply of {tree.safe(to['version'])} ({to['digest'][:12]}): "
                 "finish it with that same version of apply; remove cannot run",
             )
         ]
@@ -145,16 +151,16 @@ def remove(target, *, break_lock: bool = False) -> RemoveResult:
         try:
             journal = meta.load_journal(root)
         except meta.MetadataError as e:
-            raise Refused([(assets.PENDING, f"unreadable: {tree._safe(e)}")]) from None
+            raise Refused([(assets.PENDING, f"unreadable: {tree.safe(e)}")]) from None
         try:
             manifest = meta.load_manifest(root)
         except meta.MetadataError as e:
-            raise Refused([(assets.MANIFEST, f"unreadable: {tree._safe(e)}")]) from None
+            raise Refused([(assets.MANIFEST, f"unreadable: {tree.safe(e)}")]) from None
         if journal is not None:
             try:
                 meta.bind(manifest, journal)
             except meta.MetadataError as e:
-                raise Refused([(assets.PENDING, f"unreadable: {tree._safe(e)}")]) from None
+                raise Refused([(assets.PENDING, f"unreadable: {tree.safe(e)}")]) from None
             raise _pending_refusal(journal)
         if manifest is None:
             raise TargetError(f"not installed: no {assets.MANIFEST} in {root}")
@@ -167,7 +173,7 @@ def remove(target, *, break_lock: bool = False) -> RemoveResult:
             except Refused as e:
                 problems += [p for p in e.problems if p not in problems]
                 continue
-            kind, _ = tree._current(root, path)
+            kind, _ = tree.current(root, path)
             if kind == "link":
                 problems.append((path, "symbolic link"))
             elif kind == "special":
@@ -175,44 +181,53 @@ def remove(target, *, break_lock: bool = False) -> RemoveResult:
         tmp = assets.temp_name(assets.MANIFEST)
         try:
             tree.check_parents(root, tmp)
-            if tree._current(root, tmp)[0] not in ("absent", "file"):
+            if tree.current(root, tmp)[0] not in ("absent", "file"):
                 problems.append((tmp, "unexpected temporary file"))
         except Refused as e:
             problems += e.problems
         if problems:
             raise Refused(problems)
 
-        tree._drop_temp(root, tmp)
-        result = RemoveResult()
-        for path in sorted(listed):
-            tree.check_parents(root, path)
-            kind, current = tree._current(root, path)
-            if kind == "absent":
-                result.removed.append(path)
-            elif kind == "file" and current == listed[path]:
-                try:
-                    tree._unlink(root / path)
-                except FileNotFoundError:
-                    pass
-                result.removed.append(path)
-            else:
-                result.kept.append(path)
-        tree._sweep(root, set(listed))
-        result.left_in_place = [e for e in tree.namespace_entries(root) if e not in listed]
-        if not result.kept:
-            tree.check_parents(root, assets.MANIFEST)
-            tree._unlink(root / assets.MANIFEST)
-        else:
-            kept = {p: listed[p] for p in result.kept}
-            new = {
-                "schema": assets.MANIFEST_SCHEMA,
-                "tool": "tld",
-                "version": manifest["version"],
-                "digest": assets.digest(kept),
-                "files": kept,
-            }
+        before = tree.changes()
+        try:
+            return _delete_owned(root, listed, manifest, tmp)
+        except Refused as e:
+            e.partial = tree.changes() > before
+            raise
+
+
+def _delete_owned(root: Path, listed: dict, manifest: dict, tmp: str) -> RemoveResult:
+    tree.drop_temp(root, tmp)
+    result = RemoveResult()
+    for path in sorted(listed):
+        tree.check_parents(root, path)
+        kind, current = tree.current(root, path)
+        if kind == "absent":
+            result.removed.append(path)
+        elif kind == "file" and current == listed[path]:
             try:
-                tree.write_atomic(root, assets.MANIFEST, assets.dump(new))
-            except FileExistsError:
-                raise Refused([(tmp, "unexpected temporary file")]) from None
-        return result
+                tree.remove_file(root / path)
+            except FileNotFoundError:
+                pass
+            result.removed.append(path)
+        else:
+            result.kept.append(path)
+    tree.sweep(root, set(listed))
+    result.left_in_place = [e for e in tree.namespace_entries(root) if e not in listed]
+    if not result.kept:
+        tree.check_parents(root, assets.MANIFEST)
+        tree.remove_file(root / assets.MANIFEST)
+    else:
+        kept = {p: listed[p] for p in result.kept}
+        new = {
+            "schema": assets.MANIFEST_SCHEMA,
+            "tool": "tld",
+            "version": manifest["version"],
+            "digest": assets.digest(kept),
+            "files": kept,
+        }
+        try:
+            tree.write_atomic(root, assets.MANIFEST, assets.dump(new))
+        except FileExistsError:
+            raise Refused([(tmp, "unexpected temporary file")]) from None
+    return result

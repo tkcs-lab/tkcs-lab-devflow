@@ -8,9 +8,10 @@ from pathlib import Path
 
 from tld.install import assets
 
-VERSION_RE = r"^\d+\.\d+\.\d+(?:[-+.][0-9A-Za-z.+-]+)?$"
+VERSION_RE = r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+.][0-9A-Za-z.+-]+)?"
 HASH_RE = r"^[0-9a-f]{64}$"
 _STATE_KEYS = {"version", "digest", "files"}
+MAX_BYTES = 1 << 20
 
 
 class MetadataError(Exception):
@@ -50,19 +51,24 @@ def _load(target, name: str) -> dict | None:
     if not stat.S_ISREG(mode):
         raise MetadataError(f"{name}: not a regular file")
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as f:
-            obj = json.loads(f.read().decode("utf-8"))
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                raise MetadataError(f"{name}: not a regular file")
+            data = f.read(MAX_BYTES + 1)
+        if len(data) > MAX_BYTES:
+            raise MetadataError(f"{name}: larger than {MAX_BYTES} bytes")
+        obj = json.loads(data.decode("utf-8"))
     except FileNotFoundError:
         return None
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, RecursionError) as e:
         raise MetadataError(f"{name}: invalid JSON ({type(e).__name__})") from None
     if not isinstance(obj, dict):
         raise MetadataError(f"{name}: not an object")
     return obj
 
 
-def _state(obj: dict) -> dict:
+def state_of(obj: dict) -> dict:
     return {k: obj[k] for k in _STATE_KEYS}
 
 
@@ -76,7 +82,7 @@ def load_manifest(target) -> dict | None:
         raise MetadataError(f"{assets.MANIFEST}: unsupported schema")
     if obj["tool"] != "tld":
         raise MetadataError(f"{assets.MANIFEST}: unsupported tool")
-    check_state(_state(obj), assets.MANIFEST)
+    check_state(state_of(obj), assets.MANIFEST)
     return obj
 
 
@@ -99,9 +105,9 @@ def load_journal(target) -> dict | None:
 
 def bind(manifest: dict | None, journal: dict) -> str:
     old, new = journal["from"], journal["to"]
-    have = None if manifest is None else _state(manifest)
-    if have == (None if old is None else _state(old)):
+    have = None if manifest is None else state_of(manifest)
+    if have == (None if old is None else state_of(old)):
         return "resume"
-    if have is not None and have == _state(new):
+    if have is not None and have == state_of(new):
         return "finish"
     raise MetadataError("installed state matches neither the previous nor the intended state of the pending apply")

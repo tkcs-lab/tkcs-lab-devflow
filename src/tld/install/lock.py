@@ -1,5 +1,6 @@
 """The exclusive writer lock of the install target: one file, no daemon."""
 
+import fcntl
 import json
 import os
 import socket
@@ -10,7 +11,6 @@ from pathlib import Path
 
 from tld.install import assets
 
-_CREATE = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
 _RETRIES = 5
 _UNREADABLE = "unreadable lock file: remove it by hand once no install is running"
 _DENIED = "locked (the lock file is not readable): the holder is probably another user's install"
@@ -28,7 +28,7 @@ def _parse(text: str) -> dict | None:
     if not isinstance(obj, dict):
         return None
     pid, host, since = obj.get("pid"), obj.get("host"), obj.get("since")
-    if type(pid) is not int or pid <= 0 or not isinstance(host, str) or not isinstance(since, str):
+    if type(pid) is not int or not 0 < pid <= 2**31 - 1 or not isinstance(host, str) or not isinstance(since, str):
         return None
     return obj
 
@@ -75,7 +75,7 @@ def _create(path: Path) -> dict:
         "host": socket.gethostname(),
         "since": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
-    fd = os.open(path, _CREATE, 0o644)
+    fd = os.open(path, assets.CREATE_FLAGS, 0o644)
     try:
         os.fchmod(fd, 0o644)
         os.write(fd, json.dumps(info).encode())
@@ -92,6 +92,27 @@ def _unlink(path: Path) -> None:
         os.unlink(path)
     except FileNotFoundError:
         pass
+
+
+def _break(path: Path, stale: dict) -> None:
+    """Remove the stale lock, once, even when several runs break it at the same time.
+
+    The breakers take an advisory flock on the target folder (the kernel drops it when the process dies, so it
+    never goes stale), re-read the lock and delete it only when it still is the stale one they saw. A breaker
+    that finds another lock there (a run that broke it first and took it) reports that holder and deletes nothing.
+    """
+    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        kind, now = _read(path)
+        if kind == "absent":
+            return
+        if kind == "ok" and now == stale:
+            _unlink(path)
+            return
+        raise Locked(_holder(now) if kind == "ok" else _DENIED if kind == "denied" else _UNREADABLE)
+    finally:
+        os.close(fd)
 
 
 def _alive(pid: int) -> bool:
@@ -130,7 +151,7 @@ def _acquire(path: Path, break_lock: bool) -> dict:
             f"stale lock from pid {info['pid']} on {info['host']} since {info['since']} (not running): "
             "confirm no install is running, then rerun with --break-lock"
         )
-    _unlink(path)
+    _break(path, info)
     try:
         return _create(path)
     except FileExistsError:

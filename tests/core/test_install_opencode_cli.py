@@ -191,6 +191,29 @@ def test_install_cli_apply_real_read_only(target, capsys):
     assert snap(target) == before
 
 
+@pytest.mark.skipif(os.geteuid() != 0, reason="only root can drop to an unprivileged uid; other runs use the plain test")
+def test_install_cli_apply_real_read_only_as_unprivileged_uid(target):
+    from test_install_check import NOBODY, run_unprivileged, unprivileged_tree
+
+    import shutil
+
+    base = unprivileged_tree(None)
+    try:
+        t = base / "cfg"
+        shutil.copytree(target, t, symlinks=True)
+        for p in [base, t, *t.rglob("*")]:
+            os.chown(p, NOBODY, NOBODY, follow_symlinks=False)
+        t.chmod(0o555)
+        before = snap(t)
+        code = "import sys; from tld.cli import main; sys.exit(main(['install','opencode','apply','--target',sys.argv[1]]))"
+        done = run_unprivileged(code, str(t))
+        assert done.returncode == 1 and done.stdout == ""
+        assert done.stderr.startswith(f"{P}target is not writable: {t}")
+        assert snap(t) == before
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def test_install_cli_symlink_target(target, tmp_path, capsys):
     link = tmp_path / "link"
     os.symlink(target, link)
@@ -245,3 +268,71 @@ def test_install_cli_remove_pending(target, capsys):
         f"finish it with that same version of apply; remove cannot run\n{P}nothing was written\n"
     )
     assert run(capsys, "remove", "--target", target) == (1, "", err)
+
+
+def test_install_cli_refusal_after_first_change_says_stopped_part_way(target, capsys, monkeypatch, tmp_path):
+    out = tmp_path / "outside"
+    out.mkdir()
+    real, count = tree._replace, [0]
+
+    def swap(a, b):
+        real(a, b)
+        count[0] += 1
+        if count[0] == 2:
+            import shutil
+
+            shutil.rmtree(target / "skills/tld-a")
+            os.symlink(out, target / "skills/tld-a")
+
+    monkeypatch.setattr(tree, "_replace", swap)
+    monkeypatch.setattr(assets, "build", lambda: {"skills/tld-a/SKILL.md": b"s\n", "skills/tld-a/n.md": b"n\n", AGENT: b"a\n"})
+    rc, out_text, err = apply(capsys, target)
+    assert (rc, out_text) == (1, "")
+    assert err.endswith(f"{P}stopped part way: run check, then rerun the same command\n")
+    assert "nothing was written" not in err
+    assert list(out.iterdir()) == []
+
+
+def test_install_cli_refusal_before_any_change_still_says_nothing_written(target, capsys):
+    (target / "agents").mkdir(exist_ok=True)
+    (target / AGENT).write_bytes(b"mine\n")
+    assert apply(capsys, target)[2].endswith(f"{P}nothing was written\n")
+
+
+def _installed_with_old_agent(target, capsys, old):
+    apply(capsys, target)
+    (target / AGENT).write_bytes(old)
+    (target / assets.MANIFEST).write_bytes(assets.dump(assets.manifest("0.0.1", {**FILES, AGENT: old})))
+
+
+def test_install_cli_dry_run_diff_escapes_control_characters(target, capsys):
+    _installed_with_old_agent(target, capsys, b"old \x1b[31mred\x1b[0m line\rcarriage\n")
+    rc, out, err = apply(capsys, target, "--dry-run")
+    assert rc == 0 and "\x1b" not in out and "\r" not in out
+    assert "-old \\x1b[31mred\\x1b[0m line" in out
+
+
+def test_install_cli_dry_run_does_not_read_through_a_link_or_a_fifo(target, capsys, tmp_path):
+    _installed_with_old_agent(target, capsys, b"old\n")
+    secret = tmp_path / "secret.md"
+    secret.write_bytes(b"TOP-SECRET-LINE\n")
+    (target / AGENT).unlink()
+    (target / AGENT).symlink_to(secret)
+    rc, out, err = apply(capsys, target, "--dry-run")
+    assert "TOP-SECRET-LINE" not in out + err
+    (target / AGENT).unlink()
+    os.mkfifo(target / AGENT)
+    rc, out, err = apply(capsys, target, "--dry-run")
+    assert "TOP-SECRET-LINE" not in out + err
+
+
+def test_install_cli_group_writable_parent_exits_1_and_changes_nothing(target, capsys):
+    assert apply(capsys, target)[0] == 0
+    (target / "agents").chmod(0o775)
+    (target / assets.MANIFEST).write_bytes(assets.dump(assets.manifest("0.0.1", FILES)))  # force a real apply
+    before = snap(target, times=True)
+    rc, out, err = apply(capsys, target)
+    assert (rc, out) == (1, "")
+    assert f"{P}refused: agents: not owned by the running user or writable by others\n" in err
+    assert err.endswith(f"{P}nothing was written\n")
+    assert snap(target, times=True) == before

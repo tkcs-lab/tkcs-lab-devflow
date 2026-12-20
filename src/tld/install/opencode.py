@@ -22,10 +22,10 @@ def _err(text: str) -> None:
     print(P + text, file=sys.stderr)
 
 
-def _refused(problems) -> int:
+def _refused(problems, partial: bool = False) -> int:
     for path, reason in problems:
-        _err(f"refused: {tree._safe(path)}: {tree._safe(reason)}")
-    _err("nothing was written")
+        _err(f"refused: {tree.safe(path)}: {tree.safe(reason)}")
+    _err("stopped part way: run check, then rerun the same command" if partial else "nothing was written")
     return 1
 
 
@@ -55,13 +55,13 @@ def _dry_run(target: Path, files: dict, version: str, allow_downgrade: bool) -> 
     for path in plan.write:
         if not path.startswith("agents/"):
             continue
-        try:
-            old = (target / path).read_bytes().decode("utf-8", "replace").splitlines()
-        except OSError:
+        raw = tree.read_regular(target / path)
+        if raw is None:
             continue
+        old = raw.decode("utf-8", "replace").splitlines()
         new = files[path].decode("utf-8", "replace").splitlines()
         for line in difflib.unified_diff(old, new, f"a/{path}", f"b/{path}", lineterm=""):
-            print(line)
+            print(tree.safe(line))
     print(
         f"{P}dry run: {len(plan.write)} to write, {len(plan.unchanged)} unchanged, "
         f"{len(plan.remove)} to remove; nothing was written"
@@ -102,15 +102,15 @@ def _check(args) -> int:
         if label == "pending" and journal is not None:
             old = journal["from"]["version"] if journal["from"] else "none"
             lines.append(
-                f"apply is pending ({tree._safe(old)} -> {tree._safe(journal['to']['version'])}): "
+                f"apply is pending ({tree.safe(old)} -> {tree.safe(journal['to']['version'])}): "
                 "rerun the same apply (after a killed run: with --break-lock)"
             )
         else:
-            lines.append(f"{tree._safe(path)}: {label}")
+            lines.append(f"{tree.safe(path)}: {label}")
     if manifest is not None:
         running, installed = tld.__version__, manifest["version"]
         if running != installed:
-            text = f"running tld is {tree._safe(running)}, installed assets are {tree._safe(installed)}"
+            text = f"running tld is {tree.safe(running)}, installed assets are {tree.safe(installed)}"
             if args.strict:
                 lines.append(f"version: {text}")
             else:
@@ -127,9 +127,9 @@ def _check(args) -> int:
 def _remove(args) -> int:
     res = state.remove(Path(args.target), break_lock=args.break_lock)
     for path in res.left_in_place:
-        print(f"{P}left in place (not owned): {tree._safe(path)}")
+        print(f"{P}left in place (not owned): {tree.safe(path)}")
     for path in res.kept:
-        print(f"{P}kept modified file: {tree._safe(path)}")
+        print(f"{P}kept modified file: {tree.safe(path)}")
     if res.kept:
         print(f"{P}removed {len(res.removed)} files, kept {len(res.kept)}")
         return 1
@@ -146,10 +146,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return run(args)
     except tree.TargetError as e:
-        _err(tree._safe(e))
+        _err(tree.safe(e))
         return 1
     except tree.Refused as e:
-        return _refused(e.problems)
+        return _refused(e.problems, e.partial)
     except lock.Locked as e:
         return _refused([(assets.LOCK, str(e))])
 

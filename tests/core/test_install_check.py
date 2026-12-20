@@ -3,6 +3,7 @@ import builtins
 import io
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -171,6 +172,55 @@ def test_install_check_read_only_mount(target):
             p.chmod(0o755 if p.is_dir() else 0o644)
 
 
+NOBODY = 65534
+
+
+def unprivileged_tree(tmp_path_factory_dir):
+    """A world-traversable folder owned by an unprivileged user, for a child that has dropped root."""
+    import tempfile
+
+    base = Path(tempfile.mkdtemp(prefix="tld-ro-"))
+    base.chmod(0o755)
+    return base
+
+
+def run_unprivileged(code: str, *args: str):
+    """Run `python -c code args` as an unprivileged uid; only possible (and only needed) when the suite runs as root."""
+    def drop():
+        os.setgroups([])
+        os.setgid(NOBODY)
+        os.setuid(NOBODY)
+
+    env = {"PATH": os.environ["PATH"], "PYTHONDONTWRITEBYTECODE": "1"}
+    code = f"import sys; sys.path.insert(0, {str(ROOT / 'src')!r}); " + code
+    return subprocess.run(
+        [sys.executable, "-I", "-c", code, *args], capture_output=True, text=True, timeout=60, env=env, preexec_fn=drop
+    )
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="only root can drop to an unprivileged uid; other runs use the plain test")
+def test_install_check_read_only_mount_as_unprivileged_uid(target):
+    install(target)
+    (target / NOTES).unlink()
+    expected = state.check(target).problems
+    base = unprivileged_tree(None)
+    try:
+        t = base / "cfg"
+        shutil.copytree(target, t, symlinks=True)
+        for p in [base, t, *t.rglob("*")]:
+            os.chown(p, NOBODY, NOBODY, follow_symlinks=False)
+        for p in sorted(t.rglob("*"), reverse=True) + [t]:
+            p.chmod(0o555 if p.is_dir() else 0o444)
+        code = "import sys; from tld.install import state; print(state.check(sys.argv[1]).problems)"
+        done = run_unprivileged(code, str(t))
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.strip() == str(expected) == str([(NOTES, "missing")])
+        denied = run_unprivileged("import os,sys; open(os.path.join(sys.argv[1], 'x'), 'w')", str(t))
+        assert denied.returncode != 0 and "PermissionError" in denied.stderr, "the mount really is read-only"
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def test_install_remove_keeps_unrelated(target):
     for rel, data in LOOKALIKES.items():
         (target / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -296,6 +346,53 @@ def test_install_remove_interrupted(target, tmp_path):
     assert sorted(res.removed) == sorted(V1) and res.kept == []
     assert not (target / assets.MANIFEST).exists() and not (target / assets.LOCK).exists()
     assert not list(target.rglob("tld-*"))
-    assert state.remove.__name__ == "remove"
+    assert res.left_in_place == []
     with pytest.raises(tree.TargetError, match="not installed"):
         state.remove(target)
+
+
+def test_install_remove_refusal_after_deletions_is_marked_partial(target, monkeypatch):
+    install(target)
+    (target / AGENT).write_bytes(b"mine\n")
+    (target / (assets.MANIFEST + TMP)).unlink(missing_ok=True)
+
+    def taken(*a):
+        raise FileExistsError
+
+    monkeypatch.setattr(tree, "write_atomic", taken)
+    with pytest.raises(tree.Refused) as e:
+        state.remove(target)
+    assert e.value.partial is True and not (target / SKILL).exists()
+
+
+def test_install_remove_refusal_before_any_change_is_not_partial(target):
+    install(target)
+    (target / (assets.MANIFEST + TMP)).mkdir()
+    with pytest.raises(tree.Refused) as e:
+        state.remove(target)
+    assert e.value.partial is False and (target / SKILL).exists()
+
+
+def test_install_check_reports_unsafe_parent_folder(target, monkeypatch):
+    install(target)
+    label = "folder not owned by the running user or writable by others"
+    (target / "agents").chmod(0o775)
+    before = snap(target)
+    assert state.check(target).problems == [("agents", label)]
+    assert snap(target) == before
+    (target / "agents").chmod(0o755)
+    assert state.check(target).problems == []
+    monkeypatch.setattr(os, "geteuid", lambda: os.stat(target).st_uid + 1)
+    assert sorted(p for p, why in state.check(target).problems if why == label) == ["agents", "skills"]
+
+
+def test_install_modules_share_helpers_through_public_names():
+    import re
+
+    src = ROOT / "src" / "tld" / "install"
+    for name in ("state.py", "opencode.py"):
+        assert not re.search(r"\b(tree|lock|meta)\._\w+", (src / name).read_text()), name
+    for name in ("tree.py", "lock.py", "meta.py"):
+        text = (src / name).read_text()
+        assert "_CREATE" not in text and "def _state" not in text, name
+    assert all(callable(getattr(tree, n)) for n in ("current", "sweep", "drop_temp", "ancestors", "safe", "parent_problem", "remove_file"))

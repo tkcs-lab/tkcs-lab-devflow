@@ -180,3 +180,107 @@ def test_install_lock_read(tmp_path):
     assert lock.read(tmp_path) == info
     _lock_file(tmp_path).write_text(json.dumps({"pid": "x"}))
     assert lock.read(tmp_path) == {"unreadable": True}
+
+
+@pytest.mark.parametrize("pid", [2**31, 2**63, 10**30])
+def test_install_lock_pid_beyond_c_int_is_unreadable_not_a_traceback(tmp_path, pid):
+    _put(tmp_path, pid=pid)
+    assert lock.read(tmp_path) == {"unreadable": True}
+    for flag in (False, True):
+        with pytest.raises(lock.Locked, match="unreadable lock file"):
+            with lock.held(tmp_path, break_lock=flag):
+                pass
+    assert _lock_file(tmp_path).exists()
+
+
+def test_install_lock_break_never_deletes_a_lock_another_run_just_took(tmp_path, monkeypatch):
+    _put(tmp_path, pid=2**22 + 777)  # stale: no such process
+    mine = {"pid": os.getpid(), "host": socket.gethostname(), "since": "2026-02-02T00:00:00Z"}
+    real_alive = lock._alive
+
+    def other_run_breaks_first(pid):
+        result = real_alive(pid)
+        if pid == 2**22 + 777:  # between our read and our break, another run replaced the lock
+            _lock_file(tmp_path).write_text(json.dumps(mine))
+        return result
+
+    monkeypatch.setattr(lock, "_alive", other_run_breaks_first)
+    with pytest.raises(lock.Locked, match=f"locked by pid {os.getpid()} on .* since 2026-02-02T00:00:00Z"):
+        with lock.held(tmp_path, break_lock=True):
+            pytest.fail("took a lock that another run holds")
+    assert json.loads(_lock_file(tmp_path).read_text()) == mine
+    assert sorted(p.name for p in tmp_path.iterdir()) == [assets.LOCK]
+
+
+def test_install_lock_break_when_already_gone_creates_a_new_lock(tmp_path, monkeypatch):
+    _put(tmp_path, pid=2**22 + 778)
+    real_alive = lock._alive
+
+    def gone(pid):
+        result = real_alive(pid)
+        _lock_file(tmp_path).unlink()
+        return result
+
+    monkeypatch.setattr(lock, "_alive", gone)
+    with lock.held(tmp_path, break_lock=True):
+        assert json.loads(_lock_file(tmp_path).read_text())["pid"] == os.getpid()
+    assert list(tmp_path.iterdir()) == []
+
+
+RACER = """
+import os, sys, time
+from tld.install import lock
+
+target, go, marker = sys.argv[1:4]
+real_alive = lock._alive
+
+
+def slow_alive(pid):  # every racer has read the stale lock before any of them breaks it
+    result = real_alive(pid)
+    time.sleep(0.2)
+    return result
+
+
+lock._alive = slow_alive
+while not os.path.exists(go):
+    time.sleep(0.0005)
+try:
+    with lock.held(target, break_lock=True):
+        try:
+            fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+        except FileExistsError:
+            print("OVERLAP", flush=True)
+            raise SystemExit(0)
+        time.sleep(0.4)
+        os.close(fd)
+        os.unlink(marker)
+        print("held", flush=True)
+except lock.Locked:
+    print("locked", flush=True)
+"""
+
+
+@pytest.mark.parametrize("round_", range(5))
+def test_install_lock_concurrent_break_lock_never_gives_two_holders(tmp_path, round_):
+    target = tmp_path / "t"
+    target.mkdir()
+    _put(target, pid=2**22 + 4242)  # a stale lock of a process that does not exist
+    go, marker = tmp_path / "go", tmp_path / "in-critical-section"
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
+    procs = [
+        subprocess.Popen(
+            [sys.executable, "-c", RACER, str(target), str(go), str(marker)],
+            stdout=subprocess.PIPE, text=True, env=env,
+        )
+        for _ in range(4)
+    ]
+    go.write_text("go")
+    results = []
+    for p in procs:
+        out, _ = p.communicate(timeout=60)
+        assert p.returncode == 0
+        results.append(out.strip())
+    assert "OVERLAP" not in results, results
+    assert set(results) <= {"held", "locked"} and "held" in results, results
+    assert not marker.exists() and not _lock_file(target).exists()
+    assert [p.name for p in target.iterdir()] == []
