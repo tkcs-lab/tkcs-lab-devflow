@@ -302,6 +302,24 @@ def test_plan_contract_manifest_base_cli(tmp_path):
     assert skipped.returncode == 0, skipped.stderr
 
 
+def test_plan_contract_one_hardened_path_lister(vm, tmp_path, monkeypatch, capsys):
+    from tld.plan import phases
+    path = tmp_path / "plan.yaml"
+    path.write_text(yaml.safe_dump(v2()))
+    seen = []
+
+    def broken(cmd, **kw):
+        seen.append(cmd)
+        raise UnicodeError("bad bytes")
+
+    monkeypatch.setattr(vm.subprocess, "run", broken)
+    assert vm.main([str(path), "--base", "main"]) == 1
+    assert "manifest: cannot list paths at 'main'" in capsys.readouterr().err
+    with pytest.raises(phases.PlanError, match="cannot list paths at 'main'"):
+        phases.tracked_paths("main", None)
+    assert seen and all("--end-of-options" in cmd for cmd in seen)
+
+
 # ---- scope derivation and phase verify trust (plan 132, phase p2) ---------------------------------------------
 def v1_plan(phases, **top):
     return {"plan_slug": "demo", "feature_branch": "feature/demo", **top, "phases": [

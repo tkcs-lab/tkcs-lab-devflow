@@ -386,6 +386,19 @@ def _check_v2_phase(pid: str, ph: dict, errors: list[str], warnings: list[str], 
             warnings.append(f"phase '{pid}': the brief leaves a decision open ('{found.group(0)}'); spell it out")
 
 
+def tracked_paths(base: str, repo: str | None = None) -> frozenset[str]:
+    """The paths of the tree at `base` (a git ref), listed with git run in `repo`; ValueError when it cannot be listed."""
+    try:
+        done = subprocess.run(["git", "ls-tree", "-r", "--name-only", "-z", "--end-of-options", base],
+                              capture_output=True, text=True, cwd=repo, timeout=60)
+        failed = done.returncode != 0
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        failed = True
+    if failed:
+        raise ValueError(f"cannot list paths at '{base}'")
+    return frozenset(p for p in done.stdout.split("\0") if p)
+
+
 def validate(manifest, profile: dict | None = None, *, plan_dir: str = "docs/plans",
              tracked=None) -> tuple[list[str], list[str]]:
     errors: list[str] = []
@@ -702,15 +715,10 @@ def main(argv: list[str] | None = None) -> int:
     tracked = None
     if args.base is not None:
         try:
-            done = subprocess.run(["git", "ls-tree", "-r", "--name-only", "-z", args.base],
-                                  capture_output=True, text=True, timeout=60)
-            failed = done.returncode != 0
-        except (OSError, subprocess.SubprocessError):
-            failed = True
-        if failed:
-            print(f"manifest: cannot list paths at '{args.base}'", file=sys.stderr)
+            tracked = tracked_paths(args.base)
+        except ValueError as exc:
+            print(f"manifest: {exc}", file=sys.stderr)
             return 1
-        tracked = frozenset(p for p in done.stdout.split("\0") if p)
     errors, warnings = validate(manifest, profile, plan_dir=plan_dir.rstrip("/") or plan_dir, tracked=tracked)
     for w in warnings:
         print(f"manifest: warning: {w}", file=sys.stderr)

@@ -399,14 +399,9 @@ def check_commands(manifest: dict, profile: dict) -> dict:
 
 def tracked_paths(base: str, repo: str | None) -> frozenset[str]:
     try:
-        done = subprocess.run(["git", "ls-tree", "-r", "--name-only", "-z", "--end-of-options", base], capture_output=True, text=True,
-                              cwd=repo, timeout=60)
-        failed = done.returncode != 0
-    except (OSError, UnicodeError, subprocess.SubprocessError):
-        failed = True
-    if failed:
-        raise PlanError(f"cannot list paths at '{base}'")
-    return frozenset(p for p in done.stdout.split("\0") if p)
+        return vm.tracked_paths(base, repo)
+    except ValueError as exc:
+        raise PlanError(str(exc)) from None
 
 
 def main(argv: list[str] | None = None) -> int:
