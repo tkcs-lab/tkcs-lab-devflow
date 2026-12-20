@@ -128,12 +128,13 @@ mv "$CONFIG_DIR/tld-assets.pending.json" "$WORK/"
 tld install opencode check --target "$CONFIG_DIR"
 ```
 
-Or restore only the `tld-` entries from the backup of the Apply step (set `BACKUP` to its noted path; read any unlisted `tld-` entry first, the `rm` deletes it; `opencode.json` is never restored), after confirming no install runs:
+Or restore only the `tld-` entries from the backup of the Apply step, which needs a backup made before a first install to hold a manifest, so for the first release use Uninstall instead (set `BACKUP` to its noted path; read any unlisted `tld-` entry first, the `rm` deletes it; `opencode.json` is never restored), after confirming no install runs:
 
 ```bash
+test -f "${BACKUP:?}/tld-assets.json" || { echo "BACKUP holds no manifest: stop"; exit 1; }
 rm -rf -- "${CONFIG_DIR:?}"/skills/tld-* "${CONFIG_DIR:?}"/agents/tld-* "${CONFIG_DIR:?}"/commands/tld-* "${CONFIG_DIR:?}"/tld-assets.*
-for d in skills agents commands; do cp -a "${BACKUP:?}/$d/." "${CONFIG_DIR:?}/$d/"; done
-cp -a "${BACKUP:?}"/tld-assets.json "${CONFIG_DIR:?}/" 2>/dev/null || true
+for d in skills agents commands; do for e in "$BACKUP/$d"/tld-*; do [ -e "$e" ] && cp -a -- "$e" "${CONFIG_DIR:?}/$d/"; done; done
+cp -a -- "$BACKUP/tld-assets.json" "${CONFIG_DIR:?}/"
 ```
 
 ## Troubleshooting
@@ -191,7 +192,7 @@ The owner runs these steps after a released tld exists and records pass, fail or
     Both are refused as locked by a live pid. With the process gone the lock is stale: apply stays refused until the stale-lock procedure of Interrupted apply and stale lock is followed with `--target "$SCRATCH"` (never `$CONFIG_DIR`), and a rerun then recovers. The kill of a real apply is covered by `test_install_tree_killed_process_recovery` (a manual apply ends in milliseconds). Finally:
 
     ```bash
-    rm -rf "$SCRATCH"
+    rm -rf -- "${SCRATCH:?}"
     ```
 
 4. Live clean install, then the same apply again (`unchanged`), and the step 1 hashes unchanged apart from the new `tld-` files and the manifest.
