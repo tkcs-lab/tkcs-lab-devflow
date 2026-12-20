@@ -191,3 +191,37 @@ def test_install_lock_pid_beyond_c_int_is_unreadable_not_a_traceback(tmp_path, p
             with lock.held(tmp_path, break_lock=flag):
                 pass
     assert _lock_file(tmp_path).exists()
+
+
+def test_install_lock_break_never_deletes_a_lock_another_run_just_took(tmp_path, monkeypatch):
+    _put(tmp_path, pid=2**22 + 777)  # stale: no such process
+    mine = {"pid": os.getpid(), "host": socket.gethostname(), "since": "2026-02-02T00:00:00Z"}
+    real_alive = lock._alive
+
+    def other_run_breaks_first(pid):
+        result = real_alive(pid)
+        if pid == 2**22 + 777:  # between our read and our break, another run replaced the lock
+            _lock_file(tmp_path).write_text(json.dumps(mine))
+        return result
+
+    monkeypatch.setattr(lock, "_alive", other_run_breaks_first)
+    with pytest.raises(lock.Locked, match=f"locked by pid {os.getpid()} on .* since 2026-02-02T00:00:00Z"):
+        with lock.held(tmp_path, break_lock=True):
+            pytest.fail("took a lock that another run holds")
+    assert json.loads(_lock_file(tmp_path).read_text()) == mine
+    assert sorted(p.name for p in tmp_path.iterdir()) == [assets.LOCK]
+
+
+def test_install_lock_break_when_already_gone_creates_a_new_lock(tmp_path, monkeypatch):
+    _put(tmp_path, pid=2**22 + 778)
+    real_alive = lock._alive
+
+    def gone(pid):
+        result = real_alive(pid)
+        _lock_file(tmp_path).unlink()
+        return result
+
+    monkeypatch.setattr(lock, "_alive", gone)
+    with lock.held(tmp_path, break_lock=True):
+        assert json.loads(_lock_file(tmp_path).read_text())["pid"] == os.getpid()
+    assert list(tmp_path.iterdir()) == []

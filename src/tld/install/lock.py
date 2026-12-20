@@ -94,6 +94,30 @@ def _unlink(path: Path) -> None:
         pass
 
 
+def _break(path: Path, stale: dict) -> None:
+    """Remove the stale lock by renaming it to a unique name, so two breakers never both delete.
+
+    A breaker that moved a lock which is not the stale one (another run broke it first and took it) puts
+    it back and reports the holder; it never deletes a live lock.
+    """
+    aside = path.with_name(f"{path.name}.break-{os.getpid()}-{os.urandom(4).hex()}")
+    try:
+        os.rename(path, aside)
+    except FileNotFoundError:
+        return
+    kind, got = _read_once(aside)
+    if kind == "ok" and got == stale:
+        _unlink(aside)
+        return
+    try:
+        os.link(aside, path)
+    except FileExistsError:
+        pass
+    finally:
+        _unlink(aside)
+    raise Locked(_holder(got) if kind == "ok" else _UNREADABLE)
+
+
 def _alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
@@ -130,7 +154,7 @@ def _acquire(path: Path, break_lock: bool) -> dict:
             f"stale lock from pid {info['pid']} on {info['host']} since {info['since']} (not running): "
             "confirm no install is running, then rerun with --break-lock"
         )
-    _unlink(path)
+    _break(path, info)
     try:
         return _create(path)
     except FileExistsError:
