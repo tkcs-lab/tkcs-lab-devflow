@@ -10,7 +10,7 @@ from pathlib import Path
 from tld.install import assets, lock, meta
 
 _CREATE = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-_PLAIN = re.compile(r"^\d+\.\d+\.\d+$")
+_PLAIN = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 _SKILL_NAME = re.compile(r"""^name:\s*["']?(tld-[^"'\s]*)""")
 _UNEXPECTED_TEMP = "unexpected temporary file"
 _replace = os.replace
@@ -230,7 +230,7 @@ def _foreign_skills(target: Path) -> list[str]:
 
 def _newer(old: str, new: str) -> bool:
     """True when `new` is lower than `old`, or either cannot be compared."""
-    if _PLAIN.match(old) and _PLAIN.match(new):
+    if _PLAIN.fullmatch(old) and _PLAIN.fullmatch(new):
         return tuple(map(int, new.split("."))) < tuple(map(int, old.split(".")))
     return True
 
@@ -285,7 +285,7 @@ def plan_apply(target, files: dict[str, bytes], version: str, *, allow_downgrade
             (assets.PENDING, f"pending apply of {to['version']} ({to['digest'][:12]}): finish it with that same version first")
         )
     if old and version != old["version"] and _newer(old["version"], version) and not allow_downgrade:
-        both = _PLAIN.match(old["version"]) and _PLAIN.match(version)
+        both = _PLAIN.fullmatch(old["version"]) and _PLAIN.fullmatch(version)
         reason = (
             f"installed {old['version']} is newer than {version}: use --allow-downgrade"
             if both

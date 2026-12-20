@@ -656,3 +656,9 @@ def test_install_tree_target_root_writable_by_others_refused(tmp_path, mode):
     with pytest.raises(tree.TargetError):
         tree.apply(t, V1, "1.0.0")
     assert list(t.iterdir()) == []
+
+
+def test_install_tree_non_ascii_digit_versions_are_not_plain(target):
+    assert tree._PLAIN.fullmatch("1.2.3") and not tree._PLAIN.fullmatch("\u0661.\u0662.\u0663")
+    assert not tree._PLAIN.fullmatch("1.2.3\n")
+    assert tree._newer("2.0.0", "\u0661.0.0") is True  # cannot be compared: needs --allow-downgrade

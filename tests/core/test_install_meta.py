@@ -95,6 +95,8 @@ MANIFEST_CASES = {
     "extra-key": (_mutate(_extra), "unexpected or missing keys"),
     "missing-key": (_del("digest"), "unexpected or missing keys"),
     "bad-version": (_mutate(lambda m: m.update(version="1.2")), "bad version"),
+    "version-arabic-indic-digits": (_mutate(lambda m: m.update(version="\u0661.\u0662.\u0663")), "bad version"),
+    "version-fullwidth-digits": (_mutate(lambda m: m.update(version="1.2.\uff13")), "bad version"),
     "version-newline": (_mutate(lambda m: m.update(version="1.2.3\n")), "bad version"),
     "opencode-json": (_bad_path("opencode.json"), "bad file entry opencode.json"),
     "dotdot": (_bad_path("agents/../x.md"), "bad file entry agents/../x.md"),

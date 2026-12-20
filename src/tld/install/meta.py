@@ -8,7 +8,7 @@ from pathlib import Path
 
 from tld.install import assets
 
-VERSION_RE = r"^\d+\.\d+\.\d+(?:[-+.][0-9A-Za-z.+-]+)?$"
+VERSION_RE = r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+.][0-9A-Za-z.+-]+)?"
 HASH_RE = r"^[0-9a-f]{64}$"
 _STATE_KEYS = {"version", "digest", "files"}
 MAX_BYTES = 1 << 20
