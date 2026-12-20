@@ -23,6 +23,7 @@ the model locally with upstream fallback disabled.
    plan bundle. The checkout and its index stay in place. The returned job is based on the new
    controller commit. The controller stops for an occupied branch, unresolved dependencies,
    manual-before steps, an active central board, a steward policy or a spec or SysML retirement phase.
+   A plan-file approval (record version 2) is not accepted here; use `adapters/opencode/implement.py`.
 2. Use `with Controller(repository, runtime, runner, parallelism=2) as controller:` with the returned
    repository and the checked runtime. Call `controller.implement(job, toolkit / "roles", edit_scopes=...)`
    for the worker, applicable implementation-phase roles and trusted fast checks. Supply an explicit
