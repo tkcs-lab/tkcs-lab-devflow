@@ -85,3 +85,7 @@ def test_install_runbook_exec_scripts_take_variables_through_the_environment():
     for line in LINES:
         if "docker compose exec" in line and "sh -c" in line:
             assert "'\"$" not in line, f"a variable is spliced into the script text: {line}"
+
+
+def test_install_runbook_names_the_shim_tests_without_a_count():
+    assert "hook tests of `SHIM_TESTS`" in TEXT and "23 hook tests" not in TEXT

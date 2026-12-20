@@ -162,7 +162,7 @@ The owner runs these steps after a released tld exists and records pass, fail or
     cd "$COMPOSE_DIR" && docker compose exec -u coder opencode sh -c 'opencode --version; /opt/tkcs-python/bin/python3 --version'
     ```
 
-2. Container test baseline. As `coder`, clone the release tag into a writable directory, create a venv with `/opt/tkcs-python/bin/python3`, install `tests/requirements.txt` and run the full suite, slow tests included. Record the failing test IDs as the new container baseline; the two read-only tests skip as root. The release carries the `python3` shim, so the 23 hook tests are not expected to fail and the historical eleven cannot be reproduced from this tag; any failure that remains is a new fact to report. No inference is called.
+2. Container test baseline. As `coder`, clone the release tag into a writable directory, create a venv with `/opt/tkcs-python/bin/python3`, install `tests/requirements.txt` and run the full suite, slow tests included. Record the failing test IDs as the new container baseline; the two read-only tests skip as root. The release carries the `python3` shim, so the hook tests of `SHIM_TESTS` are not expected to fail and the historical eleven cannot be reproduced from this tag; any failure that remains is a new fact to report. No inference is called.
 
     ```bash
     cd "$COMPOSE_DIR" && docker compose exec -u coder -e TLD_VERSION="$TLD_VERSION" opencode sh -c 'git clone --depth 1 --branch "v$TLD_VERSION" https://github.com/tkcs-lab/tkcs-lab-devflow /home/coder/tld-src'
