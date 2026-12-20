@@ -79,3 +79,9 @@ def test_install_runbook_safety():
     acceptance = [int(m) for m in re.findall(r"^(\d+)\. ", section("Live acceptance"), re.M)]
     assert acceptance == list(range(1, 12))
     assert "separate approval" in TEXT and "released tld" in TEXT
+
+
+def test_install_runbook_exec_scripts_take_variables_through_the_environment():
+    for line in LINES:
+        if "docker compose exec" in line and "sh -c" in line:
+            assert "'\"$" not in line, f"a variable is spliced into the script text: {line}"

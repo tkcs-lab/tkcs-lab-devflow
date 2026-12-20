@@ -165,7 +165,7 @@ The owner runs these steps after a released tld exists and records pass, fail or
 2. Container test baseline. As `coder`, clone the release tag into a writable directory, create a venv with `/opt/tkcs-python/bin/python3`, install `tests/requirements.txt` and run the full suite, slow tests included. Record the failing test IDs as the new container baseline; the two read-only tests skip as root. The release carries the `python3` shim, so the 23 hook tests are not expected to fail and the historical eleven cannot be reproduced from this tag; any failure that remains is a new fact to report. No inference is called.
 
     ```bash
-    cd "$COMPOSE_DIR" && docker compose exec -u coder opencode sh -c 'git clone --depth 1 --branch v'"$TLD_VERSION"' https://github.com/tkcs-lab/tkcs-lab-devflow /home/coder/tld-src'
+    cd "$COMPOSE_DIR" && docker compose exec -u coder -e TLD_VERSION="$TLD_VERSION" opencode sh -c 'git clone --depth 1 --branch "v$TLD_VERSION" https://github.com/tkcs-lab/tkcs-lab-devflow /home/coder/tld-src'
     docker compose exec -u coder opencode sh -c 'cd /home/coder/tld-src && /opt/tkcs-python/bin/python3 -m venv .venv && .venv/bin/python -m pip install -q -r tests/requirements.txt && .venv/bin/python -m pytest -q -p no:cacheprovider tests'
     ```
 
@@ -210,7 +210,7 @@ The owner runs these steps after a released tld exists and records pass, fail or
 6. Discovery on OpenCode 2.6.4. Find the list routes from the server's own route documentation (record the probe), then confirm the server lists all eleven `tld-` agents, both skills (`tld-native`, `tld-methodology`) and both commands (`tld-check`, `tld-validate-plan`). When they are not listed record "not listed, may need a restart" and restart nothing. Where no list route exists record "not observable" and use the weaker evidence of a smoke run that names the skill; it is not discovery of commands.
 
     ```bash
-    cd "$COMPOSE_DIR" && docker compose exec -u coder opencode sh -c '/opt/tkcs-python/bin/python3 -c "import sys,urllib.request;print(urllib.request.urlopen(sys.argv[1]).read().decode())" '"$SERVER"'/doc'
+    cd "$COMPOSE_DIR" && docker compose exec -u coder -e SERVER="$SERVER" opencode sh -c '/opt/tkcs-python/bin/python3 -c "import sys,urllib.request;print(urllib.request.urlopen(sys.argv[1]).read().decode())" "$SERVER/doc"'
     docker compose exec -u coder opencode opencode run --agent tld-code-reviewer --model bifrost/local-coder --server "$SERVER" "Name the skill tld-native in one line."
     ```
 
