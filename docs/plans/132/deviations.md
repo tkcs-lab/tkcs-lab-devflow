@@ -28,7 +28,8 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p6-claude-route
 
-- pending
+- worker: none reported; the worker matched the implement.md step 3 anchor without the leading backtick (same single occurrence) and rewrote the reviewer verdict word to the role-card format; the baseline refresh also updated the quick.md hash
+- review: diff inside touches; no protected path; fast checks and eval baseline green after merge
 
 ## p7-retire
 
