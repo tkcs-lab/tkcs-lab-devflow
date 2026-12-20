@@ -135,6 +135,7 @@ test -f "${BACKUP:?}/tld-assets.json" || { echo "BACKUP holds no manifest: stop"
 rm -rf -- "${CONFIG_DIR:?}"/skills/tld-* "${CONFIG_DIR:?}"/agents/tld-* "${CONFIG_DIR:?}"/commands/tld-* "${CONFIG_DIR:?}"/tld-assets.*
 for d in skills agents commands; do for e in "$BACKUP/$d"/tld-*; do [ -e "$e" ] && cp -a -- "$e" "${CONFIG_DIR:?}/$d/"; done; done
 cp -a -- "$BACKUP/tld-assets.json" "${CONFIG_DIR:?}/"
+tld install opencode check --target "$CONFIG_DIR" --strict
 ```
 
 ## Troubleshooting
