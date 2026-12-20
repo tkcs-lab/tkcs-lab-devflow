@@ -18,7 +18,7 @@ Homepage = "https://github.com/tkcs-lab/tkcs-lab-devflow"
 tld = "tld.cli:main"
 
 [tool.setuptools]
-packages = ["tld", "tld.board", "tld.dod", "tld.guard", "tld.implementation", "tld.install", "tld.ops", "tld.plan", "tld.profile", "tld.roles", "tld.sysml", "tld.workers", "tld.content", "tld.content.roles", "tld.content.checklists", "tld.content.stacks", "tld.content.playbooks", "tld.content.playbooks.policies"]
+packages = ["tld", "tld.board", "tld.dod", "tld.guard", "tld.implementation", "tld.install", "tld.ops", "tld.plan", "tld.profile", "tld.roles", "tld.sysml", "tld.workers", "tld.content", "tld.content.roles", "tld.content.checklists", "tld.content.stacks", "tld.content.playbooks", "tld.content.playbooks.policies", "tld.content.opencode"]
 
 [tool.setuptools.package-dir]
 "" = "src"
@@ -27,6 +27,7 @@ packages = ["tld", "tld.board", "tld.dod", "tld.guard", "tld.implementation", "t
 "tld.content.stacks" = "stacks"
 "tld.content.playbooks" = "playbooks"
 "tld.content.playbooks.policies" = "playbooks/policies"
+"tld.content.opencode" = "adapters/opencode/assets"
 
 [tool.setuptools.package-data]
 tld = ["schema/*.json", "templates/*", "board/web/*"]
@@ -35,6 +36,7 @@ tld = ["schema/*.json", "templates/*", "board/web/*"]
 "tld.content.stacks" = ["*.md"]
 "tld.content.playbooks" = ["*.md"]
 "tld.content.playbooks.policies" = ["*.md"]
+"tld.content.opencode" = ["*.md"]
 
 [tool.pytest.ini_options]
 addopts = "--strict-markers"
