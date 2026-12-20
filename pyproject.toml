@@ -17,11 +17,24 @@ Homepage = "https://github.com/tkcs-lab/tkcs-lab-devflow"
 [project.scripts]
 tld = "tld.cli:main"
 
-[tool.setuptools.packages.find]
-where = ["src"]
+[tool.setuptools]
+packages = ["tld", "tld.board", "tld.dod", "tld.guard", "tld.implementation", "tld.install", "tld.ops", "tld.plan", "tld.profile", "tld.roles", "tld.sysml", "tld.workers", "tld.content", "tld.content.roles", "tld.content.checklists", "tld.content.stacks", "tld.content.playbooks", "tld.content.playbooks.policies"]
+
+[tool.setuptools.package-dir]
+"" = "src"
+"tld.content.roles" = "roles"
+"tld.content.checklists" = "checklists"
+"tld.content.stacks" = "stacks"
+"tld.content.playbooks" = "playbooks"
+"tld.content.playbooks.policies" = "playbooks/policies"
 
 [tool.setuptools.package-data]
 tld = ["schema/*.json", "templates/*", "board/web/*"]
+"tld.content.roles" = ["*.md"]
+"tld.content.checklists" = ["*.md"]
+"tld.content.stacks" = ["*.md"]
+"tld.content.playbooks" = ["*.md"]
+"tld.content.playbooks.policies" = ["*.md"]
 
 [tool.pytest.ini_options]
 addopts = "--strict-markers"
