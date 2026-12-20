@@ -1,17 +1,24 @@
 """The controller with a plan-file approval: derived scopes, phase verify entries and the verification gate."""
 import json
+import subprocess
+from contextlib import contextmanager
 from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
-from plan_contract_support import Terminal, approve, plan_only_commit, remote_head, reseal
-from test_implement import FakeGitHub, Inference, execute, execution  # noqa: F401
+from plan_contract_support import (Terminal, approve, commit_on, plan_only_commit, remote_head, reseal,
+                                   spec_plan_commit)
+from test_implement import FakeGitHub as BaseGitHub, Inference, execute, execution  # noqa: F401
 from test_plan import BRANCH, PLAN, Inference as Planner, candidate, controller, git, repo, run as plan_session  # noqa: F401
 from test_worker import runner_fixture  # noqa: F401
 
 import implement
+import quick_git
 import worker
+from tld.guard.quick import Scope
+from tld.implementation import finish
+from tld.implementation.publication import PullRequest
 from tld.implementation.controller import HumanRequired, Implementation
 from tld.plan import manifest
 from tld.workers.local import Controller
@@ -24,6 +31,25 @@ VERIFY = {"example": [{"run": "grep -q after hello.txt"}],
           "parallel": [{"run": "grep -q after independent.txt"}],
           "retire": [{"run": "grep -q after guide.md"}]}
 TRUSTED = "! grep -q '^bad$' hello.txt"  # the execution profile's fast entry
+
+
+class FakeGitHub(BaseGitHub):
+    """The remote of a plan-file approval starts at the plan commit (`start`, set by `plan_file_args`) and only
+    accepts a fast-forward from it; the shared fake asserts an empty remote."""
+
+    start = None
+
+    def __init__(self):
+        super().__init__()
+        self.branch = self.start
+
+    def push(self, head):
+        if self.start is None:
+            return super().push(head)
+        assert subprocess.run(["git", "-C", str(self.project), "merge-base", "--is-ancestor", self.branch, head]
+                              ).returncode == 0
+        self.actions.append(("push", head))
+        self.branch = head
 
 
 def execution_text():
@@ -64,6 +90,8 @@ def plan_file_args(execution, repo, monkeypatch, text, *, scopes=False):
     remote_head(monkeypatch, sha)
     ident = approve(project, args.state_dir, path)
     assert ident
+    monkeypatch.setattr(FakeGitHub, "start", sha, raising=False)
+    monkeypatch.setattr(FakeGitHub, "project", project, raising=False)
     plan_args = SimpleNamespace(**{**vars(args), "approval": ident, "scopes": None})
     if scopes:
         plan_args.scopes = scopes
@@ -303,3 +331,148 @@ def test_plan_contract_controller_worker_refuses_plan_file_record(execution, rep
     args, _, _ = plan_file_args(execution, repo, monkeypatch, v2_text())
     with pytest.raises(Blocked, match="plan-file approvals run only through implement.py"):
         worker.open_phase(args.project, args.state_dir, args.approval, BRANCH, "example", frozenset({"hello.txt"}))
+
+
+def git_ok(project, *args):
+    return subprocess.run(["git", "-C", str(project), *args], capture_output=True).returncode == 0
+
+
+def test_plan_contract_controller_starts_from_plan_commit(execution, repo, monkeypatch):
+    args, ledger_file, sha = plan_file_args(execution, repo, monkeypatch, v2_text())
+    remote = FakeGitHub()
+    assert remote.branch == sha
+    pull, state = execute(args, Inference(), remote, [])
+    ledger = read_ledger(ledger_file)
+    base = ledger["binding"]["base"]
+    anchor = ledger["anchor"]
+    assert state == "observed_complete" and ledger["binding"]["plan_commit"] == sha
+    assert git(args.project, "rev-parse", f"{anchor}^") == sha
+    assert git(args.project, "rev-parse", f"{anchor}^{{tree}}") == git(args.project, "rev-parse", f"{sha}^{{tree}}")
+    assert git_ok(args.project, "merge-base", "--is-ancestor", sha, ledger["head"])
+    assert git_ok(args.project, "merge-base", "--is-ancestor", base, sha)
+    assert [action[0] for action in remote.actions].count("push") == 1
+    assert [action[0] for action in remote.actions].count("create") == 1
+    assert remote.branch == ledger["head"] == pull.head
+
+
+def test_plan_contract_controller_remote_branch_moved(execution, repo, monkeypatch):
+    args, ledger_file, _ = plan_file_args(execution, repo, monkeypatch, v2_text())
+    remote, inference = FakeGitHub(), Inference()
+    remote.branch = "e" * 40
+    with pytest.raises(Blocked, match="no longer equals the approved plan commit, or a pull request exists"):
+        execute(args, inference, remote, [])
+    assert not inference.calls and not remote.actions and not ledger_file.exists()
+
+
+def test_plan_contract_controller_plan_commit_with_extra_file(execution, repo, monkeypatch):
+    args, ledger_file, sha = plan_file_args(execution, repo, monkeypatch, v2_text())
+    other = commit_on(args.project, sha, {"stray.txt": "extra\n"})
+    reseal(args.state_dir, args.approval, lambda record: record["binding"].update(plan_commit=other))
+    remote, inference = FakeGitHub(), Inference()
+    remote.branch = other
+    with pytest.raises(Blocked) as caught:
+        execute(args, inference, remote, [])
+    assert str(caught.value) == "the approved plan commit does not hold the approved bundle"
+    assert not inference.calls and not remote.actions
+    assert read_ledger(ledger_file)["state"] == "blocked" and "anchor" not in read_ledger(ledger_file)
+
+
+def test_plan_contract_controller_openspec_marker_in_bundle(execution, repo, monkeypatch):
+    args, _, _ = execution
+    project, pin = repo
+    sha, path = spec_plan_commit(project, pin)
+    remote_head(monkeypatch, sha)
+    ident = approve(project, args.state_dir, path)
+    assert ident
+    record = json.loads((args.state_dir / f"{ident}.json").read_text())["record"]
+    assert "openspec/changes/local-plan/.openspec.yaml" in record["candidate"]["files"]
+    monkeypatch.setattr(FakeGitHub, "start", sha, raising=False)
+    monkeypatch.setattr(FakeGitHub, "project", project, raising=False)
+    run_args = SimpleNamespace(**{**vars(args), "approval": ident, "scopes": None})
+    # No OpenSpec package is installed here and the retirement is not under test: only the anchor is.
+    monkeypatch.setattr(finish, "openspec_tool", lambda *a: object())
+
+    class Stopping(Inference):
+        @contextmanager
+        def prepare(self, job, project, home, prompt):
+            raise RuntimeError("stop after the anchor")
+            yield
+
+    with pytest.raises(Exception) as caught:
+        execute(run_args, Stopping(), FakeGitHub(), [])
+    assert str(caught.value) != "the approved plan commit does not hold the approved bundle"
+    ledger = read_ledger(ledger_of(args, ident))
+    assert git(project, "rev-parse", f"{ledger['anchor']}^") == sha
+
+
+def test_plan_contract_controller_remote_moved_during_run(execution, repo, monkeypatch):
+    args, ledger_file, _ = plan_file_args(execution, repo, monkeypatch, v2_text())
+    remote = FakeGitHub()
+
+    class Moving(Inference):
+        @contextmanager
+        def prepare(self, job, project, home, prompt):
+            remote.branch = "d" * 40
+            with super().prepare(job, project, home, prompt) as invocation:
+                yield invocation
+
+    with pytest.raises(Blocked, match="the remote feature branch no longer equals the approved plan commit"):
+        execute(args, Moving(), remote, [])
+    assert not remote.actions and remote.pull is None
+    assert read_ledger(ledger_file)["state"] != "pr_open"
+
+
+def test_plan_contract_controller_resume_publication_from_plan_commit(execution, repo, monkeypatch):
+    args, ledger_file, sha = plan_file_args(execution, repo, monkeypatch, v2_text())
+
+    class Crashing(FakeGitHub):
+        crash = True
+
+        def inspect(self):
+            if self.crash and ("push", self.branch) in self.actions:
+                self.crash = False
+                raise OSError("the process died after the push")
+            return super().inspect()
+
+    remote = Crashing()
+    with pytest.raises(OSError, match="died after the push"):
+        execute(args, Inference(), remote, [])
+    ledger = read_ledger(ledger_file)
+    assert ledger["state"] == "publishing" and remote.branch == ledger["head"] and remote.pull is None
+    args.resume_publication = True
+    pull, state = execute(args, Inference(), remote, [])
+    assert state == "observed_complete" and pull.head == remote.branch
+    assert [action[0] for action in remote.actions].count("push") == 1
+    assert [action[0] for action in remote.actions].count("create") == 1
+
+
+def github_with(repo, expected, **options):
+    """A real implement.GitHub (no network) bound to the fixture's origin."""
+    project, pin = repo
+    binding, profile = controller.context(project, BRANCH, False, False)
+    scope = Scope(str(project), binding["main"], binding["base"], BRANCH, frozenset(), profile)
+    github = implement.GitHub(project, scope)
+    github.expected = expected
+    return github
+
+
+def test_plan_contract_controller_github_branch_available(repo, monkeypatch):
+    sha = "a" * 40
+    github = github_with(repo, sha)
+    pull = PullRequest(1, "https://github.com/example/fixture/pull/1", sha)
+    seen = {}
+    monkeypatch.setattr(github, "inspect", lambda: seen["value"])
+    seen["value"] = (sha, None)
+    github.branch_available()
+    for value in ((("b" * 40), None), (None, None), (sha, pull)):
+        seen["value"] = value
+        with pytest.raises(Blocked, match="the remote feature branch moved since approval"):
+            github.branch_available()
+    # The quick route: expected is None and the shared rule (an existing branch is refused) applies unchanged.
+    quick = github_with(repo, None)
+    monkeypatch.setattr(quick, "inspect", lambda: pytest.fail("the quick rule never inspects"))
+    monkeypatch.setattr(quick_git, "output", lambda *a, **k: b"")
+    quick.branch_available()
+    monkeypatch.setattr(quick_git, "output", lambda *a, **k: f"{sha}\trefs/heads/{BRANCH}\n".encode())
+    with pytest.raises(quick_git.Blocked, match="the run's feature branch already exists"):
+        quick.branch_available()
