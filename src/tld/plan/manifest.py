@@ -593,6 +593,70 @@ def validate(manifest, profile: dict | None = None, *, plan_dir: str = "docs/pla
     return errors, warnings
 
 
+def read_first_paths(brief) -> list[str]:
+    """The literal paths of a brief's `Read first:` line (its first line), in order, unique.
+
+    The tokens are split on commas and whitespace and stripped of backticks, quotes, parentheses and a trailing
+    '.' or ';'; one is kept when it is a literal path and contains '/' or '.'."""
+    if not isinstance(brief, str):
+        return []
+    first = brief.lstrip().split("\n", 1)[0].strip()
+    if not first.startswith("Read first:"):
+        return []
+    out: list[str] = []
+    for token in re.split(r"[,\s]+", first[len("Read first:"):]):
+        token = token.strip("`'\"()").rstrip(".;").strip("`'\"()")
+        if literal_path(token) and ("/" in token or "." in token) and token not in out:
+            out.append(token)
+    return out
+
+
+def derive_scopes(manifest, tracked=None, plan_dir: str = "docs/plans") -> dict:
+    """Each phase id, in manifest order, to {"edit": [...], "read": [...]} (sorted, unique).
+
+    A version 2 manifest reads its `edit` and `read` lists. A version 1 manifest takes `edit` from its literal
+    `touches` (a glob raises ValueError, except in the retirement phase) and `read` from the `Read first:` line."""
+    version, _ = manifest_version(manifest)
+    phases = [ph for ph in manifest["phases"]]
+    retire = retirement_phase(manifest)
+    edits: dict[str, list[str]] = {}
+    for ph in phases:
+        pid = ph["id"]
+        if version == 2:
+            if "edit" not in ph:
+                raise ValueError(f"phase '{pid}': manifest_version 2 needs an edit list")
+            if "read" not in ph:
+                raise ValueError(f"phase '{pid}': manifest_version 2 needs a read list (it may be empty)")
+            for key in ("edit", "read"):
+                if not isinstance(ph[key], list):
+                    raise ValueError(f"phase '{pid}': {key} must be a list of paths")
+            edits[pid] = sorted(set(ph["edit"]))
+        else:
+            literal = []
+            for entry in ph.get("touches") or []:
+                if literal_path(entry):
+                    literal.append(entry)
+                elif pid != retire:
+                    raise ValueError(f"phase '{pid}': touches '{entry}' is not a literal path; "
+                                     "use --scopes or rewrite the plan as manifest_version 2")
+            edits[pid] = sorted(set(literal))
+    reach = _reach({ph["id"]: [d for d in (ph.get("depends_on") or []) if isinstance(d, str)] for ph in phases})
+    out: dict = {}
+    for ph in phases:
+        pid = ph["id"]
+        if version == 2:
+            candidates = ph["read"]
+        else:
+            candidates = []
+            for path in read_first_paths(ph.get("brief")):
+                if tracked is not None and not (path_exists(path, tracked, manifest, plan_dir)
+                                                or any(path in edits.get(dep, []) for dep in reach.get(pid, set()))):
+                    continue
+                candidates.append(path)
+        out[pid] = {"edit": edits[pid], "read": sorted(set(candidates) - set(edits[pid]))}
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("plan")
