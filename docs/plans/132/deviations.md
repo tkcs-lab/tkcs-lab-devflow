@@ -21,7 +21,8 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p4-controller-scopes-verify
 
-- pending
+- worker: the unsafe-verify-command test patches safe_text because control characters never pass approval; the second no-scope-file case is its own parametrized test; verify_commands also blocks an expect_exit that is not an integer from 0 to 125; in implement.py the ledger-exists check runs before the local-branch check and the local-branch probe is bounded (only git exit 1 means absent); the final -k plan_contract_controller run was not repeated after the last commit
+- review: diff inside touches; no protected path; full suite and plan-contract tests green after merge; open: a command confirmed at the controller gate never enters verify_allowed and verify_key is not injective (phases.py, outside this phase)
 
 ## p5-start-from-plan-commit
 
