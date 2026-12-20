@@ -335,8 +335,8 @@ def _safe_tail(tail: list[str], options: dict[str, object]) -> bool:
 
 def verify_key(entry: dict) -> str:
     """The key of a phase `verify` entry: its `run`, or `<run> (cwd: <cwd>)` when `cwd` is set and not `.`."""
-    run, cwd = entry["run"], entry.get("cwd")
-    return run if cwd is None or cwd == "." else f"{run} (cwd: {cwd})"
+    run = entry["run"]
+    return run if "cwd" not in entry or entry["cwd"] == "." else f"{run} (cwd: {entry['cwd']})"
 
 
 def check_commands(manifest: dict, profile: dict) -> dict:
@@ -377,31 +377,32 @@ def check_commands(manifest: dict, profile: dict) -> dict:
         return any(words[:len(p)] == p and _safe_tail(words[len(p):], _program(p, table)) for p in prefixes)
 
     result: dict = {"trusted": [], "unknown": []}
-    seen: set[str] = set()
+    listed: set[str] = set()  # verify_after_merge strings: they hide only a phase entry without a cwd
+    seen: set[str] = set()  # phase entries by verify_key
     for cmd in manifest.get("verify_after_merge") or []:
         result["trusted" if isinstance(cmd, str) and trusted(cmd) else "unknown"].append(cmd)
         if isinstance(cmd, str):
-            seen.add(cmd)
+            listed.add(cmd)
     for phase in manifest.get("phases") or []:
         entries = phase.get("verify") if isinstance(phase, dict) else None
         for entry in entries if isinstance(entries, list) else []:
             if not isinstance(entry, dict) or not isinstance(entry.get("run"), str):
                 continue
             key = verify_key(entry)
-            if key in seen:
+            elsewhere = "cwd" in entry and entry["cwd"] != "."
+            if key in seen or (not elsewhere and key in listed):
                 continue
             seen.add(key)
-            elsewhere = entry.get("cwd") is not None and entry["cwd"] != "."
             result["unknown" if elsewhere or not trusted(entry["run"]) else "trusted"].append(key)
     return result
 
 
 def tracked_paths(base: str, repo: str | None) -> frozenset[str]:
     try:
-        done = subprocess.run(["git", "ls-tree", "-r", "--name-only", "-z", base], capture_output=True, text=True,
+        done = subprocess.run(["git", "ls-tree", "-r", "--name-only", "-z", "--end-of-options", base], capture_output=True, text=True,
                               cwd=repo, timeout=60)
         failed = done.returncode != 0
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, UnicodeError, subprocess.SubprocessError):
         failed = True
     if failed:
         raise PlanError(f"cannot list paths at '{base}'")

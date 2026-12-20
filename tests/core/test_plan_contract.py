@@ -443,3 +443,15 @@ def test_plan_contract_trust_version_one_output_unchanged(tmp_path):
     r = subprocess.run(tld_cmd("plan", "check-commands", str(plan), "--profile", str(prof)), capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     assert r.stdout == '{"trusted": ["make lint", "make lint"], "unknown": ["curl x"]}\n'
+
+
+def test_plan_contract_trust_cwd_key_collision():
+    from tld.plan import phases
+    prof = trust_profile()
+    prof["verify"]["dod"].append("make lint (cwd: sub)")
+    m = trust_plan([[{"run": "make lint", "cwd": "sub"}]])
+    assert phases.check_commands(m, prof) == {"trusted": [], "unknown": ["make lint (cwd: sub)"]}
+    m = trust_plan([[{"run": "make lint", "cwd": "sub"}]], after_merge=["make lint (cwd: sub)"])
+    assert phases.check_commands(m, trust_profile())["unknown"].count("make lint (cwd: sub)") == 2
+    m = trust_plan([[{"run": "make lint", "cwd": None}]])
+    assert phases.check_commands(m, trust_profile()) == {"trusted": [], "unknown": ["make lint (cwd: None)"]}
