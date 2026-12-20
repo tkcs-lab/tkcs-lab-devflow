@@ -674,14 +674,14 @@ def test_install_tree_current_rejects_a_file_swapped_after_lstat(tmp_path, monke
     (tmp_path / "other").write_bytes(b"other\n")
     seen = os.lstat(tmp_path / "other")
     (tmp_path / "a").write_bytes(b"swapped in\n")
-    assert tree._current(tmp_path, "a")[0] == "file"
+    assert tree.current(tmp_path, "a")[0] == "file"
     _stale_lstat(monkeypatch, tmp_path / "a", seen)  # same type, other inode
-    assert tree._current(tmp_path, "a") == ("special", None)
+    assert tree.current(tmp_path, "a") == ("special", None)
     monkeypatch.undo()
     (tmp_path / "a").unlink()
     os.mkfifo(tmp_path / "a")  # a FIFO swapped in: never blocks, never read
     _stale_lstat(monkeypatch, tmp_path / "a", seen)
-    assert tree._current(tmp_path, "a") == ("special", None)
+    assert tree.current(tmp_path, "a") == ("special", None)
 
 
 def test_install_tree_front_matter_name_rejects_a_file_swapped_after_lstat(tmp_path, monkeypatch):

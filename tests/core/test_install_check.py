@@ -384,3 +384,15 @@ def test_install_check_reports_unsafe_parent_folder(target, monkeypatch):
     assert state.check(target).problems == []
     monkeypatch.setattr(os, "geteuid", lambda: os.stat(target).st_uid + 1)
     assert sorted(p for p, why in state.check(target).problems if why == label) == ["agents", "skills"]
+
+
+def test_install_modules_share_helpers_through_public_names():
+    import re
+
+    src = ROOT / "src" / "tld" / "install"
+    for name in ("state.py", "opencode.py"):
+        assert not re.search(r"\b(tree|lock|meta)\._\w+", (src / name).read_text()), name
+    for name in ("tree.py", "lock.py", "meta.py"):
+        text = (src / name).read_text()
+        assert "_CREATE" not in text and "def _state" not in text, name
+    assert all(callable(getattr(tree, n)) for n in ("current", "sweep", "drop_temp", "ancestors", "safe", "parent_problem", "remove_file"))

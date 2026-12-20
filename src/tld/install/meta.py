@@ -68,7 +68,7 @@ def _load(target, name: str) -> dict | None:
     return obj
 
 
-def _state(obj: dict) -> dict:
+def state_of(obj: dict) -> dict:
     return {k: obj[k] for k in _STATE_KEYS}
 
 
@@ -82,7 +82,7 @@ def load_manifest(target) -> dict | None:
         raise MetadataError(f"{assets.MANIFEST}: unsupported schema")
     if obj["tool"] != "tld":
         raise MetadataError(f"{assets.MANIFEST}: unsupported tool")
-    check_state(_state(obj), assets.MANIFEST)
+    check_state(state_of(obj), assets.MANIFEST)
     return obj
 
 
@@ -105,9 +105,9 @@ def load_journal(target) -> dict | None:
 
 def bind(manifest: dict | None, journal: dict) -> str:
     old, new = journal["from"], journal["to"]
-    have = None if manifest is None else _state(manifest)
-    if have == (None if old is None else _state(old)):
+    have = None if manifest is None else state_of(manifest)
+    if have == (None if old is None else state_of(old)):
         return "resume"
-    if have is not None and have == _state(new):
+    if have is not None and have == state_of(new):
         return "finish"
     raise MetadataError("installed state matches neither the previous nor the intended state of the pending apply")

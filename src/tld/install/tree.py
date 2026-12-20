@@ -9,7 +9,6 @@ from pathlib import Path
 
 from tld.install import assets, lock, meta
 
-_CREATE = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
 _PLAIN = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 _SKILL_NAME = re.compile(r"""^name:\s*["']?(tld-[^"'\s]*)""")
 _UNEXPECTED_TEMP = "unexpected temporary file"
@@ -27,6 +26,12 @@ def changes() -> int:
 def _changed() -> None:
     global _changes
     _changes += 1
+
+
+def remove_file(path) -> None:
+    """Unlink one file and count it as a change (a missing file raises FileNotFoundError)."""
+    _unlink(path)
+    _changed()
 
 
 class TargetError(Exception):
@@ -81,11 +86,7 @@ def check_target(target, *, write: bool) -> None:
         raise TargetError(f"target is writable by group or others: {t}")
 
 
-def _state(obj: dict) -> dict:
-    return {key: obj[key] for key in ("version", "digest", "files")}
-
-
-def _safe(text: str) -> str:
+def safe(text: str) -> str:
     return "".join(c if c.isprintable() else repr(c)[1:-1] for c in str(text))
 
 
@@ -123,7 +124,7 @@ def namespace_entries(target) -> list[str]:
     return sorted(out)
 
 
-def _ancestors(rel: str) -> list[str]:
+def ancestors(rel: str) -> list[str]:
     parts = rel.split("/")[:-1]
     return ["/".join(parts[:i]) for i in range(1, len(parts) + 1)]
 
@@ -146,8 +147,8 @@ def _dir_state(target: Path, d: str, cache: dict) -> str:
     return cache[d]
 
 
-def _parent_problem(target: Path, rel: str, cache: dict):
-    for d in _ancestors(rel):
+def parent_problem(target: Path, rel: str, cache: dict):
+    for d in ancestors(rel):
         state = _dir_state(target, d, cache)
         if state == "absent":
             return None
@@ -159,7 +160,7 @@ def _parent_problem(target: Path, rel: str, cache: dict):
 def check_parents(target, rel: str) -> None:
     """Refuse when an ancestor of `rel` is a link or not a directory, or resolves outside the target."""
     root = Path(target)
-    problem = _parent_problem(root, rel, {})
+    problem = parent_problem(root, rel, {})
     if problem:
         raise Refused([problem])
     base = os.path.realpath(root)
@@ -174,7 +175,7 @@ def _same_regular_file(fd: int, before: os.stat_result) -> bool:
     return stat.S_ISREG(now.st_mode) and (now.st_dev, now.st_ino) == (before.st_dev, before.st_ino)
 
 
-def _current(target: Path, rel: str):
+def current(target: Path, rel: str):
     path = target / rel
     try:
         before = os.lstat(path)
@@ -266,17 +267,17 @@ def _load(target: Path):
     try:
         old = meta.load_manifest(target)
     except meta.MetadataError as e:
-        raise Refused([(assets.MANIFEST, f"unreadable: {_safe(e)}")]) from None
+        raise Refused([(assets.MANIFEST, f"unreadable: {safe(e)}")]) from None
     try:
         pend = meta.load_journal(target)
     except meta.MetadataError as e:
-        raise Refused([(assets.PENDING, f"unreadable: {_safe(e)}")]) from None
+        raise Refused([(assets.PENDING, f"unreadable: {safe(e)}")]) from None
     mode = None
     if pend is not None:
         try:
             mode = meta.bind(old, pend)
         except meta.MetadataError as e:
-            raise Refused([(assets.PENDING, _safe(e))]) from None
+            raise Refused([(assets.PENDING, safe(e))]) from None
     return old, pend, mode
 
 
@@ -285,7 +286,7 @@ def _overlaps(paths) -> list[tuple[str, str]]:
     return [
         (p, "a file and a folder under one name")
         for p in sorted(have)
-        if any(d in have for d in _ancestors(p))
+        if any(d in have for d in ancestors(p))
     ]
 
 
@@ -327,14 +328,14 @@ def plan_apply(target, files: dict[str, bytes], version: str, *, allow_downgrade
         elif entry in known:
             continue
         elif entry.endswith(assets.TEMP_SUFFIX) and entry[: -len(assets.TEMP_SUFFIX)] in pend_to:
-            if _current(target, entry)[0] != "file":
+            if current(target, entry)[0] != "file":
                 problems.append((entry, _UNEXPECTED_TEMP))
         elif entry.endswith(assets.TEMP_SUFFIX) and assets.OWNED.match(entry[: -len(assets.TEMP_SUFFIX)]):
             problems.append((entry, _UNEXPECTED_TEMP))
         else:
             problems.append((entry, "unlisted tld- entry"))
     for tmp in (assets.temp_name(assets.MANIFEST), assets.temp_name(assets.PENDING)):
-        if _current(target, tmp)[0] not in ("absent", "file"):
+        if current(target, tmp)[0] not in ("absent", "file"):
             problems.append((tmp, _UNEXPECTED_TEMP))
     for rel in _foreign_skills(target):
         problems.append((rel, "skill name tld-... is reserved"))
@@ -342,7 +343,7 @@ def plan_apply(target, files: dict[str, bytes], version: str, *, allow_downgrade
     cache: dict = {}
     blocked = set()
     for path in all_paths:
-        problem = _parent_problem(target, path, cache)
+        problem = parent_problem(target, path, cache)
         if problem:
             blocked.add(path)
             if problem not in problems:
@@ -354,7 +355,7 @@ def plan_apply(target, files: dict[str, bytes], version: str, *, allow_downgrade
         if path in blocked:
             continue
         n, oh = new_hashes[path], old_files.get(path)
-        kind, c = _current(target, path)
+        kind, c = current(target, path)
         if kind == "absent":
             write.append(path)
         elif kind == "link":
@@ -370,7 +371,7 @@ def plan_apply(target, files: dict[str, bytes], version: str, *, allow_downgrade
     for path in sorted(set(old_files) - set(new_hashes)):
         if path in blocked:
             continue
-        kind, c = _current(target, path)
+        kind, c = current(target, path)
         if kind == "link":
             problems.append((path, "symbolic link"))
         elif kind == "special":
@@ -390,7 +391,7 @@ def write_atomic(target, rel: str, data: bytes) -> None:
     root = Path(target)
     check_parents(root, rel)
     path, tmp = root / rel, root / assets.temp_name(rel)
-    fd = os.open(tmp, _CREATE, 0o644)
+    fd = os.open(tmp, assets.CREATE_FLAGS, 0o644)
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
@@ -419,7 +420,7 @@ def _put(target: Path, rel: str, data: bytes) -> None:
         raise Refused([(assets.temp_name(rel), _UNEXPECTED_TEMP)]) from None
 
 
-def _drop_temp(target: Path, tmp: str) -> None:
+def drop_temp(target: Path, tmp: str) -> None:
     check_parents(target, tmp)
     try:
         mode = os.lstat(target / tmp).st_mode
@@ -427,12 +428,11 @@ def _drop_temp(target: Path, tmp: str) -> None:
         return
     if not stat.S_ISREG(mode):
         raise Refused([(tmp, _UNEXPECTED_TEMP)])
-    _unlink(target / tmp)
-    _changed()
+    remove_file(target / tmp)
 
 
 def _mkdirs(target: Path, rels) -> None:
-    for d in sorted({d for rel in rels for d in _ancestors(rel)}, key=lambda d: (d.count("/"), d)):
+    for d in sorted({d for rel in rels for d in ancestors(rel)}, key=lambda d: (d.count("/"), d)):
         if os.path.lexists(target / d):
             continue
         check_parents(target, d)
@@ -448,8 +448,8 @@ def _mkdirs(target: Path, rels) -> None:
             os.close(fd)
 
 
-def _sweep(target: Path, removed) -> None:
-    dirs = {d for rel in removed for d in _ancestors(rel) if d.startswith("skills/tld-")}
+def sweep(target: Path, removed) -> None:
+    dirs = {d for rel in removed for d in ancestors(rel) if d.startswith("skills/tld-")}
     for d in sorted(dirs, key=lambda d: (-d.count("/"), d)):
         check_parents(target, d)
         try:
@@ -467,18 +467,18 @@ def _order(path: str):
 
 def _execute(target: Path, plan: ApplyPlan, files: dict[str, bytes]) -> None:
     old_files = plan.old["files"] if plan.old else {}
-    _drop_temp(target, assets.temp_name(assets.PENDING))
+    drop_temp(target, assets.temp_name(assets.PENDING))
     if plan.pending is None:
         journal = {
             "schema": assets.MANIFEST_SCHEMA,
-            "from": _state(plan.old) if plan.old else None,
-            "to": _state(plan.new),
+            "from": meta.state_of(plan.old) if plan.old else None,
+            "to": meta.state_of(plan.new),
             "removing": sorted(set(old_files) - set(files)),
         }
         _put(target, assets.PENDING, assets.dump(journal))
     _mkdirs(target, plan.write)
     for rel in sorted(plan.pending["to"]["files"]) if plan.pending else []:
-        _drop_temp(target, assets.temp_name(rel))
+        drop_temp(target, assets.temp_name(rel))
     for rel in plan.write:
         if os.path.lexists(target / assets.temp_name(rel)):
             raise Refused([(assets.temp_name(rel), _UNEXPECTED_TEMP)])
@@ -486,22 +486,20 @@ def _execute(target: Path, plan: ApplyPlan, files: dict[str, bytes]) -> None:
         _put(target, rel, files[rel])
     for rel in plan.remove:
         check_parents(target, rel)
-        kind, current = _current(target, rel)
+        kind, digest = current(target, rel)
         if kind == "absent":
             continue
-        if kind != "file" or current != old_files[rel]:
+        if kind != "file" or digest != old_files[rel]:
             raise Refused([(rel, "modified since install")])
         try:
-            _unlink(target / rel)
-            _changed()
+            remove_file(target / rel)
         except FileNotFoundError:
             pass
-    _sweep(target, set(old_files) - set(files))
+    sweep(target, set(old_files) - set(files))
     if plan.recovering != "finish":
-        _drop_temp(target, assets.temp_name(assets.MANIFEST))
+        drop_temp(target, assets.temp_name(assets.MANIFEST))
         _put(target, assets.MANIFEST, assets.dump(plan.new))
-    _unlink(target / assets.PENDING)
-    _changed()
+    remove_file(target / assets.PENDING)
 
 
 def apply(

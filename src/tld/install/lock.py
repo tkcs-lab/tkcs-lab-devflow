@@ -10,7 +10,6 @@ from pathlib import Path
 
 from tld.install import assets
 
-_CREATE = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
 _RETRIES = 5
 _UNREADABLE = "unreadable lock file: remove it by hand once no install is running"
 _DENIED = "locked (the lock file is not readable): the holder is probably another user's install"
@@ -75,7 +74,7 @@ def _create(path: Path) -> dict:
         "host": socket.gethostname(),
         "since": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
-    fd = os.open(path, _CREATE, 0o644)
+    fd = os.open(path, assets.CREATE_FLAGS, 0o644)
     try:
         os.fchmod(fd, 0o644)
         os.write(fd, json.dumps(info).encode())
