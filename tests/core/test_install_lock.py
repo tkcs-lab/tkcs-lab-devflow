@@ -225,3 +225,62 @@ def test_install_lock_break_when_already_gone_creates_a_new_lock(tmp_path, monke
     with lock.held(tmp_path, break_lock=True):
         assert json.loads(_lock_file(tmp_path).read_text())["pid"] == os.getpid()
     assert list(tmp_path.iterdir()) == []
+
+
+RACER = """
+import os, sys, time
+from tld.install import lock
+
+target, go, marker = sys.argv[1:4]
+real_alive = lock._alive
+
+
+def slow_alive(pid):  # every racer has read the stale lock before any of them breaks it
+    result = real_alive(pid)
+    time.sleep(0.2)
+    return result
+
+
+lock._alive = slow_alive
+while not os.path.exists(go):
+    time.sleep(0.0005)
+try:
+    with lock.held(target, break_lock=True):
+        try:
+            fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+        except FileExistsError:
+            print("OVERLAP", flush=True)
+            raise SystemExit(0)
+        time.sleep(0.4)
+        os.close(fd)
+        os.unlink(marker)
+        print("held", flush=True)
+except lock.Locked:
+    print("locked", flush=True)
+"""
+
+
+@pytest.mark.parametrize("round_", range(5))
+def test_install_lock_concurrent_break_lock_never_gives_two_holders(tmp_path, round_):
+    target = tmp_path / "t"
+    target.mkdir()
+    _put(target, pid=2**22 + 4242)  # a stale lock of a process that does not exist
+    go, marker = tmp_path / "go", tmp_path / "in-critical-section"
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
+    procs = [
+        subprocess.Popen(
+            [sys.executable, "-c", RACER, str(target), str(go), str(marker)],
+            stdout=subprocess.PIPE, text=True, env=env,
+        )
+        for _ in range(4)
+    ]
+    go.write_text("go")
+    results = []
+    for p in procs:
+        out, _ = p.communicate(timeout=60)
+        assert p.returncode == 0
+        results.append(out.strip())
+    assert "OVERLAP" not in results, results
+    assert set(results) <= {"held", "locked"} and "held" in results, results
+    assert not marker.exists() and not _lock_file(target).exists()
+    assert [p.name for p in target.iterdir()] == []
