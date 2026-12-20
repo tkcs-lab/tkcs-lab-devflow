@@ -101,7 +101,7 @@ tld install opencode apply --target "$CONFIG_DIR" --allow-downgrade
 tld install opencode check --target "$CONFIG_DIR" --strict
 ```
 
-For the first release there is no previous version: rollback is Uninstall. A resumed downgrade repeats `--allow-downgrade`.
+For the first release there is no previous version: rollback is Uninstall. A killed downgrade is resumed as described in [Interrupted apply and stale lock](#interrupted-apply-and-stale-lock).
 
 ## Uninstall
 
