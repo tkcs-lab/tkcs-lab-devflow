@@ -254,6 +254,29 @@ def test_plan_contract_controller_unconfirmed_unknown_command_never_runs(executi
     assert "phase-verify" not in json.dumps(ledger) and "grep -q after" not in json.dumps(ledger["phases"])
 
 
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_plan_contract_controller_gate_confirmed_phase_verify_runs(execution, repo, monkeypatch, confirmed):
+    args, ledger_file, _ = plan_file_args(execution, repo, monkeypatch, v2_text())
+    reseal(args.state_dir, args.approval, lambda record: record.update(confirmed_commands=[]))
+    calls = spy_verify(monkeypatch)
+
+    def confirm(gate, evidence):
+        return confirmed or gate != "post-integration commands"
+
+    def run():
+        return implement.run(args, runtime_factory=lambda *a, **k: Inference(),
+                             remote_factory=lambda *a: FakeGitHub(), confirm=confirm)
+
+    if confirmed:
+        run()
+        assert [rows for gate, rows in calls if gate == "phase-verify"] == [
+            VERIFY[phase] for phase in ("example", "parallel", "retire")]
+        return
+    with pytest.raises(HumanRequired):
+        run()
+    assert not calls and read_ledger(ledger_file)["state"] == "blocked"
+
+
 def test_plan_contract_controller_executed_commands_equal_approved(execution, repo, monkeypatch):
     after = "test -f hello.txt"
     verify = {"example": [{"run": TRUSTED}, {"run": "grep -q missing hello.txt", "expect_exit": 1}]}

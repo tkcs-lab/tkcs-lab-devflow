@@ -185,7 +185,8 @@ class Implementation:
         confirmed = set(self.record.get("confirmed_commands", []))
         if unknown := [cmd for cmd in self.after["unknown"] if cmd not in confirmed]:
             self._confirm("post-integration commands", {"commands": unknown, "approval": approval["digest"]})
-        self.verify_allowed = set(self.after["trusted"]) | (confirmed & set(self.after["unknown"]))
+        # Every unknown command is now confirmed: in the approval record or by the owner at the gate just passed.
+        self.verify_allowed = set(self.after["trusted"]) | set(self.after["unknown"])
 
     def _confirm(self, gate, evidence):
         passed = self.confirm(gate, evidence)
