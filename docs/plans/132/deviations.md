@@ -16,7 +16,8 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p3-approval-v2
 
-- pending
+- worker: --plan-path without --approve-plan is refused; version 2 records carry no role_reports; a plan commit without a file at the plan path fails with its own message; scope errors are scrubbed before printing and multi-line verification commands are refused at approval (security review fixes); the worker did not run every dod row (template profile, admin policy, fixture manifests)
+- review: diff inside touches; no protected path; full suite green after merge; .openspec.yaml in the bundle must be handled by p4 and p5
 
 ## p4-controller-scopes-verify
 
