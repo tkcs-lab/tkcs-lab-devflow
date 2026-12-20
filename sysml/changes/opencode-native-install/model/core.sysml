@@ -35,7 +35,7 @@ package Core {
         doc /* Parses, checks, lays out and draws the architecture model. */
     }
     part def OpenCodeAssets {
-        doc /* Builds the namespaced OpenCode skills, agents and commands from the shipped playbooks, roles and adapter assets, and applies, checks and removes them in an administrator-owned configuration tree with a manifest, collision checks and a recoverable journal. */
+        doc /* Builds the namespaced OpenCode skills, agents and commands from the shipped playbooks, roles and adapter assets, and applies, checks and removes them in an administrator-owned configuration tree with a manifest, collision checks, an exclusive lock and a recoverable journal. */
     }
     dependency from Cli to Profile;
     dependency from Cli to Plan;

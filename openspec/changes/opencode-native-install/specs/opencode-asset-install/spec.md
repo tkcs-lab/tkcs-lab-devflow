@@ -6,9 +6,7 @@ configuration directory, without changing anything the installer does not own.
 ## ADDED Requirements
 
 ### Requirement: Install only namespaced assets
-The installer SHALL write only skills, agents and commands whose names start with `tld-`, plus its own manifest and
-journal, in the target configuration directory. It SHALL never change, rename or remove any other file in the
-target, including the OpenCode configuration file, provider settings, policies, and agents and skills of others.
+The installer SHALL write only skills, agents and commands whose names start with `tld-`, plus its own manifest, journal, lock and temporary files, in the target configuration directory. It SHALL never change, rename or remove any other file in the target, including the OpenCode configuration file, provider settings, policies, and agents and skills of others. It SHALL never delete a file or folder only because its name looks like an installer file.
 
 #### Scenario: Clean install
 - **WHEN** an administrator applies the assets to a configuration directory that holds no tld assets
@@ -16,16 +14,18 @@ target, including the OpenCode configuration file, provider settings, policies, 
 
 #### Scenario: Repeat install changes nothing
 - **WHEN** the same version is applied a second time to an unchanged installation
-- **THEN** no file is written or touched, the command reports the installation as unchanged and it exits 0
+- **THEN** no asset, manifest or journal file is written or touched, the command reports the installation as unchanged and it exits 0
 
 #### Scenario: Other files are preserved
 - **WHEN** the target holds other agents, skills, scripts and the OpenCode configuration file
 - **THEN** after apply each of those files has the same content, mode and owner as before
 
+#### Scenario: Look-alike files and folders are preserved
+- **WHEN** the target holds files that only resemble installer files, such as `.tld-tmp-1`, and empty folders such as `skills/tld-old/`
+- **THEN** apply and a later upgrade leave every one of them in place
+
 ### Requirement: Refuse collisions before writing
-The installer SHALL check every path it would write before it writes anything. When a path is held by a file it did
-not install, by an installed file that was changed since, by a symbolic link or by something that is not a regular
-file, it SHALL refuse the whole apply, name each such path and write nothing.
+Before it writes anything the installer SHALL refuse the whole apply, name each offending path and write nothing when a path it would write is held by a file it did not install, by an installed file that was changed since, by a symbolic link or by something that is not a regular file, or when a temporary file of an owned path exists that no pending apply explains.
 
 #### Scenario: Foreign file at an asset path
 - **WHEN** a file that the installer did not install exists at the path of a tld asset
@@ -43,9 +43,19 @@ file, it SHALL refuse the whole apply, name each such path and write nothing.
 - **WHEN** the target holds a `tld-` entry in a singular `agent`, `command` or `skill` folder, or another skill declares a name that starts with `tld-`
 - **THEN** apply refuses it as a collision, writes nothing, and exits 1
 
+#### Scenario: Unexpected temporary file
+- **WHEN** a temporary file of an owned path exists and no pending apply lists that path
+- **THEN** apply refuses it, writes nothing and exits 1
+
+### Requirement: Reserve the tld namespace for collision detection
+The installer SHALL reserve the names that start with `tld-` in the skills, agents and commands folders, and the same names in the singular `skill`, `agent` and `command` folders. Apply SHALL refuse any entry in the reserved names that no valid manifest or journal lists. Check and remove SHALL use the same definition of the reserved names. Membership in the reserved names alone SHALL never be treated as ownership for deletion.
+
+#### Scenario: Unlisted entry in the reserved namespace
+- **WHEN** the target holds a file such as `agents/tld-x.md` that no manifest lists and that is not an asset of the applied version
+- **THEN** apply refuses it, check reports it as unlisted, and remove leaves it in place without deleting it and without failing
+
 ### Requirement: Identify the installed version
-The installer SHALL report the installed tld version and asset digest from the manifest, and SHALL verify each owned
-file against its recorded hash.
+The installer SHALL report the installed tld version and asset digest from the manifest, and SHALL verify each owned file against its recorded hash. A strict check SHALL fail when the running tld version differs from the installed asset version.
 
 #### Scenario: Version is reported
 - **WHEN** check runs on a complete, unmodified installation
@@ -55,23 +65,23 @@ file against its recorded hash.
 - **WHEN** the running tld version differs from the installed asset version
 - **THEN** check prints a note naming both versions and still exits 0 when the files match the manifest
 
+#### Scenario: Strict check fails on a version mismatch
+- **WHEN** the running tld version differs from the installed asset version and check runs with the strict option
+- **THEN** check reports the mismatch as a problem and exits 1
+
 ### Requirement: Upgrade and rollback
-Applying a newer version SHALL replace the owned files that changed, add new ones and remove owned files that the new
-version no longer contains. Applying an older version SHALL be refused unless the administrator asks for a downgrade
-explicitly; with that request it SHALL behave like an upgrade.
+Applying a newer version SHALL replace the owned files that changed, add new ones and remove owned files that the new version no longer contains. Applying an older version SHALL be refused unless the administrator asks for a downgrade explicitly; with that request it SHALL behave like an upgrade. Replacing one file SHALL be atomic; installing the whole set SHALL be recoverable but not atomic.
 
 #### Scenario: Upgrade drops removed files
 - **WHEN** a version is applied whose asset set no longer contains a file of the installed version
-- **THEN** that file is removed, changed files are replaced, and the manifest names the new version
+- **THEN** that file is removed, changed files are replaced, folders that held only removed files are removed when empty, and the manifest names the new version
 
 #### Scenario: Downgrade needs a flag
 - **WHEN** an older version is applied without the downgrade flag
 - **THEN** apply refuses, writes nothing and exits 1; with the flag it installs the older version
 
 ### Requirement: Recover an interrupted apply
-Before it writes any asset, apply SHALL record the intended change in a journal, and it SHALL remove the journal only
-after the new manifest is written. Check SHALL report a journal as a problem. A later apply of the same version and
-digest SHALL complete the change; an apply of a different version or digest SHALL be refused while the journal exists.
+Before it changes any asset, apply SHALL record the previous and the intended state in a journal, and SHALL remove the journal only after the new manifest is written. Check SHALL report a journal as a problem. A later apply of the same version and digest SHALL complete the change, including when only the journal removal is left; an apply of a different version or digest, or of the previous version, SHALL be refused while the journal exists.
 
 #### Scenario: Interrupted apply is visible
 - **WHEN** an apply stopped after some files were written
@@ -81,13 +91,38 @@ digest SHALL complete the change; an apply of a different version or digest SHAL
 - **WHEN** the same apply is run again after an interruption
 - **THEN** it completes, the files match the new manifest, the journal is gone and check exits 0
 
+#### Scenario: Interrupted after the new manifest
+- **WHEN** an apply stopped after the new manifest was written and before the journal was removed
+- **THEN** check reports the pending apply, and rerunning the same apply removes the journal without writing any asset
+
 #### Scenario: Another version cannot jump over it
-- **WHEN** an apply of a different version or digest runs while a journal exists
+- **WHEN** an apply of a different version or digest, or of the previous version, runs while a journal exists
 - **THEN** it refuses, writes nothing and exits 1
 
+### Requirement: Validate recovery metadata
+The manifest and the journal SHALL be validated completely (schema, owned paths, hashes, digests and the list of removals) before they are trusted. A journal SHALL be accepted only when the installed manifest equals its previous state or its intended state.
+
+#### Scenario: Inconsistent recovery metadata is refused
+- **WHEN** the journal or the manifest is malformed, lists a path that is not an owned asset, has a digest that does not match its files, or the journal's previous state matches neither the installed manifest nor its intended state
+- **THEN** apply, check and remove refuse to trust it, write nothing and report the problem
+
+### Requirement: Serialize writers
+Apply and remove SHALL hold one exclusive lock in the target for their whole preflight and execution. A held lock SHALL refuse a second writer. A lock left by a process that is gone on the same host SHALL be overridden only when the administrator explicitly asks for it. Check SHALL never write and SHALL report an existing lock, and any pending journal, as a problem.
+
+#### Scenario: Second writer is refused
+- **WHEN** an apply or remove runs while another process holds the lock
+- **THEN** it refuses with the holder's process and host, writes nothing and exits 1
+
+#### Scenario: Stale lock needs an explicit break
+- **WHEN** the lock names a process on this host that is no longer running
+- **THEN** apply and remove refuse and say how to override; with the explicit option they proceed, and a lock of a running process, of another host or an unreadable lock is never overridden
+
+#### Scenario: Check never reports a partial state as healthy
+- **WHEN** an apply or remove is running, was killed, or left a journal
+- **THEN** check reports the lock or the pending apply as a problem and exits 1
+
 ### Requirement: Remove only what it owns
-Remove SHALL delete only the files listed in the manifest whose content still matches their recorded hash, then the
-empty directories it created for them, then the manifest. A changed owned file SHALL be kept and reported.
+Remove SHALL delete only the files listed in the manifest whose content still matches their recorded hash, then the empty folders that held them, then the manifest. A changed owned file SHALL be kept and reported. Reserved-namespace entries that no manifest lists SHALL be left in place. Remove SHALL refuse while an apply is pending and SHALL not suggest that applying another version avoids that.
 
 #### Scenario: Remove keeps unrelated files
 - **WHEN** remove runs on a target that also holds other agents, skills and configuration
@@ -97,9 +132,12 @@ empty directories it created for them, then the manifest. A changed owned file S
 - **WHEN** an owned file was edited after install and remove runs
 - **THEN** that file is kept and named, the manifest lists only the kept files, and remove exits 1
 
+#### Scenario: Remove refuses while an apply is pending
+- **WHEN** a journal exists and remove runs
+- **THEN** remove refuses, deletes nothing and tells the administrator to finish the pending apply with the same version
+
 ### Requirement: Read-only inspection and safe targets
-Check SHALL never write and SHALL work on a read-only target. Apply and remove SHALL refuse a target that is not a
-writable directory owned by the user who runs them, and a target that is a symbolic link.
+Check SHALL never write and SHALL work on a read-only target. Apply and remove SHALL refuse a target that is not a writable directory owned by the user who runs them, and a target that is a symbolic link.
 
 #### Scenario: Check on a read-only tree
 - **WHEN** check runs on an installation mounted read-only
@@ -114,9 +152,7 @@ writable directory owned by the user who runs them, and a target that is a symbo
 - **THEN** it refuses, writes nothing and exits 1
 
 ### Requirement: Agents carry fixed permissions
-Every installed role agent SHALL carry a fixed permission list: review roles deny editing, shell and network access
-except an exact list of read-only shell commands; roles that edit or run commands ask before each edit or command. No
-installed agent SHALL name a model.
+Every installed role agent SHALL carry a fixed permission list: review roles deny editing, shell and network access except an exact list of read-only shell commands; roles that edit or run commands ask before each edit or command. No installed agent SHALL name a model, so each runs on the configuration's default model; the installer SHALL make no claim about which model that is.
 
 #### Scenario: Read-only role agent
 - **WHEN** a review role agent is installed
@@ -128,11 +164,10 @@ installed agent SHALL name a model.
 
 #### Scenario: No model line
 - **WHEN** any tld agent is installed
-- **THEN** it names no model, so it runs on the configuration's default model
+- **THEN** it names no model
 
 ### Requirement: Ship the content with the package
-The released package SHALL carry the playbooks, role cards, checklists, stack guides and OpenCode asset sources, so
-that the installer builds the same assets from an installed package as from a checkout.
+The released package SHALL carry the playbooks, role cards, checklists, stack guides and OpenCode asset sources, so that the installer builds the same assets from an installed package as from a checkout.
 
 #### Scenario: Wheel carries the content
 - **WHEN** the package is built
