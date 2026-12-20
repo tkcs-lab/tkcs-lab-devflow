@@ -123,6 +123,8 @@ def open_phase(project: Path, state: Path, approval_id: str, branch: str, phase_
     """
     project = project.resolve(strict=True)
     record = load_approved(project, state, approval_id, branch)
+    if record.get("source") == "plan-file":
+        raise Blocked("plan-file approvals run only through implement.py")
     binding = record["binding"]
     fresh, profile = context(project, branch, binding["spec"], binding["sysml"])
     if fresh != binding:
