@@ -34,12 +34,17 @@ package Core {
     part def SysmlLib {
         doc /* Parses, checks, lays out and draws the architecture model. */
     }
+    part def OpenCodeAssets {
+        doc /* Builds the namespaced OpenCode skills, agents and commands from the shipped playbooks, roles and adapter assets, and applies, checks and removes them in an administrator-owned configuration tree with a manifest, collision checks and a recoverable journal. */
+    }
     dependency from Cli to Profile;
     dependency from Cli to Plan;
     dependency from Cli to Roles;
     dependency from Cli to Guard;
     dependency from Cli to Ops;
     dependency from Cli to Board::BoardClient;
+    dependency from Cli to OpenCodeAssets;
+    dependency from OpenCodeAssets to Adapter::Playbooks;
     dependency from Guard to Board::BoardClient;
     dependency from Plan to Guard;
     dependency from LocalImplementation to LocalWorkers;
