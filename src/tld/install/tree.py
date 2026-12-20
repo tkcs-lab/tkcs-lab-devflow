@@ -168,12 +168,19 @@ def check_parents(target, rel: str) -> None:
         raise Refused([(rel, "outside the target")])
 
 
+def _same_regular_file(fd: int, before: os.stat_result) -> bool:
+    """True when the open descriptor is a regular file and the very file the earlier lstat saw."""
+    now = os.fstat(fd)
+    return stat.S_ISREG(now.st_mode) and (now.st_dev, now.st_ino) == (before.st_dev, before.st_ino)
+
+
 def _current(target: Path, rel: str):
     path = target / rel
     try:
-        mode = os.lstat(path).st_mode
+        before = os.lstat(path)
     except (FileNotFoundError, NotADirectoryError):
         return "absent", None
+    mode = before.st_mode
     if stat.S_ISLNK(mode):
         return "link", None
     if not stat.S_ISREG(mode):
@@ -181,6 +188,8 @@ def _current(target: Path, rel: str):
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as f:
+            if not _same_regular_file(f.fileno(), before):
+                return "special", None
             h = hashlib.sha256()
             while chunk := f.read(65536):
                 h.update(chunk)
@@ -191,10 +200,13 @@ def _current(target: Path, rel: str):
 
 def _front_matter_name(path: Path) -> bool:
     try:
-        if not stat.S_ISREG(os.lstat(path).st_mode):
+        before = os.lstat(path)
+        if not stat.S_ISREG(before.st_mode):
             return False
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as f:
+            if not _same_regular_file(f.fileno(), before):
+                return False
             lines = f.read(65536).decode("utf-8", "replace").splitlines()
     except OSError:
         return False

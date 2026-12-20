@@ -662,3 +662,37 @@ def test_install_tree_non_ascii_digit_versions_are_not_plain(target):
     assert tree._PLAIN.fullmatch("1.2.3") and not tree._PLAIN.fullmatch("\u0661.\u0662.\u0663")
     assert not tree._PLAIN.fullmatch("1.2.3\n")
     assert tree._newer("2.0.0", "\u0661.0.0") is True  # cannot be compared: needs --allow-downgrade
+
+
+def _stale_lstat(monkeypatch, path, shown):
+    """Make os.lstat describe `path` as `shown` (what it was before a swap) and everything else as it is."""
+    real = os.lstat
+    monkeypatch.setattr(os, "lstat", lambda p, *a, **k: shown if str(p) == str(path) else real(p, *a, **k))
+
+
+def test_install_tree_current_rejects_a_file_swapped_after_lstat(tmp_path, monkeypatch):
+    (tmp_path / "other").write_bytes(b"other\n")
+    seen = os.lstat(tmp_path / "other")
+    (tmp_path / "a").write_bytes(b"swapped in\n")
+    assert tree._current(tmp_path, "a")[0] == "file"
+    _stale_lstat(monkeypatch, tmp_path / "a", seen)  # same type, other inode
+    assert tree._current(tmp_path, "a") == ("special", None)
+    monkeypatch.undo()
+    (tmp_path / "a").unlink()
+    os.mkfifo(tmp_path / "a")  # a FIFO swapped in: never blocks, never read
+    _stale_lstat(monkeypatch, tmp_path / "a", seen)
+    assert tree._current(tmp_path, "a") == ("special", None)
+
+
+def test_install_tree_front_matter_name_rejects_a_file_swapped_after_lstat(tmp_path, monkeypatch):
+    skill = tmp_path / "SKILL.md"
+    skill.write_text("---\nname: tld-x\n---\n")
+    assert tree._front_matter_name(skill) is True
+    (tmp_path / "other").write_text("x")
+    _stale_lstat(monkeypatch, skill, os.lstat(tmp_path / "other"))
+    assert tree._front_matter_name(skill) is False
+    monkeypatch.undo()
+    skill.unlink()
+    os.mkfifo(skill)
+    _stale_lstat(monkeypatch, skill, os.lstat(tmp_path / "other"))
+    assert tree._front_matter_name(skill) is False
