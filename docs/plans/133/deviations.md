@@ -5,7 +5,8 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p1-packaging
 
-- pending
+- worker: read_tree skips symlinks (security reviewer suggestion), with an extra test; worker also installed wheel in its venv
+- review: diff reviewed: inside touches, no protected paths
 
 ## p2-test-path
 
