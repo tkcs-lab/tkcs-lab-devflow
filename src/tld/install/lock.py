@@ -1,5 +1,6 @@
 """The exclusive writer lock of the install target: one file, no daemon."""
 
+import fcntl
 import json
 import os
 import socket
@@ -94,27 +95,24 @@ def _unlink(path: Path) -> None:
 
 
 def _break(path: Path, stale: dict) -> None:
-    """Remove the stale lock by renaming it to a unique name, so two breakers never both delete.
+    """Remove the stale lock, once, even when several runs break it at the same time.
 
-    A breaker that moved a lock which is not the stale one (another run broke it first and took it) puts
-    it back and reports the holder; it never deletes a live lock.
+    The breakers take an advisory flock on the target folder (the kernel drops it when the process dies, so it
+    never goes stale), re-read the lock and delete it only when it still is the stale one they saw. A breaker
+    that finds another lock there (a run that broke it first and took it) reports that holder and deletes nothing.
     """
-    aside = path.with_name(f"{path.name}.break-{os.getpid()}-{os.urandom(4).hex()}")
+    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        os.rename(path, aside)
-    except FileNotFoundError:
-        return
-    kind, got = _read_once(aside)
-    if kind == "ok" and got == stale:
-        _unlink(aside)
-        return
-    try:
-        os.link(aside, path)
-    except FileExistsError:
-        pass
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        kind, now = _read(path)
+        if kind == "absent":
+            return
+        if kind == "ok" and now == stale:
+            _unlink(path)
+            return
+        raise Locked(_holder(now) if kind == "ok" else _DENIED if kind == "denied" else _UNREADABLE)
     finally:
-        _unlink(aside)
-    raise Locked(_holder(got) if kind == "ok" else _UNREADABLE)
+        os.close(fd)
 
 
 def _alive(pid: int) -> bool:
