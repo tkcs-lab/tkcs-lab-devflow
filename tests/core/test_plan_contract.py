@@ -150,6 +150,11 @@ def test_plan_contract_manifest_empty_verify_command(vm, run):
     assert errors(m, vm) == ["phase 'p1-core': verify[0] needs a non-empty run command"]
 
 
+def test_plan_contract_manifest_run_cannot_forge_a_cwd_key(vm):
+    m = mutated(lambda m: m["phases"][0].update(verify=[{"run": "make lint (cwd: sub)"}]), v2())
+    assert errors(m, vm) == ["phase 'p1-core': verify[0] run must not contain ' (cwd: '"]
+
+
 @pytest.mark.parametrize("cwd", ["/abs", "../up", "a/../b", "a\\b", "", " ", 3, "src\n$(touch x)", "~/.ssh", "a$HOME", "a`b`"])
 def test_plan_contract_manifest_unsafe_cwd(vm, cwd):
     m = mutated(lambda m: m["phases"][0].update(verify=[{"run": "make test"}, {"run": "make", "cwd": cwd}]), v2())

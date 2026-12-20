@@ -368,6 +368,8 @@ def _check_v2_phase(pid: str, ph: dict, errors: list[str], warnings: list[str], 
                 errors.append(f"{where} needs a non-empty run command")
             elif run.split()[0] == "dispatch":
                 errors.append(f"{where} must not use dispatch")
+            elif " (cwd: " in run:
+                errors.append(f"{where} run must not contain ' (cwd: '")
             if "cwd" in entry:
                 cwd = entry["cwd"]
                 if not (cwd == "." or (literal_path(cwd) and not any(c in cwd for c in "$`~"))):
