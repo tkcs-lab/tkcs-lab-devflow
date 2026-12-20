@@ -121,14 +121,13 @@ tld install opencode apply --target "$CONFIG_DIR" --break-lock
 tld install opencode check --target "$CONFIG_DIR" --strict
 ```
 
-The flag overrides only a lock whose process is gone on this host; a live holder or one on another host is always refused, so a second administrator never needs it while the first run is alive. A resumed downgrade repeats `--allow-downgrade`. When the journal cannot be finished (an asset was edited during the window, or the manifest was deleted by hand), choose one of two ways. Read the journal (`tld-assets.pending.json`) and move it aside, then run `check`:
+The flag overrides only a lock whose process is gone on this host; a live holder or one on another host is always refused, so a second administrator never needs it while the first run is alive. A resumed downgrade repeats `--allow-downgrade`. When the journal cannot be finished (an asset was edited during the window, or the manifest was deleted by hand), use one of the two recoveries below.
 
-```bash
-mv "$CONFIG_DIR/tld-assets.pending.json" "$WORK/"
-tld install opencode check --target "$CONFIG_DIR"
-```
+### Move the journal aside
+Precondition: no install is running, and you have read the journal (`tld-assets.pending.json`). Move it to `"$WORK/"` with `mv "$CONFIG_DIR/tld-assets.pending.json" "$WORK/"`, then run `check` again.
 
-Or restore only the `tld-` entries from the backup of the Apply step, which needs a backup made before a first install to hold a manifest, so for the first release use Uninstall instead (set `BACKUP` to its noted path; read any unlisted `tld-` entry first, the `rm` deletes it; `opencode.json` is never restored), after confirming no install runs:
+### Restore from backup
+Preconditions: no install is running; `BACKUP` is the noted path of the Apply step and holds `tld-assets.json` (a backup made before a first install holds none, so for the first release use Uninstall instead); you have read every unlisted `tld-` entry, because the `rm` deletes it. `opencode.json` is never restored.
 
 ```bash
 test -f "${BACKUP:?}/tld-assets.json" && {

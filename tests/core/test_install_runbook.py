@@ -95,3 +95,12 @@ def test_install_runbook_resumed_downgrade_rule_is_stated_once_and_linked_from_r
     rule = "A resumed downgrade repeats `--allow-downgrade`"
     assert TEXT.count(rule) == 1 and rule in section("Interrupted apply and stale lock")
     assert "(#interrupted-apply-and-stale-lock)" in section("Rollback")
+
+
+def test_install_runbook_recoveries_are_two_subsections_with_preconditions():
+    body = section("Interrupted apply and stale lock")
+    parts = re.split(r"^### (.+)$", body, flags=re.M)
+    assert parts[1::2] == ["Move the journal aside", "Restore from backup"]
+    for text in parts[2::2]:
+        assert "Precondition" in text
+    assert "mv " in parts[2] and "test -f" in parts[4]
