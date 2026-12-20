@@ -80,3 +80,10 @@ def test_pyproject_build_requirement_is_bounded():
 
     data = tomllib.loads((ROOT / "pyproject.toml").read_text())
     assert data["build-system"]["requires"] == ["setuptools>=84.2.1,<85"]
+
+
+def test_pyproject_runtime_dependency_has_a_floor():
+    import tomllib
+
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    assert data["project"]["dependencies"] == ["PyYAML>=6.0.5"]
