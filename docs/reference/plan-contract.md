@@ -53,7 +53,7 @@ Warnings, never errors: two phases that can run at the same time where one reads
 Prints a JSON object, phase id to `{"edit": [...], "read": [...]}`, sorted and unique, the shape of `implement.py --scopes`. Same plan and base, same bytes; failure prints `plan: <message>` and exits 1.
 
 - Version 2: `edit` and `read` are exactly the phase's lists (a `read` path also in `edit` is dropped). Nothing is defaulted from `touches` or from `Read first:`.
-- Version 1 (legacy): `edit` is the literal `touches`; `read` is the literal paths of the `Read first:` line. A glob in `touches` fails with `phase '<id>': touches '<entry>' is not a literal path; use --scopes or rewrite the plan as manifest_version 2`, except in the retirement phase.
+- Version 1 (legacy): `edit` is the literal `touches`; `read` is the literal paths of the `Read first:` line. A glob in `touches` fails with `phase '<id>': touches '<entry>' is not a literal path; use --scopes or rewrite the plan as manifest_version 2`, except in the retirement phase. With `--base`, a `Read first:` path that is absent at REF (and not edited by a phase it depends on) is silently dropped from `read`.
 
 ## Phase `verify` trust
 
