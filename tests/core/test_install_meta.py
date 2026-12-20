@@ -1,6 +1,7 @@
 import copy
 import hashlib
 import json
+import os
 
 import pytest
 
@@ -106,6 +107,8 @@ MANIFEST_CASES = {
     "empty-files": (_mutate(_empty), "bad file entry (files is empty)"),
     "not-json": (_raw(b"{nope"), "invalid JSON"),
     "not-object": (_raw(b"[]"), "not an object"),
+    "too-deep": (_raw(b"[" * 200000), "invalid JSON (RecursionError)"),
+    "too-large": (_raw(b'{"x": "' + b"a" * (1 << 20) + b'"}'), "larger than 1048576 bytes"),
     "symlink": (_symlink, "not a regular file"),
 }
 
@@ -227,3 +230,20 @@ def test_install_meta_digest_is_sha256_of_sorted_lines():
     text = "".join(f"{p}\t{st['files'][p]}\n" for p in sorted(st["files"]))
     assert st["digest"] == hashlib.sha256(text.encode()).hexdigest()
     assert json.loads(assets.dump(st)) == st
+
+
+def test_install_meta_manifest_at_the_size_cap_is_read(tmp_path):
+    pad = " " * (meta.MAX_BYTES - len(assets.dump(assets.manifest("1.2.3", FILES))))
+    (tmp_path / assets.MANIFEST).write_bytes(assets.dump(assets.manifest("1.2.3", FILES)) + pad.encode())
+    assert meta.load_manifest(tmp_path)["version"] == "1.2.3"
+
+
+def test_install_meta_fifo_swapped_in_after_lstat_is_rejected_without_blocking(tmp_path, monkeypatch):
+    path = tmp_path / assets.MANIFEST
+    os.mkfifo(path)
+    real = os.lstat
+    (tmp_path / "plain").write_text("x")
+    fake = real(tmp_path / "plain")
+    monkeypatch.setattr(os, "lstat", lambda p, *a, **k: fake if str(p) == str(path) else real(p, *a, **k))
+    with pytest.raises(meta.MetadataError, match="not a regular file"):
+        meta.load_manifest(tmp_path)

@@ -11,6 +11,7 @@ from tld.install import assets
 VERSION_RE = r"^\d+\.\d+\.\d+(?:[-+.][0-9A-Za-z.+-]+)?$"
 HASH_RE = r"^[0-9a-f]{64}$"
 _STATE_KEYS = {"version", "digest", "files"}
+MAX_BYTES = 1 << 20
 
 
 class MetadataError(Exception):
@@ -50,12 +51,17 @@ def _load(target, name: str) -> dict | None:
     if not stat.S_ISREG(mode):
         raise MetadataError(f"{name}: not a regular file")
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as f:
-            obj = json.loads(f.read().decode("utf-8"))
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                raise MetadataError(f"{name}: not a regular file")
+            data = f.read(MAX_BYTES + 1)
+        if len(data) > MAX_BYTES:
+            raise MetadataError(f"{name}: larger than {MAX_BYTES} bytes")
+        obj = json.loads(data.decode("utf-8"))
     except FileNotFoundError:
         return None
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, RecursionError) as e:
         raise MetadataError(f"{name}: invalid JSON ({type(e).__name__})") from None
     if not isinstance(obj, dict):
         raise MetadataError(f"{name}: not an object")
