@@ -3,6 +3,7 @@ import builtins
 import io
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -169,6 +170,55 @@ def test_install_check_read_only_mount(target):
     finally:
         for p in [target] + sorted(Path(target).rglob("*")):
             p.chmod(0o755 if p.is_dir() else 0o644)
+
+
+NOBODY = 65534
+
+
+def unprivileged_tree(tmp_path_factory_dir):
+    """A world-traversable folder owned by an unprivileged user, for a child that has dropped root."""
+    import tempfile
+
+    base = Path(tempfile.mkdtemp(prefix="tld-ro-"))
+    base.chmod(0o755)
+    return base
+
+
+def run_unprivileged(code: str, *args: str):
+    """Run `python -c code args` as an unprivileged uid; only possible (and only needed) when the suite runs as root."""
+    def drop():
+        os.setgroups([])
+        os.setgid(NOBODY)
+        os.setuid(NOBODY)
+
+    env = {"PATH": os.environ["PATH"], "PYTHONDONTWRITEBYTECODE": "1"}
+    code = f"import sys; sys.path.insert(0, {str(ROOT / 'src')!r}); " + code
+    return subprocess.run(
+        [sys.executable, "-I", "-c", code, *args], capture_output=True, text=True, timeout=60, env=env, preexec_fn=drop
+    )
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="only root can drop to an unprivileged uid; other runs use the plain test")
+def test_install_check_read_only_mount_as_unprivileged_uid(target):
+    install(target)
+    (target / NOTES).unlink()
+    expected = state.check(target).problems
+    base = unprivileged_tree(None)
+    try:
+        t = base / "cfg"
+        shutil.copytree(target, t, symlinks=True)
+        for p in [base, t, *t.rglob("*")]:
+            os.chown(p, NOBODY, NOBODY, follow_symlinks=False)
+        for p in sorted(t.rglob("*"), reverse=True) + [t]:
+            p.chmod(0o555 if p.is_dir() else 0o444)
+        code = "import sys; from tld.install import state; print(state.check(sys.argv[1]).problems)"
+        done = run_unprivileged(code, str(t))
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.strip() == str(expected) == str([(NOTES, "missing")])
+        denied = run_unprivileged("import os,sys; open(os.path.join(sys.argv[1], 'x'), 'w')", str(t))
+        assert denied.returncode != 0 and "PermissionError" in denied.stderr, "the mount really is read-only"
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
 
 
 def test_install_remove_keeps_unrelated(target):

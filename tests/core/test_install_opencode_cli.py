@@ -191,6 +191,29 @@ def test_install_cli_apply_real_read_only(target, capsys):
     assert snap(target) == before
 
 
+@pytest.mark.skipif(os.geteuid() != 0, reason="only root can drop to an unprivileged uid; other runs use the plain test")
+def test_install_cli_apply_real_read_only_as_unprivileged_uid(target):
+    from test_install_check import NOBODY, run_unprivileged, unprivileged_tree
+
+    import shutil
+
+    base = unprivileged_tree(None)
+    try:
+        t = base / "cfg"
+        shutil.copytree(target, t, symlinks=True)
+        for p in [base, t, *t.rglob("*")]:
+            os.chown(p, NOBODY, NOBODY, follow_symlinks=False)
+        t.chmod(0o555)
+        before = snap(t)
+        code = "import sys; from tld.cli import main; sys.exit(main(['install','opencode','apply','--target',sys.argv[1]]))"
+        done = run_unprivileged(code, str(t))
+        assert done.returncode == 1 and done.stdout == ""
+        assert done.stderr.startswith(f"{P}target is not writable: {t}")
+        assert snap(t) == before
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def test_install_cli_symlink_target(target, tmp_path, capsys):
     link = tmp_path / "link"
     os.symlink(target, link)
