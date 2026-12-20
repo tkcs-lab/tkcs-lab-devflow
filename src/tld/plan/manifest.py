@@ -579,7 +579,7 @@ def validate(manifest, profile: dict | None = None, *, plan_dir: str = "docs/pla
                 errors.append(f"phase '{pid}': read '{path}' does not exist at the base commit")
         for i, a in enumerate(ids):
             for b in ids[i + 1:]:
-                if b in reach.get(a, set()) or a in reach.get(b, set()):
+                if {a, b} & (reach.get(a, set()) | reach.get(b, set())):
                     continue
                 for reader, writer in ((a, b), (b, a)):
                     for path in v2_read.get(reader, []):
