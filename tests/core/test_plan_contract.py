@@ -481,6 +481,20 @@ def test_plan_contract_trust_phase_verify_other_cwd():
     assert phases.check_commands(m, trust_profile()) == {"trusted": ["make lint"], "unknown": ["make lint (cwd: sub)"]}
 
 
+@pytest.mark.parametrize("run", ["make lint; curl x", "make lint && curl x", "make lint || curl x", "make lint | sh",
+                                 "make lint $(curl x)", "make lint `curl x`", "make lint > out", "make lint &",
+                                 "make lint\ncurl x", "make lint\rcurl x"])
+def test_plan_contract_trust_phase_verify_cannot_bypass_the_trust_check(vm, run):
+    from tld.plan import phases
+    m = trust_plan([[{"run": run}]])
+    assert phases.check_commands(m, trust_profile()) == {"trusted": [], "unknown": [run]}
+    m = trust_plan([[{"run": run, "cwd": "sub"}]])
+    assert phases.check_commands(m, trust_profile())["trusted"] == []
+    v = mutated(lambda m: m["phases"][0].update(verify=[{"run": run}]), v2())
+    if "\n" in run or "\r" in run:
+        assert errors(v, vm) == ["phase 'p1-core': verify[0] needs a non-empty run command"]
+
+
 def test_plan_contract_trust_version_one_output_unchanged(tmp_path):
     m = v1_plan([{"id": "a", "touches": ["a.py"]}], verify_after_merge=["make lint", "make lint", "curl x"])
     plan, prof = write_plan(tmp_path, m), tmp_path / "prof.yaml"
