@@ -7,6 +7,7 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 - worker: literal_path also rejects non-printable characters and a verify cwd must be "." or a literal path without dollar, backtick or tilde; stricter than the plan text, added after the security review
 - review: diff inside touches; no protected path touched; scope check ok
+- final: the message "phase '<id>': verify must be a list of mappings" in _check_v2_phase is not in the plan's 3.1 message list
 
 ## p2-scopes-and-trust
 
@@ -18,6 +19,7 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 - worker: --plan-path without --approve-plan is refused; version 2 records carry no role_reports; a plan commit without a file at the plan path fails with its own message; scope errors are scrubbed before printing and multi-line verification commands are refused at approval (security review fixes); the worker did not run every dod row (template profile, admin policy, fixture manifests)
 - review: diff inside touches; no protected path; full suite green after merge; .openspec.yaml in the bundle must be handled by p4 and p5
+- final: extra test test_plan_contract_approval_spec_variant_roundtrip (commit 45d263d) added beyond the briefed tests
 
 ## p4-controller-scopes-verify
 
@@ -28,6 +30,7 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 - worker: the push reconciliation in implement.py also catches the quick transport Blocked class; the ancestor check runs through git_argv and output with GIT_NO_REPLACE_OBJECTS=1 (security review fix); the earlier plan-file controller tests now use a FakeGitHub subclass that starts at the plan commit
 - review: diff inside touches; no protected path; full suite and plan-contract tests green after merge; open: history between base and plan commit is not checked, only the net tree; a push timeout message may be wrong if the server applies the update later
+- final: extra test test_plan_contract_controller_openspec_marker_in_bundle (commit 40a73b7) added beyond the briefed tests
 
 ## p6-claude-route
 
@@ -41,7 +44,8 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## Final review
 
-- pending
+- final: blocking 1 (p4): a verify command confirmed at the post-integration gate was still refused; sent to fix worker fix-1
+- final: blocking 2-4 (p3, p5, p1): three missing deviation entries, recorded by the orchestrator under p3, p5 and p1
 
 ## Finishing
 
