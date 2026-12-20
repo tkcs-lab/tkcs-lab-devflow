@@ -25,6 +25,8 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 - worker: the unsafe-verify-command test patches safe_text because control characters never pass approval; the second no-scope-file case is its own parametrized test; verify_commands also blocks an expect_exit that is not an integer from 0 to 125; in implement.py the ledger-exists check runs before the local-branch check and the local-branch probe is bounded (only git exit 1 means absent); the final -k plan_contract_controller run was not repeated after the last commit
 - review: diff inside touches; no protected path; full suite and plan-contract tests green after merge; open: a command confirmed at the controller gate never enters verify_allowed and verify_key is not injective (phases.py, outside this phase)
+- worker: fix-1: none reported; the worker rewrote the security reviewer's shorter report line into the at=... verdict=... form before roles verify; only the test suite of the dod rows was run
+- review: fix-1 merged: verify_allowed is now trusted plus every unknown command (all unknown commands are confirmed by the record or the gate, which raises HumanRequired when declined); a test covers confirmed and declined; fast checks 9081 passed, -k plan_contract 174 passed
 
 ## p5-start-from-plan-commit
 
@@ -46,6 +48,7 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 - final: blocking 1 (p4): a verify command confirmed at the post-integration gate was still refused; sent to fix worker fix-1
 - final: blocking 2-4 (p3, p5, p1): three missing deviation entries, recorded by the orchestrator under p3, p5 and p1
+- final: open items of the p4 and p5 reviews (confirmed-at-gate verify commands: fixed by fix-1; verify_key not injective, the anchor ancestry check on the net tree only, the push-timeout wording): the latter three are non-blocking, left unchanged and listed in the pull request
 
 ## Finishing
 
