@@ -107,7 +107,7 @@ def _norm(path: str) -> str:
 def literal_path(entry) -> bool:
     """True when `entry` is one literal repository path: no wildcard, no trailing or leading '/', no backslash,
     no '.', '..' or empty segment, no surrounding whitespace."""
-    if not isinstance(entry, str) or not entry or entry != entry.strip():
+    if not isinstance(entry, str) or not entry or entry != entry.strip() or not entry.isprintable():
         return False
     if any(c in entry for c in WILDCARDS) or entry.endswith("/") or entry.startswith("/") or "\\" in entry:
         return False
@@ -370,8 +370,7 @@ def _check_v2_phase(pid: str, ph: dict, errors: list[str], warnings: list[str], 
                 errors.append(f"{where} must not use dispatch")
             if "cwd" in entry:
                 cwd = entry["cwd"]
-                if not (isinstance(cwd, str) and cwd.strip() and cwd == cwd.strip() and not cwd.startswith("/")
-                        and "\\" not in cwd and ".." not in cwd.split("/")):
+                if not (cwd == "." or (literal_path(cwd) and not any(c in cwd for c in "$`~"))):
                     errors.append(f"{where} cwd must be a relative path inside the repository")
             if "expect_exit" in entry:
                 code = entry["expect_exit"]
