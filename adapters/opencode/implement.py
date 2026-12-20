@@ -13,7 +13,7 @@ from urllib.parse import quote, urlencode
 
 from install import TOOLKIT
 from plan import context, load_approved, read_regular, state_root
-from quick_git import Remote, output
+from quick_git import Blocked as GitFailed, Remote, output
 from worker import OpenCode
 from tld.guard import trust
 from tld.guard.quick import Scope
@@ -30,6 +30,8 @@ from tld.workers.repository import Blocked, Repository
 
 class GitHub(Remote):
     """Use the quick transport's scoped identity and shared push/PR guards."""
+
+    expected = None  # the approved plan commit of a plan-file approval; None keeps the quick route's rules
 
     def identity(self):
         self.login = super().identity()
@@ -62,6 +64,12 @@ class GitHub(Remote):
             raise Blocked("pull request is closed or bound to a different repository or branch")
         return PullRequest(number, url, head["sha"])
 
+    def branch_available(self):
+        if self.expected is None:
+            return super().branch_available()
+        if self.inspect() != (self.expected, None):
+            raise Blocked("the remote feature branch moved since approval")
+
     def push(self, head):
         self.branch_available()
         if trust.origin_url(str(self.project)) != self.url or trust.remote_default(str(self.project), self.url) != (
@@ -69,8 +77,26 @@ class GitHub(Remote):
             raise Blocked("the trusted remote default moved before publication")
         refspec = f"{head}:refs/heads/{self.scope.branch}"
         self.guard("git", "push", self.url, refspec)
-        output(self.git_argv("push", "--no-follow-tags", "--recurse-submodules=no", self.url, refspec),
-               cwd=self.project, env=self.env, timeout=60)
+        if self.expected is None:
+            output(self.git_argv("push", "--no-follow-tags", "--recurse-submodules=no", self.url, refspec),
+                   cwd=self.project, env=self.env, timeout=60)
+            return
+        try:
+            output(self.git_argv("merge-base", "--is-ancestor", self.expected, head), cwd=self.project, env=self.env)
+        except GitFailed:
+            raise Blocked("the publication head does not descend from the approved plan commit") from None
+        lease = f"--force-with-lease=refs/heads/{self.scope.branch}:{self.expected}"
+        try:
+            output(self.git_argv("push", "--no-follow-tags", "--recurse-submodules=no", lease, self.url, refspec),
+                   cwd=self.project, env=self.env, timeout=60)
+        except (GitFailed, Blocked, subprocess.TimeoutExpired):
+            remote = self.inspect()[0]
+            if remote == self.expected:
+                raise Blocked("the push failed; the remote is unchanged") from None
+            if remote != head:
+                raise Blocked("the remote feature branch changed before the push; nothing was overwritten") from None
+        if self.inspect()[0] != head:
+            raise Blocked("the remote feature branch changed during publication")
 
     def create(self, head, title, body):
         self.guard("gh", "pr", "create", "--repo", self.repo, "--base", self.scope.main, "--head", self.scope.branch)
@@ -143,6 +169,8 @@ def run(args, *, runtime_factory=OpenCode, remote_factory=GitHub, confirm=attend
                 raise Blocked("the approved plan no longer matches the trusted default")
         scope = Scope(str(project), binding["main"], binding["base"], binding["branch"], frozenset(), profile)
         remote = remote_factory(project, scope)
+        expected = binding.get("plan_commit")
+        remote.expected = expected
         git = profile["git"]
         reviewers = git.get("codeowners") or ([git["owner_login"]] if git.get("owner_login") else [])
         reviewers = list(dict.fromkeys(reviewers))
@@ -198,8 +226,9 @@ def run(args, *, runtime_factory=OpenCode, remote_factory=GitHub, confirm=attend
         # Read-only preflight makes the GitHub identity and destination failures
         # visible before starting workers. All remote writes happen in publish.
         remote.identity()
-        if remote.inspect() != (None, None):
-            raise Blocked("the approved remote branch or PR already exists")
+        if remote.inspect() != (expected, None):
+            raise Blocked("the approved remote branch or PR already exists" if expected is None else
+                          "the remote feature branch no longer equals the approved plan commit, or a pull request exists")
         runtime = runtime_factory(project, paths["model_config"], executable=args.opencode)
         with Controller(repo, runtime, paths["sandbox"], parallelism=args.parallelism) as workers:
             controller = Implementation(workers, ledger, record, scopes, TOOLKIT, confirm,

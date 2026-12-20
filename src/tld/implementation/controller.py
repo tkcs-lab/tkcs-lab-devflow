@@ -83,6 +83,8 @@ class Implementation:
         self.workers, self.repo, self.ledger = workers, workers.repo, ledger
         self.record, self.toolkit, self.confirm = record, toolkit, confirm
         self.binding, self.candidate = record["binding"], record["candidate"]
+        self.plan_file = record.get("source") == "plan-file"
+        self.plan_commit = record["binding"]["plan_commit"] if self.plan_file else None
         self.profile, self.base = self.repo.profile, self.binding["base"]
         if local.digest(self.profile) != self.binding["profile"]:
             raise Blocked("implementation requires the approved trusted profile")
@@ -113,7 +115,7 @@ class Implementation:
             raise Blocked("this route cannot collect screenshot evidence after phase integration")
         self.tool = finish.openspec_tool(package, self.profile["spec"]["version"]) if "spec_change" in data else None
         self.verify_allowed = set()
-        if record.get("source") == "plan-file":
+        if self.plan_file:
             scopes = self._plan_file_scopes(scopes, catalog)
         self.phases = self._scopes(scopes)
         self.refs = []
@@ -197,8 +199,15 @@ class Implementation:
             self.initialize()
             approved = {path: File(0o644, text.encode()) for path, text in self.bundle.items()}
             plan_blob = self.repo.git("hash-object", "--stdin", data=approved[self.plan_path].data).decode().strip()
-            anchor = self.repo.stage(self.base, tuple(Change(path, None, blob) for path, blob in sorted(approved.items())),
-                                     f"Start {self.slug}\n\nPlan-Started: {self.slug} {plan_blob}")
+            message = f"Start {self.slug}\n\nPlan-Started: {self.slug} {plan_blob}"
+            if self.plan_file:
+                if (self.repo.changed(self.base, self.plan_commit) != tuple(sorted(approved))
+                        or self.repo.files(self.repo.catalog(self.plan_commit), approved.keys()) != approved):
+                    raise Blocked("the approved plan commit does not hold the approved bundle")
+                anchor = self.repo.stage(self.plan_commit, (), message)
+            else:
+                anchor = self.repo.stage(self.base, tuple(Change(path, None, blob)
+                                                          for path, blob in sorted(approved.items())), message)
             if self.repo.files(self.repo.catalog(anchor), approved.keys()) != approved:
                 raise Blocked("materialized Git blobs differ from the approved plan bundle")
             git.create_ref(self.repo, self.ref, anchor)
