@@ -70,7 +70,7 @@ The OpenCode controller runs phase `verify` in the offline runner, on the merged
 
 ## Plan-file approval and the start from the plan commit
 
-`python3 adapters/opencode/plan.py --approve-plan --project P --state-dir S --branch FEATURE --plan-path <plan_dir>/<n>/plan.md` reads the plan from the pushed feature branch, validates it (with `tracked`), prints the plan, the bundle files with their SHA-256 and every unknown verification command, and asks for the challenge `start <slug> <16 hex>` (8 hex of the plan digest, 8 random). Typing it confirms every listed unknown command, so read each one first. Anything else writes no record.
+`python3 adapters/opencode/plan.py --approve-plan --project P --state-dir S --branch FEATURE --plan-path <plan_dir>/<n>/plan.md` reads the plan from the pushed feature branch, validates it (with `tracked`), prints the plan, the bundle files with their SHA-256 and every unknown verification command, and asks for the challenge `start <slug> <16 hex>` (8 hex of the candidate SHA-256 it shows, 8 random). Typing it confirms every listed unknown command, so read each one first. Anything else writes no record.
 
 The record is version 2, sealed with the existing HMAC, with `source: plan-file`. It has the fields of a version 1 record plus `plan_path`, `confirmed_commands` (the unknown commands confirmed, verbatim), and in `binding` the `plan_commit`, `plan_sha256` and `manifest_digest`. A plan edit after approval, a different base or a plan commit that does not descend from the base voids it.
 
