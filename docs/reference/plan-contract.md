@@ -76,6 +76,8 @@ The record is version 2, sealed with the existing HMAC, with `source: plan-file`
 
 `implement.py --approval ID` then starts from a child of the plan commit with the same tree, needs no `--scopes` (derived as above; for a version 2 manifest a scope file must equal the derived scopes), accepts the remote feature branch only while it equals the plan commit, and publishes with a lease on that commit, so a moved branch is never overwritten. The local feature branch must not exist in the controller checkout.
 
+The approval binds the tree difference from the base to the plan commit, not the commits between them. Merge the pull request with squash-merge, so only that approved tree reaches the main branch; the intermediate history of the feature branch (for example a workflow edit that was added and reverted) is not approved.
+
 ## Versions
 
 | Version | Where | Rule |
