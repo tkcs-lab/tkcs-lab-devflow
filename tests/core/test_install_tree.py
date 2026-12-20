@@ -722,3 +722,21 @@ def test_install_tree_read_regular_refuses_links_fifos_and_caps_the_read(tmp_pat
     assert tree.read_regular(tmp_path / "f") == b"abcdef"
     assert tree.read_regular(tmp_path / "f", limit=3) == b"abc"
     assert [tree.read_regular(tmp_path / n) for n in ("l", "p", "d", "missing")] == [None] * 4
+
+
+def test_install_tree_parent_owned_by_someone_else_refused_and_tree_unchanged(target, monkeypatch):
+    tree.apply(target, V1, "1.0.0")
+    before = snap(target, times=True)
+    monkeypatch.setattr(tree, "_owned", lambda p: True)  # the root passes; the folders below belong to "someone else"
+    monkeypatch.setattr(os, "geteuid", lambda: os.stat(target).st_uid + 1)
+    problems = refusal(target, V2, "2.0.0")
+    assert ("agents", "not owned by the running user or writable by others") in problems
+    assert snap(target, times=True) == before
+
+
+def test_install_tree_group_writable_parent_refusal_changes_nothing(target):
+    tree.apply(target, V1, "1.0.0")
+    (target / "agents").chmod(0o775)
+    before = snap(target, times=True)
+    assert ("agents", "not owned by the running user or writable by others") in refusal(target, V2, "2.0.0")
+    assert snap(target, times=True) == before

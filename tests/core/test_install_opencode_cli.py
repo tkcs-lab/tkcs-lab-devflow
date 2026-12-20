@@ -301,3 +301,15 @@ def test_install_cli_dry_run_does_not_read_through_a_link_or_a_fifo(target, caps
     os.mkfifo(target / AGENT)
     rc, out, err = apply(capsys, target, "--dry-run")
     assert "TOP-SECRET-LINE" not in out + err
+
+
+def test_install_cli_group_writable_parent_exits_1_and_changes_nothing(target, capsys):
+    assert apply(capsys, target)[0] == 0
+    (target / "agents").chmod(0o775)
+    (target / assets.MANIFEST).write_bytes(assets.dump(assets.manifest("0.0.1", FILES)))  # force a real apply
+    before = snap(target, times=True)
+    rc, out, err = apply(capsys, target)
+    assert (rc, out) == (1, "")
+    assert f"{P}refused: agents: not owned by the running user or writable by others\n" in err
+    assert err.endswith(f"{P}nothing was written\n")
+    assert snap(target, times=True) == before
