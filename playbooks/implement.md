@@ -44,7 +44,7 @@ non-blocking findings). Runtime actions: [runtime.md](runtime.md).
    deprecated) is still run: show its stderr warning to the human and say it in the start ask.
 2. `git fetch origin <ref>` and read the file with `git show FETCH_HEAD:<path>`. Read it all, and save it to a
    scratch file (the **plan file**; save it again if the session restarts).
-3. Validate it: `tld plan validate-manifest <plan file> --profile .tld/toolkit.yaml --ref <ref>`. It checks the
+3. Validate it: `tld plan validate-manifest <plan file> --profile .tld/toolkit.yaml --ref <ref> --base origin/<main>`. It checks the
    `depends_on` graph, `brief` and `acceptance` on every phase, `complexity` S or M, a `worker_level_reason` for
    `worker_level: strong`, complexity S for `worker_level: fast`, that no phase's `touches` names the plan or its
    deviations file, that the plan sits on `<main>` or its own feature branch, and that phases that can run at the
@@ -174,7 +174,7 @@ Docs changed>; add the docs index row for each.`
 >
 > Rules:
 > 0. Before any change run `tld guard allow-plan` once. The plan-gate hook, where the repository enables it, refuses edits in a session that no tld command started, and your first prompt is this brief. This session's network may be limited: follow `playbooks/policies/research.md`; never wait for research: stop with `status=blocked` and a line `Research: <one question>`.
-> 1. Stay inside this phase's `brief`, and inside its `touches` list if it has one. A protected path
+> 1. Stay inside this phase's `brief`, and inside its `touches` list if it has one. When the manifest has `edit` and `read` lists for the phase, edit only the files of `edit` and read the files of `read` first. A protected path
 >    (playbooks/policies/protected-changes.md) is never edited: finish the rest of your phase and report each
 >    needed change as protected-change: <path> - <why> followed by the unified diff in a fenced block. Never edit a `<protected path>`
 >    (the plan's own directory `<plan_dir>/<n>/` for a new-layout plan; the deviations file and the plan file for
@@ -294,7 +294,7 @@ On each check-in, for each `running` phase, `read_worker(<its worker>)`:
      into this branch and resolve the conflict" (The brief starts with the phase brief's rule 0 (`tld guard allow-plan`).); then merge again.
 6. **Verify after the merge, before pushing it**, on the feature branch: the fast checks, then the manifest's
    `verify_after_merge` commands (the ones `tld plan check-commands` trusts against the main profile, or confirmed by the owner's
-   answer as section 0 says) that are shell commands. If
+   answer as section 0 says) that are shell commands. Then the merged phase's `verify` entries (a version 2 manifest): run each `run` command in its `cwd`; it passes only when the command itself exits with its `expect_exit` (default 0): a timeout, an interruption, a kill by signal or a tool failure is a failure whatever `expect_exit` says; its `cwd` must resolve, symlinks followed, to a directory inside the checkout with no part of its path a symlink, else it fails; run exactly the listed command, and only when it is trusted or the owner confirmed it. `tld plan check-commands` trusts or flags them with the other commands, and the Start ask of section 0 lists the unknown ones verbatim. If
    anything is red, undo the merge locally with `git reset --hard HEAD~1` (it is not on origin yet, so nothing
    is rewritten there), send the failure back to the phase, and mark it `running` again; the fixed phase branch
    then merges cleanly. Never `git revert` an unpushed phase merge: re-merging the same phase branch after a

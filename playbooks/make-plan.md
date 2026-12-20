@@ -277,6 +277,7 @@ error in `tld plan validate-manifest`:
 
 ```yaml
 plan_slug: <slug>
+manifest_version: 2                     # 2 adds edit, read and verify to every phase; absent means 1
 feature_branch: <type>/<slug>          # <branch pattern>; with git.branch_types, the type is one of them
 tracking_issue: <n>                     # optional; the issue created or named in the ask
 closes: [<n>]                           # optional; other issues named in the ask
@@ -310,11 +311,21 @@ phases:
     touches:                            # every file or glob this phase may change
       - <path or glob of a source file this phase changes>
       - <path or glob of its test file>
+    edit:                               # version 2: required; the literal files this phase changes, new files included; each is named by touches
+      - <literal path>
+    read:                               # version 2: required, [] when none; files to read besides the Read first docs; each exists at <main> or is edited by an earlier phase
+      - <literal path>
+    verify:                             # version 2: at least one; run after the phase merges
+      - run: <a verify.fast or verify.dod entry, or a verify.after_merge_allow prefix; never dispatch>
+        cwd: .                          # optional, relative
+        expect_exit: 0                  # optional, 0 to 125
     brief: |
       <numbered, prescriptive steps; see below>
     acceptance:
       - <each one checkable by a named test or a command>
 ```
+
+A large scope writes manifest_version 2. Version 1 plans stay valid; a small scope writes no manifest. In version 2 every phase has an edit list, a read list (write `read: []` when the phase reads nothing beyond its Read first docs) and at least one verify entry: every acceptance criterion that a command can prove is a verify entry, and acceptance keeps the judgement items. edit lists literal files only; a phase whose touches hold a glob lists its files in edit. tld plan scopes prints the scopes the local controller uses.
 
 Optional per phase, rarely: `human_gate: true` (section 3), `worker_level: fast` and `worker_level: strong` with
 `worker_level_reason:` (below). A phase's `touches` never names the plan or its deviations file. The last phase
@@ -362,7 +373,7 @@ here so the worker only has to execute. Every phase passes all of these:
   the existing test files to extend and the pattern commit to copy (by SHA) when there is one.
 - **A `Read first:` line (index parts).** A brief's first line is `Read first: <paths>`: the exact docs the
   phase needs.
-- **Acceptance is mechanical**: a named test, a grep, or a command and its expected output.
+- **Acceptance is mechanical**: a named test, a grep, or a command and its expected output; in version 2 each such command is also a verify entry of the phase.
 - **`touches` is honest and disjoint within a wave**: two phases that can run at the same time share no path;
   if they must, add a `depends_on` edge.
 - **A stop condition** for each risky step: what the worker sees if the brief is wrong, and that it then stops
@@ -428,7 +439,7 @@ The same review also checks that the Summary matches the Design, that every user
 
 Then `tld plan summary-check <plan file> --kind plan`. It must exit 0: it prints `summary: <problem>` lines and
 exits 1 otherwise; fix each one and run it again, never skip it. Then
-`tld plan validate-manifest <plan file> --profile .tld/toolkit.yaml --ref <feature branch>`. Fix every error;
+`tld plan validate-manifest <plan file> --profile .tld/toolkit.yaml --ref <feature branch> --base origin/<main>` and `tld plan scopes <plan file> --base origin/<main>`. Fix every error;
 never push a plan it rejects.
 
 **The hand-over scan (large scope).** Before anything is committed, pushed or posted, run `tld plan handover <plan file> --kind plan --repo <owner>/<repo> --plan-slug <plan slug> --issue-url https://github.com/<owner>/<repo>/issues/<n> --plan-url <plan URL> --command-prefix <prefix>`; it is the only secret scan of the Summary. The plan URL is known in advance: `https://github.com/<owner>/<repo>/blob/<feature_branch>/<plan_dir>/<n>/plan.md`. Add `--spec-url https://github.com/<owner>/<repo>/tree/<feature_branch>/openspec/changes/<plan slug>` only with spec parts and when `openspec/changes/<plan slug>` exists in the working tree. Leave out `--issue-url` without a tracking issue. `<prefix>` is the runtime's form of the implement command (the runtime map's Names table; `implement` when it names none). Exit 1: fix what each line names (a `summary:` line: fix the plan's Summary, run the checks above again) and run it again; at most two retries, then write the record `failed` with the reason and post `Planning stopped: <short cause>.` Exit 0: keep its stdout for the final record write in section 5 step 3. A secret-like hit on content that was already pushed or posted (a revision of a pushed plan, the ask) means stop: tell the owner to rotate the value and never just edit it out.
