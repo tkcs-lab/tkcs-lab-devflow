@@ -36,7 +36,9 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p7-retire
 
-- pending
+- worker: runbook says the directories inside the target (skills, agents, commands, tld skill folders) must be owned and not group or world writable, which is what tree.check_parents checks; spec delta reconciled before archive (directory ownership refusal, stricter owned-path rule, remove reports unreadable metadata on a disagreeing journal); sysml delta needed no edit
+- worker: runbook restore and backup commands hardened after three security review passes; restore needs a backup holding a manifest, so first release uses uninstall; runbook is 249 lines
+- review: diff reviewed: inside touches, no protected paths; spec and sysml archive moves checked; full suite green after merge
 
 ## Final review
 
