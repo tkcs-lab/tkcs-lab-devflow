@@ -17,7 +17,7 @@ TLD_VERSION=X.Y.Z
 WORK=$(mktemp -d)
 ```
 
-`TLD_VERSION` is the one version everything is installed at; it must be a published release (`https://github.com/tkcs-lab/tkcs-lab-devflow/releases`). The guide has no local-wheel mode. Check that the host interpreter is 3.11 or newer:
+`TLD_VERSION` is the one version everything is installed at; it must be a published release (`https://github.com/tkcs-lab/tkcs-lab-devflow/releases`). The guide has no local-wheel mode; the installer's checksum shows integrity, not authenticity (SECURITY.md), and the container check is not an authority: the host `check --strict` is. Check that the host interpreter is 3.11 or newer:
 
 ```bash
 python3 --version && (tld --version || echo "no tld yet")
@@ -59,10 +59,10 @@ The installer keeps the previous venv, so a rollback reuses it.
 
 ## Apply the assets
 
-Take a backup first (a directory the administrator owns), then show what would change, then apply as the owner of the directory:
+Take a backup first: it holds `opencode.json`, so keep it inside the 0700 `configs/` folder, note its path (a lost `BACKUP` variable must never be guessed) and delete it once `check --strict` passed on both sides (`rm -rf -- "${BACKUP:?}"`). Then show what would change, then apply as the owner of the directory:
 
 ```bash
-BACKUP=$(mktemp -d) && cp -a "$CONFIG_DIR/." "$BACKUP/"
+BACKUP=$(mktemp -d "$CONFIG_DIR/../.tld-backup.XXXXXX") && chmod 700 "$BACKUP" && cp -a "$CONFIG_DIR/." "$BACKUP/" && echo "$BACKUP"
 tld install opencode apply --target "$CONFIG_DIR" --dry-run
 tld install opencode apply --target "$CONFIG_DIR"
 ```
@@ -128,11 +128,12 @@ mv "$CONFIG_DIR/tld-assets.pending.json" "$WORK/"
 tld install opencode check --target "$CONFIG_DIR"
 ```
 
-Or restore the backup of the Apply step, which replaces the `tld-` entries by the backed-up ones (the `rm` names only `tld-` entries):
+Or restore only the `tld-` entries from the backup of the Apply step (set `BACKUP` to its noted path; read any unlisted `tld-` entry first, the `rm` deletes it; `opencode.json` is never restored), after confirming no install runs:
 
 ```bash
-rm -rf "$CONFIG_DIR"/skills/tld-* "$CONFIG_DIR"/agents/tld-* "$CONFIG_DIR"/commands/tld-*
-cp -a "$BACKUP/." "$CONFIG_DIR/"
+rm -rf -- "${CONFIG_DIR:?}"/skills/tld-* "${CONFIG_DIR:?}"/agents/tld-* "${CONFIG_DIR:?}"/commands/tld-* "${CONFIG_DIR:?}"/tld-assets.*
+for d in skills agents commands; do cp -a "${BACKUP:?}/$d/." "${CONFIG_DIR:?}/$d/"; done
+cp -a "${BACKUP:?}"/tld-assets.json "${CONFIG_DIR:?}/" 2>/dev/null || true
 ```
 
 ## Troubleshooting
@@ -169,7 +170,7 @@ The owner runs these steps after a released tld exists and records pass, fail or
 3. Scratch copy: collisions, interruption and removal are exercised only on a copy the administrator owns (it holds `opencode.json`, so delete it afterwards).
 
     ```bash
-    SCRATCH=$(mktemp -d) && cp -a "$CONFIG_DIR/." "$SCRATCH/"
+    SCRATCH=$(mktemp -d) && chmod 700 "$SCRATCH" && cp -a "$CONFIG_DIR/." "$SCRATCH/"
     tld install opencode apply --target "$SCRATCH"
     echo x > "$SCRATCH/agents/tld-x.md"
     tld install opencode apply --target "$SCRATCH" --dry-run
@@ -187,7 +188,7 @@ The owner runs these steps after a released tld exists and records pass, fail or
     kill "$HOLDER"
     ```
 
-    Both are refused as locked by a live pid. With the process gone the lock is stale: apply stays refused until the procedure of Interrupted apply and stale lock is followed on the copy, and a rerun then recovers. The kill of a real apply is covered by `test_install_tree_killed_process_recovery` (a manual apply ends in milliseconds). Finally:
+    Both are refused as locked by a live pid. With the process gone the lock is stale: apply stays refused until the stale-lock procedure of Interrupted apply and stale lock is followed with `--target "$SCRATCH"` (never `$CONFIG_DIR`), and a rerun then recovers. The kill of a real apply is covered by `test_install_tree_killed_process_recovery` (a manual apply ends in milliseconds). Finally:
 
     ```bash
     rm -rf "$SCRATCH"
@@ -199,7 +200,7 @@ The owner runs these steps after a released tld exists and records pass, fail or
     tld install opencode apply --target "$CONFIG_DIR"
     tld install opencode apply --target "$CONFIG_DIR"
     find "$CONFIG_DIR" "$POLICY_DIR" -type f -exec sha256sum {} + | sort -k2 > "$WORK/after.sha"
-    diff "$WORK/before.sha" "$WORK/after.sha" | grep -v 'tld-'
+    diff "$WORK/before.sha" "$WORK/after.sha" | grep -vE '/(skills|agents|commands)/tld-|/tld-assets\.json'
     ```
 
 5. Versions: host, container and manifest are equal; run the commands of Verify (`check --strict`, exit 0 on the host and as `coder` against the read-only mount, and `tld --version` on both sides).
