@@ -5,6 +5,7 @@
     tld plan check-commands PLAN --profile PROFILE
     tld plan branch-name (--plan-slug SLUG | --review-slug SLUG | --manifest PLAN [--phase ID [--rev N] | --fix N])
     tld plan phase-status PLAN [--ref REF] [--running ID]... [--approved ID]... [--repo DIR]
+    tld plan scopes PLAN [--base REF] [--repo DIR]
 
 `check-url` (S14) parses `https://github.com/<owner>/<repo>/blob/<ref>/<path>` and accepts it only when
 `<owner>/<repo>` is this repository (`--repo`, default: the `origin` remote of the current directory) and
@@ -20,6 +21,11 @@ command is trusted when it is `dispatch <workflow>` for a `ci.dispatchable` work
 or `verify.dod` entry (a mapping entry with `cwd` never counts), or starts, word by word, with a
 `verify.after_merge_allow` prefix and has no shell metacharacter. It prints `{"trusted", "unknown"}` as
 JSON, both in manifest order. A `verify.after_merge_allow` that is not a list of strings is an error (exit 1).
+The `run` of every phase `verify` entry (manifest version 2) follows, in phase order and without repeats; an entry
+with a `cwd` other than `.` is always unknown and is listed as `<run> (cwd: <cwd>)`.
+
+`scopes` prints, as JSON, the literal `edit` and `read` paths of every phase (`manifest.derive_scopes`); with
+`--base REF` a `Read first:` path must exist at that commit (in `--repo`, default: the current directory).
 
 `branch-name` prints one branch name (C12): `plan/<slug>`, `review/<slug>`, the manifest's
 `feature_branch`, a phase branch `<feature>--<phase>`, a revision `<feature>--<phase>-rev<n>` or a fix
@@ -327,8 +333,15 @@ def _safe_tail(tail: list[str], options: dict[str, object]) -> bool:
     return True
 
 
+def verify_key(entry: dict) -> str:
+    """The key of a phase `verify` entry: its `run`, or `<run> (cwd: <cwd>)` when `cwd` is set and not `.`."""
+    run, cwd = entry["run"], entry.get("cwd")
+    return run if cwd is None or cwd == "." else f"{run} (cwd: {cwd})"
+
+
 def check_commands(manifest: dict, profile: dict) -> dict:
-    """Split `verify_after_merge` into the commands the profile trusts and the unknown ones (S14)."""
+    """Split `verify_after_merge` and the phases' `verify` runs into the commands the profile trusts and the
+    unknown ones (S14)."""
     verify = profile.get("verify")
     verify = verify if isinstance(verify, dict) else {}
     ci = profile.get("ci")
@@ -364,9 +377,35 @@ def check_commands(manifest: dict, profile: dict) -> dict:
         return any(words[:len(p)] == p and _safe_tail(words[len(p):], _program(p, table)) for p in prefixes)
 
     result: dict = {"trusted": [], "unknown": []}
+    seen: set[str] = set()
     for cmd in manifest.get("verify_after_merge") or []:
         result["trusted" if isinstance(cmd, str) and trusted(cmd) else "unknown"].append(cmd)
+        if isinstance(cmd, str):
+            seen.add(cmd)
+    for phase in manifest.get("phases") or []:
+        entries = phase.get("verify") if isinstance(phase, dict) else None
+        for entry in entries if isinstance(entries, list) else []:
+            if not isinstance(entry, dict) or not isinstance(entry.get("run"), str):
+                continue
+            key = verify_key(entry)
+            if key in seen:
+                continue
+            seen.add(key)
+            elsewhere = entry.get("cwd") is not None and entry["cwd"] != "."
+            result["unknown" if elsewhere or not trusted(entry["run"]) else "trusted"].append(key)
     return result
+
+
+def tracked_paths(base: str, repo: str | None) -> frozenset[str]:
+    try:
+        done = subprocess.run(["git", "ls-tree", "-r", "--name-only", "-z", base], capture_output=True, text=True,
+                              cwd=repo, timeout=60)
+        failed = done.returncode != 0
+    except (OSError, subprocess.SubprocessError):
+        failed = True
+    if failed:
+        raise PlanError(f"cannot list paths at '{base}'")
+    return frozenset(p for p in done.stdout.split("\0") if p)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -394,6 +433,10 @@ def main(argv: list[str] | None = None) -> int:
     ps.add_argument("--running", action="append", default=[], metavar="ID")
     ps.add_argument("--approved", action="append", default=[], metavar="ID", help="a human_gate phase the human approved")
     ps.add_argument("--repo", help="the checkout to run git in (default: the current directory)")
+    sc = sub.add_parser("scopes", help="derive the literal edit and read scopes of every phase, as JSON")
+    sc.add_argument("plan")
+    sc.add_argument("--base", help="a commit: a `Read first:` path must exist at it (or be edited by an earlier phase)")
+    sc.add_argument("--repo", help="the checkout to run git in (default: the current directory)")
     args = ap.parse_args(argv)
     try:
         if args.cmd == "check-url":
@@ -414,6 +457,13 @@ def main(argv: list[str] | None = None) -> int:
             if (args.rev is not None and args.rev < 1) or (args.fix is not None and args.fix < 1):
                 raise PlanError("--rev and --fix count from 1")
             print(branch_name(args))
+        elif args.cmd == "scopes":
+            manifest = load_manifest(args.plan)
+            tracked = tracked_paths(args.base, args.repo) if args.base is not None else None
+            try:
+                print(json.dumps(vm.derive_scopes(manifest, tracked), indent=2))
+            except ValueError as exc:
+                raise PlanError(str(exc)) from None
         else:
             manifest = load_manifest(args.plan)
             ids = {ph["id"] for ph in manifest["phases"]}
