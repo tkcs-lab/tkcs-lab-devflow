@@ -15,6 +15,17 @@ _SKILL_NAME = re.compile(r"""^name:\s*["']?(tld-[^"'\s]*)""")
 _UNEXPECTED_TEMP = "unexpected temporary file"
 _replace = os.replace
 _unlink = os.unlink
+_changes = 0
+
+
+def changes() -> int:
+    """How many changes (writes, deletions, folders) this process has made to a target so far."""
+    return _changes
+
+
+def _changed() -> None:
+    global _changes
+    _changes += 1
 
 
 class TargetError(Exception):
@@ -26,6 +37,7 @@ class Refused(Exception):
 
     def __init__(self, problems):
         self.problems: list[tuple[str, str]] = list(problems)
+        self.partial = False  # set when the refusal came after the run had already changed files
         super().__init__("; ".join(f"{path!r}: {reason!r}" for path, reason in self.problems))
 
 
@@ -356,6 +368,7 @@ def write_atomic(target, rel: str, data: bytes) -> None:
             os.fsync(f.fileno())
             os.fchmod(f.fileno(), 0o644)
         _replace(tmp, path)
+        _changed()
     except BaseException:
         try:
             _unlink(tmp)
@@ -385,6 +398,7 @@ def _drop_temp(target: Path, tmp: str) -> None:
     if not stat.S_ISREG(mode):
         raise Refused([(tmp, _UNEXPECTED_TEMP)])
     _unlink(target / tmp)
+    _changed()
 
 
 def _mkdirs(target: Path, rels) -> None:
@@ -396,6 +410,7 @@ def _mkdirs(target: Path, rels) -> None:
             os.mkdir(target / d)
         except FileExistsError:
             continue
+        _changed()
         fd = os.open(target / d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             os.fchmod(fd, 0o755)
@@ -409,6 +424,7 @@ def _sweep(target: Path, removed) -> None:
         check_parents(target, d)
         try:
             os.rmdir(target / d)
+            _changed()
         except OSError:
             pass
 
@@ -447,6 +463,7 @@ def _execute(target: Path, plan: ApplyPlan, files: dict[str, bytes]) -> None:
             raise Refused([(rel, "modified since install")])
         try:
             _unlink(target / rel)
+            _changed()
         except FileNotFoundError:
             pass
     _sweep(target, set(old_files) - set(files))
@@ -454,6 +471,7 @@ def _execute(target: Path, plan: ApplyPlan, files: dict[str, bytes]) -> None:
         _drop_temp(target, assets.temp_name(assets.MANIFEST))
         _put(target, assets.MANIFEST, assets.dump(plan.new))
     _unlink(target / assets.PENDING)
+    _changed()
 
 
 def apply(
@@ -464,5 +482,10 @@ def apply(
     with lock.held(target, break_lock=break_lock):
         plan = plan_apply(target, files, version, allow_downgrade=allow_downgrade)
         if not plan.noop:
-            _execute(target, plan, files)
+            before = _changes
+            try:
+                _execute(target, plan, files)
+            except Refused as e:
+                e.partial = _changes > before
+                raise
     return plan

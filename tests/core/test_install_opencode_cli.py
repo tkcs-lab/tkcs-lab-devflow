@@ -245,3 +245,32 @@ def test_install_cli_remove_pending(target, capsys):
         f"finish it with that same version of apply; remove cannot run\n{P}nothing was written\n"
     )
     assert run(capsys, "remove", "--target", target) == (1, "", err)
+
+
+def test_install_cli_refusal_after_first_change_says_stopped_part_way(target, capsys, monkeypatch, tmp_path):
+    out = tmp_path / "outside"
+    out.mkdir()
+    real, count = tree._replace, [0]
+
+    def swap(a, b):
+        real(a, b)
+        count[0] += 1
+        if count[0] == 2:
+            import shutil
+
+            shutil.rmtree(target / "skills/tld-a")
+            os.symlink(out, target / "skills/tld-a")
+
+    monkeypatch.setattr(tree, "_replace", swap)
+    monkeypatch.setattr(assets, "build", lambda: {"skills/tld-a/SKILL.md": b"s\n", "skills/tld-a/n.md": b"n\n", AGENT: b"a\n"})
+    rc, out_text, err = apply(capsys, target)
+    assert (rc, out_text) == (1, "")
+    assert err.endswith(f"{P}stopped part way: run check, then rerun the same command\n")
+    assert "nothing was written" not in err
+    assert list(out.iterdir()) == []
+
+
+def test_install_cli_refusal_before_any_change_still_says_nothing_written(target, capsys):
+    (target / "agents").mkdir(exist_ok=True)
+    (target / AGENT).write_bytes(b"mine\n")
+    assert apply(capsys, target)[2].endswith(f"{P}nothing was written\n")

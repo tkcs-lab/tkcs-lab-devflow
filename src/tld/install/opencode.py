@@ -22,10 +22,10 @@ def _err(text: str) -> None:
     print(P + text, file=sys.stderr)
 
 
-def _refused(problems) -> int:
+def _refused(problems, partial: bool = False) -> int:
     for path, reason in problems:
         _err(f"refused: {tree._safe(path)}: {tree._safe(reason)}")
-    _err("nothing was written")
+    _err("stopped part way: run check, then rerun the same command" if partial else "nothing was written")
     return 1
 
 
@@ -149,7 +149,7 @@ def main(argv: list[str] | None = None) -> int:
         _err(tree._safe(e))
         return 1
     except tree.Refused as e:
-        return _refused(e.problems)
+        return _refused(e.problems, e.partial)
     except lock.Locked as e:
         return _refused([(assets.LOCK, str(e))])
 

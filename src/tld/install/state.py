@@ -182,37 +182,48 @@ def remove(target, *, break_lock: bool = False) -> RemoveResult:
         if problems:
             raise Refused(problems)
 
-        tree._drop_temp(root, tmp)
-        result = RemoveResult()
-        for path in sorted(listed):
-            tree.check_parents(root, path)
-            kind, current = tree._current(root, path)
-            if kind == "absent":
-                result.removed.append(path)
-            elif kind == "file" and current == listed[path]:
-                try:
-                    tree._unlink(root / path)
-                except FileNotFoundError:
-                    pass
-                result.removed.append(path)
-            else:
-                result.kept.append(path)
-        tree._sweep(root, set(listed))
-        result.left_in_place = [e for e in tree.namespace_entries(root) if e not in listed]
-        if not result.kept:
-            tree.check_parents(root, assets.MANIFEST)
-            tree._unlink(root / assets.MANIFEST)
-        else:
-            kept = {p: listed[p] for p in result.kept}
-            new = {
-                "schema": assets.MANIFEST_SCHEMA,
-                "tool": "tld",
-                "version": manifest["version"],
-                "digest": assets.digest(kept),
-                "files": kept,
-            }
+        before = tree.changes()
+        try:
+            return _delete_owned(root, listed, manifest, tmp)
+        except Refused as e:
+            e.partial = tree.changes() > before
+            raise
+
+
+def _delete_owned(root: Path, listed: dict, manifest: dict, tmp: str) -> RemoveResult:
+    tree._drop_temp(root, tmp)
+    result = RemoveResult()
+    for path in sorted(listed):
+        tree.check_parents(root, path)
+        kind, current = tree._current(root, path)
+        if kind == "absent":
+            result.removed.append(path)
+        elif kind == "file" and current == listed[path]:
             try:
-                tree.write_atomic(root, assets.MANIFEST, assets.dump(new))
-            except FileExistsError:
-                raise Refused([(tmp, "unexpected temporary file")]) from None
-        return result
+                tree._unlink(root / path)
+                tree._changed()
+            except FileNotFoundError:
+                pass
+            result.removed.append(path)
+        else:
+            result.kept.append(path)
+    tree._sweep(root, set(listed))
+    result.left_in_place = [e for e in tree.namespace_entries(root) if e not in listed]
+    if not result.kept:
+        tree.check_parents(root, assets.MANIFEST)
+        tree._unlink(root / assets.MANIFEST)
+        tree._changed()
+    else:
+        kept = {p: listed[p] for p in result.kept}
+        new = {
+            "schema": assets.MANIFEST_SCHEMA,
+            "tool": "tld",
+            "version": manifest["version"],
+            "digest": assets.digest(kept),
+            "files": kept,
+        }
+        try:
+            tree.write_atomic(root, assets.MANIFEST, assets.dump(new))
+        except FileExistsError:
+            raise Refused([(tmp, "unexpected temporary file")]) from None
+    return result

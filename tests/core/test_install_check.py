@@ -299,3 +299,25 @@ def test_install_remove_interrupted(target, tmp_path):
     assert state.remove.__name__ == "remove"
     with pytest.raises(tree.TargetError, match="not installed"):
         state.remove(target)
+
+
+def test_install_remove_refusal_after_deletions_is_marked_partial(target, monkeypatch):
+    install(target)
+    (target / AGENT).write_bytes(b"mine\n")
+    (target / (assets.MANIFEST + TMP)).unlink(missing_ok=True)
+
+    def taken(*a):
+        raise FileExistsError
+
+    monkeypatch.setattr(tree, "write_atomic", taken)
+    with pytest.raises(tree.Refused) as e:
+        state.remove(target)
+    assert e.value.partial is True and not (target / SKILL).exists()
+
+
+def test_install_remove_refusal_before_any_change_is_not_partial(target):
+    install(target)
+    (target / (assets.MANIFEST + TMP)).mkdir()
+    with pytest.raises(tree.Refused) as e:
+        state.remove(target)
+    assert e.value.partial is False and (target / SKILL).exists()
