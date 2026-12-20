@@ -27,6 +27,7 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 - review: diff inside touches; no protected path; full suite and plan-contract tests green after merge; open: a command confirmed at the controller gate never enters verify_allowed and verify_key is not injective (phases.py, outside this phase)
 - worker: fix-1: none reported; the worker rewrote the security reviewer's shorter report line into the at=... verdict=... form before roles verify; only the test suite of the dod rows was run
 - review: fix-1 merged: verify_allowed is now trusted plus every unknown command (all unknown commands are confirmed by the record or the gate, which raises HumanRequired when declined); a test covers confirmed and declined; fast checks 9081 passed, -k plan_contract 174 passed
+- worker: fix-2 (non-blocking round): 13 findings fixed in own commits, 3 declined (protected paths or no fix needed); the worker reported three new notes (default profile lookup in tld plan scopes uses the current directory, manifest.tracked_paths runs plain git, --profile of tld plan scopes is undocumented in cli.md); none acted on
 
 ## p5-start-from-plan-commit
 
@@ -52,4 +53,5 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## Finishing
 
-- pending
+- final: scope disposition: every phase's scope check was ok with no out-of-scope path, so nothing is accepted or reverted
+- final: fix round: 13 fixed, 3 declined
