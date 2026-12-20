@@ -31,7 +31,8 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p6-state-cli
 
-- pending
+- worker: remove binds a valid journal to the manifest before refusing as pending, so a disagreeing journal reads as unreadable; untrusted strings escaped with the tree safe helper instead of repr; check test split in two and a subprocess CLI test added; two read-only tests skip when run as root
+- review: diff reviewed: inside touches, no protected paths; full suite green after merge
 
 ## p7-retire
 
