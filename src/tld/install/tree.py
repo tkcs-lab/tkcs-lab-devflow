@@ -15,6 +15,7 @@ _SKILL_NAME = re.compile(r"""^name:\s*["']?(tld-[^"'\s]*)""")
 _UNEXPECTED_TEMP = "unexpected temporary file"
 _replace = os.replace
 _unlink = os.unlink
+UNSAFE_DIR = "not owned by the running user or writable by others"
 _changes = 0
 
 
@@ -137,7 +138,7 @@ def _dir_state(target: Path, d: str, cache: dict) -> str:
             elif not stat.S_ISDIR(st.st_mode):
                 cache[d] = "not a directory"
             elif st.st_uid != os.geteuid() or st.st_mode & 0o022:
-                cache[d] = "not owned by the running user or writable by others"
+                cache[d] = UNSAFE_DIR
             else:
                 cache[d] = "ok"
     return cache[d]

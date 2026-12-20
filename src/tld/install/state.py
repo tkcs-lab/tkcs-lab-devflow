@@ -92,6 +92,12 @@ def check(target) -> CheckResult:
         elif kind != "file" or current != listed[path]:
             add(path, "modified")
 
+    dir_cache: dict = {}
+    for path in sorted(listed):
+        problem = tree._parent_problem(root, path, dir_cache)
+        if problem and problem[1] == tree.UNSAFE_DIR:
+            add(problem[0], "folder not owned by the running user or writable by others")
+
     known = set(listed)
     justified = set()
     if bound:

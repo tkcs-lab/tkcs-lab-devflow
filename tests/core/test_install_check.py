@@ -321,3 +321,16 @@ def test_install_remove_refusal_before_any_change_is_not_partial(target):
     with pytest.raises(tree.Refused) as e:
         state.remove(target)
     assert e.value.partial is False and (target / SKILL).exists()
+
+
+def test_install_check_reports_unsafe_parent_folder(target, monkeypatch):
+    install(target)
+    label = "folder not owned by the running user or writable by others"
+    (target / "agents").chmod(0o775)
+    before = snap(target)
+    assert state.check(target).problems == [("agents", label)]
+    assert snap(target) == before
+    (target / "agents").chmod(0o755)
+    assert state.check(target).problems == []
+    monkeypatch.setattr(os, "geteuid", lambda: os.stat(target).st_uid + 1)
+    assert sorted(p for p, why in state.check(target).problems if why == label) == ["agents", "skills"]
