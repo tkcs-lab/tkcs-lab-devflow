@@ -5,7 +5,8 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p1-manifest-v2
 
-- pending
+- worker: literal_path also rejects non-printable characters and a verify cwd must be "." or a literal path without dollar, backtick or tilde; stricter than the plan text, added after the security review
+- review: diff inside touches; no protected path touched; scope check ok
 
 ## p2-scopes-and-trust
 
