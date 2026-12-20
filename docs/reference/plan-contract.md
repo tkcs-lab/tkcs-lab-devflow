@@ -38,6 +38,7 @@ A literal path is non-empty, has no surrounding whitespace or non-printable char
 | `phase '<id>': edit '<path>' is outside touches` | no `touches` entry names it |
 | `phase '<id>': read '<path>' does not exist at the base commit` | with `--base` only |
 | `phase '<id>': manifest_version 2 needs at least one verify entry` | `verify` missing or empty |
+| `phase '<id>': verify must be a list of mappings` | `verify` is not a list |
 | `phase '<id>': verify[<i>] must be a mapping` | entry is not a mapping |
 | `phase '<id>': verify[<i>] needs a non-empty run command` | empty or multi-line `run` |
 | `phase '<id>': verify[<i>] must not use dispatch` | `run` starts with `dispatch` |
