@@ -25,7 +25,9 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p5-apply
 
-- pending
+- worker: check_parents runs before every write, delete and rmdir and also refuses an ancestor not owned by the running user or writable by group or others (not in plan 3.4); a path that is an ancestor of another path in the old, new or journal set is refused as a file and a folder under one name
+- worker: ApplyPlan has extra field pending and a noop property; fchmod instead of chmod; journal removing is from minus to; foreign skill name reason is literal text; tree.py is 468 lines, over the 450 guideline, from security hardening
+- review: diff reviewed: inside touches, no protected paths; full suite green after merge
 
 ## p6-state-cli
 
