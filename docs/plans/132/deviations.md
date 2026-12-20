@@ -26,7 +26,8 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p5-start-from-plan-commit
 
-- pending
+- worker: the push reconciliation in implement.py also catches the quick transport Blocked class; the ancestor check runs through git_argv and output with GIT_NO_REPLACE_OBJECTS=1 (security review fix); the earlier plan-file controller tests now use a FakeGitHub subclass that starts at the plan commit
+- review: diff inside touches; no protected path; full suite and plan-contract tests green after merge; open: history between base and plan commit is not checked, only the net tree; a push timeout message may be wrong if the server applies the update later
 
 ## p6-claude-route
 
