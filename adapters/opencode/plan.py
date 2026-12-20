@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -18,6 +19,8 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
+import yaml
+
 from install import ADAPTER, TOOLKIT, allow_installed_search, model_config, project_snapshot, runtime_environment
 from install import session_config, verify_runtime
 from quick import Runtime, model_relay
@@ -27,7 +30,7 @@ from tld.guard._common import guarded_workflows
 from tld.guard.action import Action
 from tld.guard.quick import Scope
 from tld.ops import spec
-from tld.plan import local, manifest, summary
+from tld.plan import local, manifest, phases, summary
 from tld.profile import resolve
 from tld.roles import dispatch
 from tld.sysml import change, files as sysml_files
@@ -131,9 +134,85 @@ def load_approved(project, root, approval_id, branch, *, now=None):
     record = local.verify_seal(envelope, approval_key(root))
     if record["id"] != approval_id:
         raise Invalid("approval ID does not match the record")
+    local.known(record)
     recorded = record["binding"]
     binding, _ = context(project, branch, recorded["spec"], recorded["sysml"])
+    if record["version"] == local.PLAN_FILE_VERSION:
+        binding = recompute_binding(project, binding, record)
     return local.authenticated(record, binding, time.time() if now is None else now)
+
+
+def recompute_binding(project, binding, record):
+    """Rebuild a plan-file binding from git, so that an edit after approval changes it or raises."""
+    recorded, plan_commit = record["binding"], record["binding"].get("plan_commit")
+    if not isinstance(plan_commit, str) or not re.fullmatch(r"[0-9a-f]{40}", plan_commit):
+        raise Invalid("approval is stale, expired or bound to different content or context")
+    if not trust._has_commit(str(project), plan_commit):
+        raise Invalid("the approved plan commit is not in this checkout; fetch the feature branch")
+    text = plan_blob(project, plan_commit, record["plan_path"])
+    if hashlib.sha256(text.encode()).hexdigest() != recorded.get("plan_sha256"):
+        raise Invalid("the approved plan file changed")
+    if text != record["candidate"]["plan"]:
+        raise Invalid("the approved plan no longer matches its candidate")
+    data = plan_manifest(text)
+    if local.digest(data) != recorded.get("manifest_digest"):
+        raise Invalid("the approved manifest changed")
+    if not descends(project, binding["base"], plan_commit):
+        raise Invalid("the approved plan commit is not on the approved base")
+    return plan_file_binding(binding, plan_commit, text, data)
+
+
+def plan_file_binding(binding, plan_commit, text, data):
+    return {**binding, "plan_commit": plan_commit, "plan_sha256": hashlib.sha256(text.encode()).hexdigest(),
+            "manifest_digest": local.digest(data)}
+
+
+def plan_manifest(text):
+    try:
+        data = yaml.load(manifest.extract_manifest(text), Loader=local.ManifestLoader)
+    except (yaml.YAMLError, TypeError, RecursionError, ValueError) as error:
+        raise Invalid("manifest YAML is invalid") from error
+    if not isinstance(data, dict):
+        raise Invalid("manifest YAML is invalid")
+    return data
+
+
+def git_bytes(project, *args):
+    try:
+        result = subprocess.run(["git", *trust.SAFE_OPTS, "-C", str(project), *args], capture_output=True,
+                                timeout=30, stdin=subprocess.DEVNULL, env=trust._env())
+    except (OSError, subprocess.SubprocessError) as error:
+        raise Invalid("git could not read the plan commit") from error
+    if result.returncode:
+        raise Invalid("git could not read the plan commit")
+    return result.stdout
+
+
+def plan_blob(project, commit, path):
+    try:
+        return git_bytes(project, "cat-file", "blob", f"{commit}:{path}").decode("utf-8")
+    except Invalid as error:
+        raise Invalid(f"the plan commit has no file at {path}") from error
+    except UnicodeDecodeError as error:
+        raise Invalid("the plan file is not UTF-8 text") from error
+
+
+def descends(project, base, commit):
+    result = trust._git(str(project), "merge-base", "--is-ancestor", base, commit)
+    return result is not None and result.returncode == 0
+
+
+def remote_branch_head(project, url, branch):
+    result = trust._git(str(project), "ls-remote", url, f"refs/heads/{branch}", timeout=trust.LS_REMOTE_TIMEOUT)
+    if result is None or result.returncode:
+        raise Invalid("the remote feature branch could not be resolved")
+    rows = [row for row in result.stdout.splitlines() if row.strip()]
+    if len(rows) != 1:
+        raise Invalid("the remote feature branch must resolve to exactly one commit")
+    sha, _, name = rows[0].partition("\t")
+    if not re.fullmatch(r"[0-9a-f]{40}", sha) or name != f"refs/heads/{branch}":
+        raise Invalid("the remote feature branch advertisement is malformed")
+    return sha
 
 
 def plan_config(models, tree, submission):
@@ -192,11 +271,8 @@ def tracked_paths(project, base):
     return result.stdout.rstrip("\0").split("\0")
 
 
-def prepare(candidate, project, binding, profile, tree, runtime, package):
-    scope = Scope(str(project), binding["main"], binding["base"], binding["branch"], frozenset(), profile)
-    guarded = guarded_workflows(scope.context(Action("write", str(project), str(project))))
-    tracked = tracked_paths(project, binding["base"])
-    data, acceptance = local.validate(candidate, profile, binding, tracked, guarded)
+def artifact_paths(candidate, data, acceptance, binding, profile, guarded, tracked, *, plan_file=False):
+    """The artifact checks shared by `prepare` and `--approve-plan`. `plan_file` also allows `.openspec.yaml`."""
     slug = data["plan_slug"]
     spec_dir = f"openspec/changes/{slug}/"
     sysml_dir = f"sysml/changes/{slug}/"
@@ -205,6 +281,8 @@ def prepare(candidate, project, binding, profile, tree, runtime, package):
         if local.protected(path, profile, guarded) or path in tracked or any(
                 path.startswith(name + "/") or name.startswith(path + "/") for name in tracked):
             raise Invalid(f"candidate artifact is protected or collides with the base tree: {path}")
+        if plan_file and binding["spec"] and path == spec_dir + ".openspec.yaml":
+            continue
         if binding["spec"] and re.fullmatch(re.escape(spec_dir) + r"(proposal\.md|specs/[^/]+/spec\.md)", path):
             spec_paths.append(path)
         elif binding["sysml"] and (path == sysml_dir + "proposal.md"
@@ -246,6 +324,17 @@ def prepare(candidate, project, binding, profile, tree, runtime, package):
                 for scenario in re.findall(r"^#### Scenario:\s*(.+)$", candidate["files"][path], re.MULTILINE):
                     if not any(scenario.strip() in item for item in acceptance):
                         raise Invalid(f"acceptance needs scenario {scenario.strip()}")
+    return spec_paths, model_paths, overlay
+
+
+def prepare(candidate, project, binding, profile, tree, runtime, package):
+    scope = Scope(str(project), binding["main"], binding["base"], binding["branch"], frozenset(), profile)
+    guarded = guarded_workflows(scope.context(Action("write", str(project), str(project))))
+    tracked = tracked_paths(project, binding["base"])
+    data, acceptance = local.validate(candidate, profile, binding, tracked, guarded)
+    slug = data["plan_slug"]
+    sysml_dir = f"sysml/changes/{slug}/"
+    _, model_paths, overlay = artifact_paths(candidate, data, acceptance, binding, profile, guarded, tracked)
     if binding["sysml"]:
         if sysml_dir + "proposal.md" not in model_paths or len(model_paths) < 2 and not candidate["sysml_remove"]:
             raise Invalid("SysML needs a proposal and complete model files or removals")
@@ -384,6 +473,122 @@ def attended(args, project, root, binding, profile, runtime, workspace, ask=inpu
     raise Invalid("attended planning window expired")
 
 
+def plan_commit_candidate(project, binding, plan_commit, plan_path):
+    """Check the plan commit against the trusted base and return its candidate and manifest."""
+    current, profile = context(project, binding["branch"], binding["spec"], binding["sysml"])
+    if current != binding:
+        raise Invalid(MOVED)
+    base = binding["base"]
+    if not descends(project, base, plan_commit):
+        raise Invalid("the plan commit does not descend from the trusted base")
+    raw = git_bytes(project, "diff-tree", "-r", "--no-renames", "--raw", "-z", base, plan_commit).decode("utf-8")
+    fields = raw.split("\0")
+    added = []
+    for index in range(0, len(fields) - 1, 2):
+        meta = fields[index].lstrip(":").split()
+        if len(meta) != 5 or meta[4] != "A" or meta[1] != "100644":
+            raise Invalid("the plan commit may only add regular files")
+        added.append(fields[index + 1])
+    if plan_path not in added:
+        raise Invalid("the plan path is not among the files the plan commit adds")
+    texts = {path: plan_blob(project, plan_commit, path) for path in added}
+    candidate = {"plan": texts[plan_path], "files": {p: t for p, t in texts.items() if p != plan_path},
+                 "sysml_remove": []}
+    candidate = local.read_candidate(local.encode(candidate))
+    data = plan_manifest(candidate["plan"])
+    if "sysml_change" in data:
+        raise Invalid("plan-file approval does not support sysml_change plans yet; use the Claude implement route")
+    scope = Scope(str(project), binding["main"], base, binding["branch"], frozenset(), profile)
+    guarded = guarded_workflows(scope.context(Action("write", str(project), str(project))))
+    tracked = tracked_paths(project, base)
+    data, acceptance = local.validate(candidate, profile, binding, tracked, guarded)
+    expected = f"{profile['docs']['plan_dir'].rstrip('/')}/{data.get('tracking_issue', data['plan_slug'])}/plan.md"
+    if plan_path != expected:
+        raise Invalid(f"the plan path must be {expected}, the path the controller requires")
+    if local.protected(plan_path, profile, guarded) or any(
+            plan_path == path or plan_path.startswith(path + "/") or path.startswith(plan_path + "/")
+            for path in tracked):
+        raise Invalid("the plan path is protected or collides with the base tree")
+    artifact_paths(candidate, data, acceptance, binding, profile, guarded, tracked, plan_file=True)
+    return candidate, data
+
+
+MOVED = ("the feature branch or the trusted base moved; merge the base into the feature branch if it moved, "
+         "then approve again")
+
+
+def local_branch_absent(project, branch):
+    result = trust._git(str(project), "rev-parse", "--verify", "-q", f"refs/heads/{branch}")
+    if result is None:
+        raise Invalid("git could not check the local feature branch")
+    if result.returncode == 0:
+        raise Invalid("the feature branch exists in this checkout; delete the local branch (it stays on origin) "
+                      "and approve again")
+
+
+def approve_plan(args, project, root, ask=input):
+    branch, plan_path = args.branch, args.plan_path
+    if not re.fullmatch(r"[a-z][a-z0-9-]*/" + manifest.ID_RE, branch):
+        raise Invalid("feature branch must follow the supported profile branch pattern")
+    url = trust.origin_url(str(project))
+    if not REPO_URL.fullmatch(url or ""):
+        raise Invalid("a canonical GitHub HTTPS origin is required")
+    head = remote_branch_head(project, url, branch)
+    local_branch_absent(project, branch)
+    if not trust._has_commit(str(project), head):
+        trust._git(str(project), "fetch", "--no-tags", "--no-write-fetch-head", url, head, timeout=60)
+        if not trust._has_commit(str(project), head):
+            raise Invalid("the remote feature branch could not be fetched")
+    text = plan_blob(project, head, plan_path)
+    if not local.safe_text(text):
+        raise Invalid("the plan file is not safe text")
+    binding, profile = context(project, branch, "spec_change" in plan_manifest(text), False)
+    candidate, data = plan_commit_candidate(project, binding, head, plan_path)
+    text = candidate["plan"]
+    try:
+        commands = phases.check_commands(data, profile)
+    except phases.PlanError as error:
+        raise Invalid(str(error)) from error
+    unknown = commands["unknown"]
+    if not all(local.safe_text(command) and not set(command) & set("\n\r\t") for command in unknown):
+        raise Invalid("a verification command is not safe single-line text")
+    try:
+        tracked = frozenset(tracked_paths(project, binding["base"]))
+        scopes = local.encode(manifest.derive_scopes(data, tracked, plan_dir=profile["docs"]["plan_dir"].rstrip("/"))
+                              ).decode()
+    except ValueError as error:
+        scopes = f"not derivable ({summary.scrub(str(error))}); implement.py needs --scopes"
+    extended = plan_file_binding(binding, head, text, data)
+    content_digest = local.digest(candidate)
+    print(f"\nRepository {binding['repository']}\nBase {binding['main']} {binding['base']}"
+          f"\nFeature branch {branch}\nPlan commit {head}\nPlan SHA-256 {extended['plan_sha256']}"
+          f"\nManifest digest {extended['manifest_digest']}\nTrusted profile SHA-256 {binding['profile']}"
+          f"\nCandidate SHA-256 {content_digest}\nscopes: {scopes}\nBundle:")
+    for path, body in sorted({plan_path: text, **candidate["files"]}.items()):
+        print(f"  {path} {hashlib.sha256(body.encode()).hexdigest()}")
+    if unknown:
+        print("Unknown verification commands (typing the challenge confirms them):")
+        for number, command in enumerate(unknown, 1):
+            print(f"  {number}. {command}")
+    print(f"\n{text}")
+    challenge = f"start {data['plan_slug']} {content_digest[:8]}{secrets.token_hex(4)}"
+    if ask(f"Type {challenge} to approve this exact plan commit, or Enter to stop: ") != challenge:
+        return None
+    if remote_branch_head(project, url, branch) != head:
+        raise Invalid(MOVED)
+    current, _ = context(project, branch, binding["spec"], False)
+    if current != binding:
+        raise Invalid(MOVED)
+    local_branch_absent(project, branch)
+    ident = uuid4().hex
+    record = {"version": local.PLAN_FILE_VERSION, "source": "plan-file", "decision": "approved", "id": ident,
+              "binding": extended, "approved_at": int(time.time()), "operator_uid": os.getuid(),
+              "digest": content_digest, "plan_path": plan_path, "candidate": candidate,
+              "confirmed_commands": unknown}
+    write_private(root / f"{ident}.json", local.encode(local.seal(record, approval_key(root, create=True))))
+    return ident
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", required=True, type=Path)
@@ -395,6 +600,8 @@ def main(argv=None):
     parser.add_argument("--model-config", type=Path)
     parser.add_argument("--openspec-package", type=Path)
     parser.add_argument("--request")
+    parser.add_argument("--approve-plan", action="store_true", help="approve the plan file pushed on --branch")
+    parser.add_argument("--plan-path", help="repository path of the plan file for --approve-plan")
     parser.add_argument("--spec-change", choices=("yes", "no"))
     parser.add_argument("--architecture-change", choices=("yes", "no"))
     args = parser.parse_args(argv)
@@ -405,10 +612,21 @@ def main(argv=None):
             record = load_approved(project, root, args.load, args.branch)
             print(local.encode(record).decode())
             return 0
+        if args.plan_path and not args.approve_plan:
+            raise Invalid("--plan-path belongs to --approve-plan")
+        if args.approve_plan and (not args.plan_path or args.sandbox or args.model_config):
+            raise Invalid("--approve-plan requires --plan-path and takes no --sandbox or --model-config")
         if not (sys.stdin.isatty() and sys.stdout.isatty()):
             raise Invalid("approval requires an attended terminal")
         if os.environ.get("TLD_BOARD_URL") or os.environ.get("TLD_BOARD_TOKEN"):
             raise Invalid("this local route cannot satisfy the configured central board")
+        if args.approve_plan:
+            approval_id = approve_plan(args, project, root)
+            if approval_id is None:
+                print("Approval ended without a record.")
+                return 1
+            print(f"Approved plan ID {approval_id}")
+            return 0
         if not args.request or not args.request.strip() or not args.sandbox or not args.model_config:
             raise Invalid("planning requires --request, --sandbox and --model-config")
         args.sandbox = args.sandbox.resolve(strict=True)

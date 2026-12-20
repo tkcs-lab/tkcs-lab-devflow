@@ -18,6 +18,8 @@ from tld.plan import manifest, summary
 MAX_CANDIDATE = 512_000
 APPROVAL_SECONDS = 24 * 60 * 60
 VERSION = 1
+PLAN_FILE_VERSION = 2
+SUPPORTED = (1, 2)
 NEVER = (".git", ".git/**", ".mcp.json", ".claude/settings*.json", ".claude/hooks/**",
          ".opencode/**", "opencode.json", "opencode.jsonc")
 
@@ -116,7 +118,8 @@ def validate(candidate, profile, binding, tracked, guarded):
         raise Invalid("place the YAML manifest immediately under its heading")
     try:
         data = yaml.load(manifest.extract_manifest(plan), Loader=ManifestLoader)
-        errors, warnings = manifest.validate(data, profile, plan_dir=profile["docs"]["plan_dir"].rstrip("/"))
+        errors, warnings = manifest.validate(data, profile, plan_dir=profile["docs"]["plan_dir"].rstrip("/"),
+                                           tracked=frozenset(tracked))
     except (yaml.YAMLError, TypeError, RecursionError, ValueError) as error:
         raise Invalid("manifest YAML is invalid") from error
     if errors:
@@ -227,8 +230,19 @@ def verify_seal(envelope, key):
     return record
 
 
+def known(record):
+    """Reject a record version this tld does not know, or a `source` that does not fit its version."""
+    version = record.get("version")
+    if (isinstance(version, bool) or version not in SUPPORTED
+            or (version == VERSION and "source" in record)
+            or (version == PLAN_FILE_VERSION and record.get("source") != "plan-file")):
+        raise Invalid(f"approval record version {version} is not supported (1, 2): "
+                      "approval evidence is unauthenticated")
+
+
 def authenticated(record, binding, now):
-    if (record["version"] != VERSION or record["decision"] != "approved" or record["binding"] != binding
+    known(record)
+    if (record["decision"] != "approved" or record["binding"] != binding
             or not record["approved_at"] <= now < record["approved_at"] + APPROVAL_SECONDS
             or record["digest"] != digest(record["candidate"])):
         raise Invalid("approval is stale, expired or bound to different content or context")
