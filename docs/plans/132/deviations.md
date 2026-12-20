@@ -36,7 +36,8 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p7-retire
 
-- pending
+- worker: none reported in the doorbell; the worker's security rounds fixed a dropped spec sentence, a case-sensitive test and doc inaccuracies (the challenge digest is the candidate SHA-256); the last security review hit the usage limit mid-run and was not re-run after the final doc commit
+- review: diff inside touches, no code changed; spec validate 14 passed; after merge the fast checks showed two unrelated flakes (test_board_server connection cap under load, test_board_report slots) that passed on re-run; -k plan_contract 172 passed
 
 ## Final review
 
