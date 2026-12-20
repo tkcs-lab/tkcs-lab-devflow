@@ -81,9 +81,10 @@ class GitHub(Remote):
             output(self.git_argv("push", "--no-follow-tags", "--recurse-submodules=no", self.url, refspec),
                    cwd=self.project, env=self.env, timeout=60)
             return
-        if subprocess.run(["git", "-C", str(self.project), "merge-base", "--is-ancestor", self.expected, head],
-                          capture_output=True, stdin=subprocess.DEVNULL, timeout=30).returncode:
-            raise Blocked("the publication head does not descend from the approved plan commit")
+        try:
+            output(self.git_argv("merge-base", "--is-ancestor", self.expected, head), cwd=self.project, env=self.env)
+        except GitFailed:
+            raise Blocked("the publication head does not descend from the approved plan commit") from None
         lease = f"--force-with-lease=refs/heads/{self.scope.branch}:{self.expected}"
         try:
             output(self.git_argv("push", "--no-follow-tags", "--recurse-submodules=no", lease, self.url, refspec),
