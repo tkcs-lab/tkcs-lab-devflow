@@ -347,6 +347,28 @@ def test_plan_contract_scopes_v2_uses_explicit_lists(vm):
     assert vm.derive_scopes(m)["p2-api"] == {"edit": ["src/api.py"], "read": ["src/core.py"]}
 
 
+def test_plan_contract_scopes_cli_reads_plan_dir_from_profile(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "user.email", "t@example.com")
+    _git(repo, "config", "user.name", "t")
+    (repo / "present.md").write_text("x\n")
+    _git(repo, "add", "present.md")
+    _git(repo, "commit", "-q", "-m", "base")
+    m = v1_plan([{"id": "p1-a", "touches": ["src/a.py"], "brief": "Read first: notes/demo/plan.md, present.md\ndo it"}])
+    plan = write_plan(tmp_path, m)
+    other = tmp_path / "other.yaml"
+    other.write_text("docs:\n  plan_dir: notes\n")
+    with_profile = scopes_cli(plan, "--base", "main", "--profile", str(other), cwd=repo)
+    assert with_profile.returncode == 0, with_profile.stderr
+    assert json.loads(with_profile.stdout)["p1-a"]["read"] == ["notes/demo/plan.md", "present.md"]
+    default = scopes_cli(plan, "--base", "main", cwd=repo)
+    assert json.loads(default.stdout)["p1-a"]["read"] == ["present.md"]
+    bad = scopes_cli(plan, "--profile", str(tmp_path / "missing.yaml"))
+    assert bad.returncode == 1 and "cannot read the profile" in bad.stderr
+
+
 def test_plan_contract_scopes_v2_missing_list_raises(vm):
     m = v2()
     del m["phases"][0]["edit"]

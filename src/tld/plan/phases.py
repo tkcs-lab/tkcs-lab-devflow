@@ -404,6 +404,20 @@ def tracked_paths(base: str, repo: str | None) -> frozenset[str]:
         raise PlanError(str(exc)) from None
 
 
+def scopes_plan_dir(profile_path: str | None) -> str:
+    """The profile's `docs.plan_dir` (as the controller uses it), `docs/plans` when the default profile is absent."""
+    path = Path(profile_path or ".tld/toolkit.yaml")
+    if profile_path is None and not path.is_file():
+        return "docs/plans"
+    try:
+        profile = yaml.safe_load(path.read_text())
+    except (OSError, UnicodeError, yaml.YAMLError):
+        raise PlanError(f"cannot read the profile '{path}'") from None
+    docs = profile.get("docs") if isinstance(profile, dict) else None
+    plan_dir = docs.get("plan_dir") if isinstance(docs, dict) else None
+    return str(plan_dir).rstrip("/") if plan_dir else "docs/plans"
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="tld plan", description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -433,6 +447,8 @@ def main(argv: list[str] | None = None) -> int:
     sc.add_argument("plan")
     sc.add_argument("--base", help="a commit: a `Read first:` path must exist at it (or be edited by an earlier phase)")
     sc.add_argument("--repo", help="the checkout to run git in (default: the current directory)")
+    sc.add_argument("--profile", help="the profile whose docs.plan_dir names the plan directory (default: "
+                                      ".tld/toolkit.yaml when it exists, else docs/plans)")
     args = ap.parse_args(argv)
     try:
         if args.cmd == "check-url":
@@ -457,7 +473,7 @@ def main(argv: list[str] | None = None) -> int:
             manifest = load_manifest(args.plan)
             tracked = tracked_paths(args.base, args.repo) if args.base is not None else None
             try:
-                print(json.dumps(vm.derive_scopes(manifest, tracked), indent=2))
+                print(json.dumps(vm.derive_scopes(manifest, tracked, plan_dir=scopes_plan_dir(args.profile)), indent=2))
             except ValueError as exc:
                 raise PlanError(str(exc)) from None
         else:
