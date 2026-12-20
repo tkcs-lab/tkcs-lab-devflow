@@ -4,7 +4,7 @@ from pathlib import Path
 
 import tld
 
-CONTENT = {"roles": "roles", "checklists": "checklists", "stacks": "stacks", "playbooks": "playbooks"}
+CONTENT = {"roles": "roles", "checklists": "checklists", "stacks": "stacks", "playbooks": "playbooks", "opencode": "adapters/opencode/assets"}
 
 
 class SourceError(Exception):
