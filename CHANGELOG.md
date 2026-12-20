@@ -15,7 +15,8 @@ entry of the released version at the top of the GitHub release, above the list o
 - A Linux installer for the OpenCode 1.19.6 foundation, with read-only Plan and Build, a local Bifrost sample, and a runtime compatibility matrix.
 - `/tld:open <what to do>` opens the plan gate for the session without a plan, for an operational or one-off task (a branch delete through git-ops, a clone, an issue). The hook cannot tell a typed prompt from a scheduled task's stored prompt, so the rule is "a prompt that starts with `/tld:open`". The runtime map has a `gh api` (REST) form for each GitHub action, for sessions without the GitHub MCP tools (#115).
 - `tld ops docs-index guide` writes a short reading guide into the entry file from the profile (which source answers which question, what to skip); docs init writes it, a plan's last phase adds it, docs tidy refreshes it, and `tld ops docs-index check` warns when it is out of date (#94).
-- `tld plan scopes PLAN [--base REF]` prints the literal edit and read scopes of every phase as JSON, and `tld plan check-commands` also lists the commands of the phases' `verify` entries (a `cwd` other than `.` is always unknown).
+- Plan manifest version 2: per-phase `edit`, `read` and `verify` entries, validation messages for malformed plans, `tld plan scopes` to derive the literal scopes, and phase `verify` commands in `tld plan check-commands`. Version 1 plans are unchanged (#132).
+- A Claude plan can be approved for the local controller (`plan.py --approve-plan`): the approval binds the plan commit, its manifest and the base, and `implement.py` starts from that commit without a hand-written scopes file (#132).
 
 ### Changed
 

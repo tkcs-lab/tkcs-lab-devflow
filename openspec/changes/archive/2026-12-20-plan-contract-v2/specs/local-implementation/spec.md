@@ -2,7 +2,7 @@
 
 ### Requirement: Trusted implementation entry
 
-The controller SHALL accept only a current authenticated local planning approval bound to the repository, exact base, default branch, resolved profile, intended feature branch and plan bundle. It SHALL bind worker edit paths to literal paths inside the approved scopes and apply Phase 4 protections to all imports. Manual-before and phase gates SHALL require explicit attended confirmation. A plan-file approval is accepted only under the requirements Plan-file approval and Start from the approved plan commit.
+The controller SHALL accept only a current authenticated local planning approval bound to the repository, exact base, default branch, resolved profile, intended feature branch and plan bundle. It SHALL bind worker edit paths to literal paths inside the approved scopes and apply Phase 4 protections to all imports. Manual-before and phase gates SHALL require explicit attended confirmation.
 
 #### Scenario: Modified approval or unsupported policy
 
@@ -57,7 +57,7 @@ The controller SHALL, for a plan-file approval without a scope file, use the sco
 - **THEN** it behaves as before this change and no scope derivation runs for a version 1 record
 
 ### Requirement: Start from the approved plan commit
-The controller SHALL, for a plan-file approval, start the feature branch from a child of the approved plan commit, SHALL refuse a plan commit that adds a file outside the plan and its approved change bundle, and SHALL accept an existing remote feature branch only when it equals that plan commit.
+The controller SHALL, for a plan-file approval, start the feature branch from a child of the approved plan commit, SHALL refuse a plan commit that adds a file outside the plan and its approved change bundle (the bundle may hold `openspec/changes/<slug>/.openspec.yaml`), and SHALL accept an existing remote feature branch only when it equals that plan commit.
 
 #### Scenario: Remote branch moved
 - **WHEN** the remote feature branch no longer equals the approved plan commit
@@ -94,7 +94,7 @@ The controller SHALL run the `verify` entries of a phase after it integrates the
 - **THEN** the entry fails even when a reported code equals `expect_exit`, and a runner that fails by itself with a code equal to `expect_exit` does not pass it
 
 ### Requirement: Verification workspace and commands
-The controller SHALL run a verification command only in a working directory that resolves to a directory inside the verification workspace with no symlink in its path, and SHALL run only commands that are trusted or confirmed by the operator, exactly as listed.
+The controller SHALL run a verification command only in a working directory that resolves to a directory inside the verification workspace with no symlink in its path, and SHALL run only commands that are trusted or confirmed by the operator, exactly as listed, and SHALL refuse an `expect_exit` that is not an integer from 0 to 125.
 
 #### Scenario: Working directory outside the workspace
 - **WHEN** a verification `cwd` is a symlink, has a symlinked component, or resolves outside the workspace

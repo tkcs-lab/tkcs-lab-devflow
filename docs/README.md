@@ -59,3 +59,4 @@ Plans (`<n>/plan.md`) and `deviations.md` are kept history, transient and not li
 
 - [reference/profile-reference.md](reference/profile-reference.md) - every .tld/toolkit.yaml key, the built-in defaults, the base and command entries; read when adding or changing a profile key.
 - [reference/cli.md](reference/cli.md) - the `tld` command line: every command (including `tld migrate`), its module, and the old script each one replaces; read when calling or adding a toolkit command.
+- [reference/plan-contract.md](reference/plan-contract.md) - manifest version 2, scope derivation, phase verify entries, the plan-file approval and the three versions; read when writing, validating or approving a plan.

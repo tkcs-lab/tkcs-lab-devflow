@@ -16,7 +16,7 @@ The system SHALL read the optional top-level `manifest_version` as an integer, t
 - **THEN** an error says the key needs `manifest_version: 2`
 
 ### Requirement: Literal edit and read lists
-The system SHALL, in a version 2 manifest, require each entry of a phase's `edit` and `read` lists to be a literal repository path (no wildcard, no trailing slash, no `..`, not absolute) and every `edit` entry to be named by one of the phase's `touches` entries.
+The system SHALL, in a version 2 manifest, require each entry of a phase's `edit` and `read` lists to be a literal repository path (no wildcard, no non-printable character, no trailing slash, no `..`, not absolute) and every `edit` entry to be named by one of the phase's `touches` entries.
 
 #### Scenario: Edit outside touches
 - **WHEN** an `edit` entry is not named by any `touches` entry of its phase
@@ -57,7 +57,7 @@ The system SHALL, when a base commit is given, require every `read` entry of a v
 - **THEN** a warning says the controller will serialize them and validation still passes
 
 ### Requirement: Mechanical acceptance
-The system SHALL, in a version 2 manifest, require every phase to have a non-empty `verify` list whose entries are mappings with a non-empty single-line `run` command, an optional relative `cwd` inside the repository (default `.`) and an optional integer `expect_exit` from 0 to 125 (default 0), and SHALL reject unknown keys in an entry and the `dispatch` form.
+The system SHALL, in a version 2 manifest, require every phase to have a non-empty `verify` list whose entries are mappings with a non-empty single-line `run` command, an optional `cwd` (default `.`) that is a relative literal path inside the repository without `$`, backtick or `~` and an optional integer `expect_exit` from 0 to 125 (default 0), and SHALL reject unknown keys in an entry and the `dispatch` form.
 
 #### Scenario: Missing verify
 - **WHEN** a version 2 phase has no `verify` entry
