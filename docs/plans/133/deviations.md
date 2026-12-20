@@ -20,7 +20,8 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p4-meta-lock
 
-- pending
+- worker: meta.py imports assets.OWNED (stricter than plan 3.3) with extra negative path cases; reason texts for empty or non-object files and some file-level failures worded by the worker because 3.3 gives none; schema must be a real int
+- review: diff reviewed: inside touches, no protected paths; full suite green after merge
 
 ## p5-apply
 
