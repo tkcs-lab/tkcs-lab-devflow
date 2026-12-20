@@ -422,7 +422,7 @@ def _mkdirs(target: Path, rels) -> None:
             continue
         check_parents(target, d)
         try:
-            os.mkdir(target / d)
+            os.mkdir(target / d, 0o700)
         except FileExistsError:
             continue
         _changed()

@@ -696,3 +696,20 @@ def test_install_tree_front_matter_name_rejects_a_file_swapped_after_lstat(tmp_p
     os.mkfifo(skill)
     _stale_lstat(monkeypatch, skill, os.lstat(tmp_path / "other"))
     assert tree._front_matter_name(skill) is False
+
+
+def test_install_tree_new_folder_is_never_group_or_world_writable_under_umask_zero(target, monkeypatch):
+    real_mkdir, seen = os.mkdir, []
+
+    def spy(path, mode=0o777, *a, **k):
+        real_mkdir(path, mode, *a, **k)
+        seen.append((Path(path).name, stat.S_IMODE(os.stat(path).st_mode)))
+
+    monkeypatch.setattr(os, "mkdir", spy)
+    old = os.umask(0)
+    try:
+        tree.apply(target, UP1, "1.0.0")
+    finally:
+        os.umask(old)
+    assert ("tld-a", 0o700) in seen and all(mode == 0o700 for _, mode in seen)
+    assert stat.S_IMODE(os.stat(target / "skills/tld-a").st_mode) == 0o755
