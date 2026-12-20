@@ -42,6 +42,8 @@ Proposal:
 - Interpreter: the wrapper `exec`s an explicit interpreter from `TLD_PYTHON`, so a restricted PATH works. The eleven baseline failures (agent-reported, cause unverified here) are handled by making those tests call `sys.executable` once the cause is confirmed.
 - Asset discovery paths in 2.5.1 are partly unverified: skills are proven by the existing orchestration skill; agents and commands paths are probe P1. No live infrastructure change without a separate approval.
 
+Built (#133): the command is `tld install opencode apply|check|remove` with a flat layout, a manifest, a journal and host apply by the administrator (no stage directory, no versioned folders); the tests use a `python3` shim instead of `sys.executable` (plan section 3.9); and the deployment runs OpenCode 2.6.4. The runbook is [the native install guide](../guides/opencode-native-install.md).
+
 ## 3. Telemetry contract
 
 Purpose: a workflow timeline in Grafana and the Board, never authorization or durable truth. A helper, `tkcs_workflow.py`, is already deployed with its own input contract. That contract is not in this repository and was not available to this review (unverified), so this document defines no exporter. It defines the facts the controller can record in a local journal and requires that the deployed helper stays the only exporter: no second OTLP client, no duplicate spans. Producer: the controller and the native driver append to `telemetry.jsonl` beside the ledger before any helper call (`tld.telemetry`, proposed, standard library); workers and sessions emit no workflow events. The field and event names below are provisional: where the helper's contract names a field, event or attribute differently, the helper's contract wins and this table is mapped to it.
@@ -86,7 +88,7 @@ Migration (separately approved, not part of any package): inspect the present de
 | G3 | none | owner-run, read-only, just before the 3a driver | evidence note for P3 (resume with `-s` after a server restart) and P4 (abort and stall behaviour of `run`; whether `session export` shows a completed session after a hung CLI) | gates the 3a driver and resume |
 | G4 | none | owner-run, read-only, only if trace propagation is wanted | evidence note for P7: the gateway log carries the session id and a trace header is forwarded or not | gates trace propagation only, not 3b |
 | WP1 | #132 R4.1 | approval only | manifest v2, `tld plan scopes`, approval source, validator | tests pass for both runtimes and the small route; no runtime dependency, can start at approval |
-| WP2 | #133 R4.2 | G1 | stage, install, check, uninstall, wrapper interpreter, PATH test fix | the collision, check and uninstall cases pass; PATH tests call `sys.executable` |
+| WP2 | #133 R4.2 | G1 | apply, check, remove, wheel content, PATH test shim | the collision, check, recovery and remove cases pass; hook tests pass without python3 on PATH |
 | WP3 | #134 R4.3 | 3a: WP1 interface, WP2, G2, G3; 3b: 3a | 3a seam, worktree provisioning, native driver, invariants, execution, resume of interrupted runs; 3b correction rounds, exact-revision review and cloud authorization, telemetry emitter, exporter-outage tests | acceptance in [section 6](#134) |
 | WP4 | #135 R4.4 | 4a: none; 4b: 3a and the relocation | 4a inspection, backup and relocation runbook; 4b reporting, session link field, gate channels | 4a independent, can start at approval; 4b outage test and older board behaviour pass |
 | WP5 | #136 R4.5 | WP1 to WP4 | one real task chosen by the owner, with the ma1 reading-guide check, an evidence checklist (plan and approval revision, session ids, task outcomes, verification and review evidence, CI, owner decisions), a correlated timeline or named gaps, retirement criteria for the Lean Harness and `tkcs-orchestrate` | the owner accepts the evidence |
@@ -112,7 +114,7 @@ P5 (HTTP event stream, worktree routes and interrupt on 2.5.1) has no gate: it i
 - Proposed revised scope:
   - `tld install opencode` with `--stage`, `--check` and uninstall, namespaced `tld-*` assets and `tld-assets.json`;
   - wrapper uses `TLD_PYTHON`; the PATH test fix.
-- Acceptance changes: added: gate G1 (P1) recorded before implementation; atomicity and rollback assumptions stated and tested as far as the platform allows; the eleven baseline failures (agent-reported) fixed through `sys.executable` once the cause is confirmed (an explicit item); collision stop and versioned upgrade tested. Removed: any edit of OpenCode configuration.
+- Acceptance changes: added: gate G1 (P1) recorded before live acceptance; collision stop, interrupted-apply recovery and upgrade tested; the PATH tests pass through a python3 shim (plan section 3.9). Removed: any edit of OpenCode configuration.
 - Dependencies: G1.
 
 ### #134
