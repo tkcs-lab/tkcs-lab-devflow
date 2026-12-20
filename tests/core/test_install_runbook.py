@@ -104,3 +104,8 @@ def test_install_runbook_recoveries_are_two_subsections_with_preconditions():
     for text in parts[2::2]:
         assert "Precondition" in text
     assert "mv " in parts[2] and "test -f" in parts[4]
+
+
+def test_architecture_doc_marks_the_old_install_design_as_superseded():
+    text = (ROOT / "docs" / "architecture" / "opencode-native-delivery.md").read_text()
+    assert text.count('superseded by "Built (#133)"') >= 3 and "Built (#133):" in text

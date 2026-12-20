@@ -32,7 +32,7 @@ The lightweight route is unchanged: a small scope stays a single-session prompt 
 
 Existing facts: `deploy/install.sh` installs a checksum-verified wheel with an explicit `TLD_PYTHON`, a versioned venv and a `tld` symlink, keeps the previous version, has modes cli, board and uninstall only, and installs no OpenCode asset (`deploy/install.sh:7-14`, `deploy/install.sh:90-91`). The OpenCode adapter has its own installer run from a checkout (`adapters/opencode/install.py:21`). The accepted environment uses administrator-provisioned read-only configuration (R3 baseline, agent-reported). The namespaced `tkcs-orchestrate` skill is the precedent for coexisting without touching existing assets.
 
-Proposal:
+Proposal (superseded by "Built (#133)" below wherever they differ: `--stage DIR`, `--check`, the stage directory, versioned upgrade and the `TLD_PYTHON` wrapper were not built):
 
 - `tld install opencode --stage DIR` (proposed syntax, not an existing command) builds, from the installed wheel, a stage directory with namespaced `tld-*` assets only (skills, agents, commands, a policies fragment that never replaces configuration) and `tld-assets.json` `{version, files: path to sha256}`.
 - The administrator copies the stage into the read-only configuration tree with a collision check: an existing differing file stops the copy and is never overwritten.
@@ -112,8 +112,8 @@ P5 (HTTP event stream, worktree routes and interrupt on 2.5.1) has no gate: it i
 
 - Findings: as [section 2](#2-installation-r42); nothing else is new.
 - Proposed revised scope:
-  - `tld install opencode` with `--stage`, `--check` and uninstall, namespaced `tld-*` assets and `tld-assets.json`;
-  - wrapper uses `TLD_PYTHON`; the PATH test fix.
+  - `tld install opencode` with `--stage`, `--check` and uninstall, namespaced `tld-*` assets and `tld-assets.json` (superseded by "Built (#133)": built as `apply|check|remove`);
+  - wrapper uses `TLD_PYTHON`; the PATH test fix (superseded by "Built (#133)": the tests use a `python3` shim).
 - Acceptance changes: added: gate G1 (P1) recorded before live acceptance; collision stop, interrupted-apply recovery and upgrade tested; the PATH tests pass through a python3 shim (plan section 3.9). Removed: any edit of OpenCode configuration.
 - Dependencies: G1.
 
