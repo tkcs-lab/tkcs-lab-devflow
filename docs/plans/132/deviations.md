@@ -10,7 +10,9 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p2-scopes-and-trust
 
-- pending
+- worker: read_first_paths strips only trailing dot/semicolon and wrapping quotes, so dotted paths such as .tld/x stay intact; the check_commands dedupe never lets a verify_after_merge string hide a phase entry that has a cwd; verify_key counts a present cwd key; tracked_paths passes --end-of-options (hardening after security review); one extra test added
+- worker: the worker also added a CHANGELOG line under Unreleased (outside touches, changelog is always ignored by the scope check); the security role was not rerun after the hardening commit (non-blocking findings only); derive_scopes does not re-check literal_path and relies on validate
+- review: diff reviewed: inside touches plus changelog, no protected path; fast checks green after merge
 
 ## p3-approval-v2
 
