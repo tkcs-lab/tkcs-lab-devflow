@@ -198,6 +198,21 @@ def _current(target: Path, rel: str):
     return "file", h.hexdigest()
 
 
+def read_regular(path: Path, limit: int = 1 << 20) -> bytes | None:
+    """The first `limit` bytes of a regular file (never through a link or into a FIFO), else None."""
+    try:
+        before = os.lstat(path)
+        if not stat.S_ISREG(before.st_mode):
+            return None
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as f:
+            if not _same_regular_file(f.fileno(), before):
+                return None
+            return f.read(limit)
+    except OSError:
+        return None
+
+
 def _front_matter_name(path: Path) -> bool:
     try:
         before = os.lstat(path)

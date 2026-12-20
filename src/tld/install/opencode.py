@@ -55,13 +55,13 @@ def _dry_run(target: Path, files: dict, version: str, allow_downgrade: bool) -> 
     for path in plan.write:
         if not path.startswith("agents/"):
             continue
-        try:
-            old = (target / path).read_bytes().decode("utf-8", "replace").splitlines()
-        except OSError:
+        raw = tree.read_regular(target / path)
+        if raw is None:
             continue
+        old = raw.decode("utf-8", "replace").splitlines()
         new = files[path].decode("utf-8", "replace").splitlines()
         for line in difflib.unified_diff(old, new, f"a/{path}", f"b/{path}", lineterm=""):
-            print(line)
+            print(tree._safe(line))
     print(
         f"{P}dry run: {len(plan.write)} to write, {len(plan.unchanged)} unchanged, "
         f"{len(plan.remove)} to remove; nothing was written"

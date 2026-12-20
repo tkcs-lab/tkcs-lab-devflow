@@ -274,3 +274,30 @@ def test_install_cli_refusal_before_any_change_still_says_nothing_written(target
     (target / "agents").mkdir(exist_ok=True)
     (target / AGENT).write_bytes(b"mine\n")
     assert apply(capsys, target)[2].endswith(f"{P}nothing was written\n")
+
+
+def _installed_with_old_agent(target, capsys, old):
+    apply(capsys, target)
+    (target / AGENT).write_bytes(old)
+    (target / assets.MANIFEST).write_bytes(assets.dump(assets.manifest("0.0.1", {**FILES, AGENT: old})))
+
+
+def test_install_cli_dry_run_diff_escapes_control_characters(target, capsys):
+    _installed_with_old_agent(target, capsys, b"old \x1b[31mred\x1b[0m line\rcarriage\n")
+    rc, out, err = apply(capsys, target, "--dry-run")
+    assert rc == 0 and "\x1b" not in out and "\r" not in out
+    assert "-old \\x1b[31mred\\x1b[0m line" in out
+
+
+def test_install_cli_dry_run_does_not_read_through_a_link_or_a_fifo(target, capsys, tmp_path):
+    _installed_with_old_agent(target, capsys, b"old\n")
+    secret = tmp_path / "secret.md"
+    secret.write_bytes(b"TOP-SECRET-LINE\n")
+    (target / AGENT).unlink()
+    (target / AGENT).symlink_to(secret)
+    rc, out, err = apply(capsys, target, "--dry-run")
+    assert "TOP-SECRET-LINE" not in out + err
+    (target / AGENT).unlink()
+    os.mkfifo(target / AGENT)
+    rc, out, err = apply(capsys, target, "--dry-run")
+    assert "TOP-SECRET-LINE" not in out + err

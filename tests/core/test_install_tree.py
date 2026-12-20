@@ -713,3 +713,12 @@ def test_install_tree_new_folder_is_never_group_or_world_writable_under_umask_ze
         os.umask(old)
     assert ("tld-a", 0o700) in seen and all(mode == 0o700 for _, mode in seen)
     assert stat.S_IMODE(os.stat(target / "skills/tld-a").st_mode) == 0o755
+
+
+def test_install_tree_read_regular_refuses_links_fifos_and_caps_the_read(tmp_path):
+    (tmp_path / "f").write_bytes(b"abcdef")
+    os.symlink(tmp_path / "f", tmp_path / "l")
+    os.mkfifo(tmp_path / "p")
+    assert tree.read_regular(tmp_path / "f") == b"abcdef"
+    assert tree.read_regular(tmp_path / "f", limit=3) == b"abc"
+    assert [tree.read_regular(tmp_path / n) for n in ("l", "p", "d", "missing")] == [None] * 4
