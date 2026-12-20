@@ -346,7 +346,7 @@ def test_install_remove_interrupted(target, tmp_path):
     assert sorted(res.removed) == sorted(V1) and res.kept == []
     assert not (target / assets.MANIFEST).exists() and not (target / assets.LOCK).exists()
     assert not list(target.rglob("tld-*"))
-    assert state.remove.__name__ == "remove"
+    assert res.left_in_place == []
     with pytest.raises(tree.TargetError, match="not installed"):
         state.remove(target)
 
