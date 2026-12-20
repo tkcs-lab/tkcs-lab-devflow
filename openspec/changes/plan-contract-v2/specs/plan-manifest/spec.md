@@ -30,6 +30,21 @@ The system SHALL, in a version 2 manifest, require each entry of a phase's `edit
 - **WHEN** two phases without a dependency path between them edit the same file
 - **THEN** the existing overlap error names both phases and the exit code is 1
 
+### Requirement: Explicit edit and read lists
+The system SHALL require every phase of a version 2 manifest to give an `edit` list and a `read` list, SHALL accept an empty `read` list, and SHALL accept an empty `edit` list only in the retirement phase (the last phase of a plan with `spec_change` or `sysml_change`). It SHALL NOT default either list in version 2.
+
+#### Scenario: Missing edit list
+- **WHEN** a version 2 phase has no `edit` key
+- **THEN** an error `phase '<id>': manifest_version 2 needs an edit list` is reported
+
+#### Scenario: Missing read list
+- **WHEN** a version 2 phase has no `read` key
+- **THEN** an error `phase '<id>': manifest_version 2 needs a read list (it may be empty)` is reported
+
+#### Scenario: Empty read list
+- **WHEN** a version 2 phase has `read: []`
+- **THEN** validation accepts it
+
 ### Requirement: Existing read files and read-write hazards
 The system SHALL, when a base commit is given, require every `read` entry of a version 2 phase to exist at the base or to be edited by a phase the reading phase depends on, and SHALL warn when two phases without a dependency path between them are such that one reads a path the other edits.
 
@@ -61,16 +76,20 @@ The system SHALL, in a version 2 manifest, require every phase to have a non-emp
 - **THEN** an error `phase '<id>': verify[<i>] cwd must be a relative path inside the repository` is reported
 
 ### Requirement: Derive phase scopes
-The system SHALL, for `tld plan scopes PLAN [--base REF]`, print a JSON object that maps each phase id to its sorted, unique, literal `edit` and `read` path lists, taking `edit` from the phase's `edit` list or else from its `touches` when all are literal paths, and `read` from the phase's `read` list or else from the literal paths of its `Read first:` line, without the paths the phase edits.
+The system SHALL, for `tld plan scopes PLAN [--base REF]`, print a JSON object that maps each phase id to its sorted, unique, literal `edit` and `read` lists. For a version 2 manifest the lists are the phase's own lists. For a version 1 manifest `edit` is the literal `touches` and `read` the literal paths of the `Read first:` line, as before.
+
+#### Scenario: Version 2 explicit lists
+- **WHEN** a version 2 phase has an `edit` list narrower than its `touches` and a `Read first:` line
+- **THEN** its derived lists are exactly its `edit` and `read` lists
 
 #### Scenario: Literal touches
-- **WHEN** a phase has only literal `touches` and no `edit` list
+- **WHEN** a version 1 phase has only literal `touches`
 - **THEN** its derived `edit` list equals its `touches` entries, sorted
 
 #### Scenario: Touches with a glob and no edit list
-- **WHEN** a phase has a glob in `touches` and no `edit` list and is not the retirement phase of a spec or architecture change
-- **THEN** the command fails with `phase '<id>': touches '<entry>' is not a literal path; list the files in edit` and exits 1
+- **WHEN** a version 1 phase has a glob in `touches` and is not the retirement phase of a spec or architecture change
+- **THEN** the command fails with `phase '<id>': touches '<entry>' is not a literal path; use --scopes or rewrite the plan as manifest_version 2` and exits 1
 
 #### Scenario: Read first line
-- **WHEN** a phase has no `read` list and its brief starts with `Read first:` and names repository files
+- **WHEN** a version 1 phase's brief starts with `Read first:` and names repository files
 - **THEN** its derived `read` list holds those files that exist at the base

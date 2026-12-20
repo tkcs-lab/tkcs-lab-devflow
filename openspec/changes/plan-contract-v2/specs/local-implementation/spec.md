@@ -42,18 +42,22 @@ The system SHALL create a plan-file approval only after the operator types the d
 - **THEN** no record is written
 
 ### Requirement: Derived phase scopes
-The controller SHALL, when no scope file is given, use the scopes that `tld plan scopes` derives from the approved manifest at the approved base, SHALL apply to them the same checks as to a given scope file, and SHALL refuse a scope file for a plan-file approval unless it equals the derived scopes.
+The controller SHALL, for a plan-file approval without a scope file, use the scopes that `tld plan scopes` derives from the approved manifest and apply to them the checks of a given scope file. For a version 2 manifest it SHALL refuse a scope file that differs from the derived scopes. It SHALL keep requiring and using a supplied scope file for a version 1 approval record, and for a version 1 manifest.
 
 #### Scenario: No scope file
 - **WHEN** the controller runs without a scope file for a version 2 plan
 - **THEN** each phase receives its derived edit and read lists and an edit outside its `touches` is refused
 
 #### Scenario: Different scope file for a plan-file approval
-- **WHEN** a scope file differs from the derived scopes of a plan-file approval
+- **WHEN** a scope file differs from the derived scopes of a version 2 plan-file approval
 - **THEN** the controller stops before any worker starts
 
+#### Scenario: Version 1 route with manual scopes
+- **WHEN** a version 1 approval record, or a version 1 plan with glob `touches`, runs with a supplied scope file
+- **THEN** it behaves as before this change and no scope derivation runs for a version 1 record
+
 ### Requirement: Start from the approved plan commit
-The controller SHALL, for a plan-file approval, start the feature branch from a child of the approved plan commit, SHALL refuse a plan commit that adds a file outside the plan and its approved change bundle, SHALL accept an existing remote feature branch only when it equals that plan commit, and SHALL publish by fast-forward from it.
+The controller SHALL, for a plan-file approval, start the feature branch from a child of the approved plan commit, SHALL refuse a plan commit that adds a file outside the plan and its approved change bundle, and SHALL accept an existing remote feature branch only when it equals that plan commit.
 
 #### Scenario: Remote branch moved
 - **WHEN** the remote feature branch no longer equals the approved plan commit
@@ -63,13 +67,39 @@ The controller SHALL, for a plan-file approval, start the feature branch from a 
 - **WHEN** the plan commit adds a file outside the plan and its approved change bundle
 - **THEN** the controller stops before any worker starts
 
+### Requirement: Publication by compare-and-swap
+The controller SHALL publish a plan-file approval only as a fast-forward of the approved plan commit that git accepts only while the remote feature branch still equals that commit, and SHALL leave a changed remote branch as it found it.
+
 #### Scenario: Publish from the plan commit
 - **WHEN** the remote branch equals the plan commit and the run verifies
 - **THEN** the controller pushes a fast-forward of that commit and opens one pull request
 
+#### Scenario: Remote branch moved between inspection and push
+- **WHEN** the remote feature branch becomes another commit, a descendant, an ancestor or is deleted after the last inspection and before the push
+- **THEN** the push is refused, the remote branch is left as it was, and no pull request is opened
+
+#### Scenario: Head not descending from the plan commit
+- **WHEN** the head to publish does not descend from the approved plan commit
+- **THEN** no push is attempted
+
 ### Requirement: Phase verify entries
-The controller SHALL run the `verify` entries of a phase after it integrates the phase, SHALL treat an exit code equal to `expect_exit` as a pass and any other exit as a failure, and SHALL never run an unknown command that the operator did not confirm.
+The controller SHALL run the `verify` entries of a phase after it integrates the phase. An entry passes only when its command itself exits normally with a code equal to `expect_exit`; a timeout, cancellation, kill by signal, runner failure or changed inputs fails it whatever `expect_exit` says.
 
 #### Scenario: Phase verify entries
 - **WHEN** a phase has `verify` entries
-- **THEN** a command that exits with a code other than `expect_exit` fails the phase, and an unconfirmed unknown command is never run
+- **THEN** a command that exits with a code other than `expect_exit` fails the phase
+
+#### Scenario: Runner failure never matches expect_exit
+- **WHEN** a command is timed out, cancelled, killed by a signal or fails in the runner
+- **THEN** the entry fails even when a reported code equals `expect_exit`, and a runner that fails by itself with a code equal to `expect_exit` does not pass it
+
+### Requirement: Verification workspace and commands
+The controller SHALL run a verification command only in a working directory that resolves to a directory inside the verification workspace with no symlink in its path, and SHALL run only commands that are trusted or confirmed by the operator, exactly as listed.
+
+#### Scenario: Working directory outside the workspace
+- **WHEN** a verification `cwd` is a symlink, has a symlinked component, or resolves outside the workspace
+- **THEN** the controller refuses it and the command never starts
+
+#### Scenario: Executed commands equal the approved commands
+- **WHEN** a phase verifies
+- **THEN** the commands that run are exactly the trusted ones and the confirmed ones, and an unconfirmed unknown command, or a listed command altered in text or `cwd`, never runs
