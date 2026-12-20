@@ -10,7 +10,8 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p2-test-path
 
-- pending
+- worker: plan says 23 shim tests; the checkout has 33 because hook_cases.yaml holds 31 cases not 21, so the matching-rule test asserts 33
+- retry: worker was blocked on the stale count; orchestrator told it to assert the observed count
 
 ## p3-assets
 
