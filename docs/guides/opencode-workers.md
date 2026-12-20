@@ -23,6 +23,7 @@ the model locally with upstream fallback disabled.
    plan bundle. The checkout and its index stay in place. The returned job is based on the new
    controller commit. The controller stops for an occupied branch, unresolved dependencies,
    manual-before steps, an active central board, a steward policy or a spec or SysML retirement phase.
+   A plan-file approval (record version 2) is not accepted here; use `adapters/opencode/implement.py`.
 2. Use `with Controller(repository, runtime, runner, parallelism=2) as controller:` with the returned
    repository and the checked runtime. Call `controller.implement(job, toolkit / "roles", edit_scopes=...)`
    for the worker, applicable implementation-phase roles and trusted fast checks. Supply an explicit
@@ -73,6 +74,10 @@ object. Reject unknown modes or unsupported limits.
 | `worker` | Disposable snapshot with native edit permissions for the assigned paths. Deny execution of repository code. | Forward only the supplied loopback relay port. |
 | `worker-review` | Disposable snapshot mounted read-only. Deny execution of repository code. | Forward only the supplied loopback relay port. |
 | `worker-verify` | Disposable copy with preinstalled trusted dependencies and the supplied command in its selected working directory. | Deny all networking and host sockets. |
+
+In `worker-verify` mode, files the command writes under the home directory stay readable by the controller
+at the same path after the runner returns. The controller reads an exit-code marker there for a non-zero
+`expect_exit`; a runner without it makes such entries fail, never pass.
 
 Give each invocation a separate process containment unit, filesystem view and writable runtime home.
 Expose only its project and home as writable where allowed. Expose trusted executable dependencies and

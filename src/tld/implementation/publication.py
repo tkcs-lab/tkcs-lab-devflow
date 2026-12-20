@@ -96,6 +96,7 @@ def publish(ledger, remote, reviewers, *, title=None, body=None, authorize=None,
         raise Blocked("the publication identity cannot be a human reviewer")
     head = data["head"]
     details = data["publication"]
+    expected = data.get("binding", {}).get("plan_commit")
 
     def checkpoint(**fields):
         details.update(fields)
@@ -104,17 +105,20 @@ def publish(ledger, remote, reviewers, *, title=None, body=None, authorize=None,
     if data["state"] == "verified":
         if not title or not TITLE.fullmatch(title) or secret_scan.scan_text(title, skip_marked=False) or not body:
             raise Blocked("supply a safe pull request title and checked body")
-        if remote.inspect() != (None, None):
-            raise Blocked("the approved remote branch or PR already exists")
+        if remote.inspect() != (expected, None):
+            raise Blocked("the approved remote branch or PR already exists" if expected is None else
+                          "the remote feature branch no longer equals the approved plan commit")
         if not authorize(head, title, body):
             raise Blocked("the operator did not authorize publication of the verified head")
         checkpoint(title=title, body=body)
         ledger.save(state="publishing")
 
     branch, pull = remote.inspect()
-    if branch not in (None, head) or (pull and pull.head != head):
+    if expected is not None and branch is None:
+        raise Blocked("the approved remote feature branch is gone")
+    if branch not in ((None, head) if expected is None else (expected, head)) or (pull and pull.head != head):
         raise Blocked("the remote feature branch or pull request changed")
-    if not branch:
+    if (branch != head) if expected is not None else not branch:
         if pull or details.get("create_started") or details.get("number"):
             raise Blocked("the published feature branch is missing")
         revalidate()

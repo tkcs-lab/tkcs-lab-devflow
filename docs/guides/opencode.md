@@ -117,4 +117,6 @@ If the advertised base SHA changes, run planning and approval again against the 
 directory and its key as controller credentials. The [approved-plan contract](../architecture/opencode.md#approved-plan-contract-for-phases-4-and-5)
 defines the implementation entry gate and branch handoff.
 
+To approve a plan that Claude wrote and pushed instead of planning in OpenCode, run `plan.py --approve-plan`; the [implementation guide](opencode-implement.md) describes it.
+
 Use the [local implementation controller](opencode-implement.md) to execute an approved multi-phase plan.
