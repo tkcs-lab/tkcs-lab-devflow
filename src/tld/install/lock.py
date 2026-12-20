@@ -28,7 +28,7 @@ def _parse(text: str) -> dict | None:
     if not isinstance(obj, dict):
         return None
     pid, host, since = obj.get("pid"), obj.get("host"), obj.get("since")
-    if type(pid) is not int or pid <= 0 or not isinstance(host, str) or not isinstance(since, str):
+    if type(pid) is not int or not 0 < pid <= 2**31 - 1 or not isinstance(host, str) or not isinstance(since, str):
         return None
     return obj
 

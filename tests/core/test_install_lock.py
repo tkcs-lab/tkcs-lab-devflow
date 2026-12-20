@@ -180,3 +180,14 @@ def test_install_lock_read(tmp_path):
     assert lock.read(tmp_path) == info
     _lock_file(tmp_path).write_text(json.dumps({"pid": "x"}))
     assert lock.read(tmp_path) == {"unreadable": True}
+
+
+@pytest.mark.parametrize("pid", [2**31, 2**63, 10**30])
+def test_install_lock_pid_beyond_c_int_is_unreadable_not_a_traceback(tmp_path, pid):
+    _put(tmp_path, pid=pid)
+    assert lock.read(tmp_path) == {"unreadable": True}
+    for flag in (False, True):
+        with pytest.raises(lock.Locked, match="unreadable lock file"):
+            with lock.held(tmp_path, break_lock=flag):
+                pass
+    assert _lock_file(tmp_path).exists()
