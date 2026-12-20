@@ -190,6 +190,8 @@ comparison uses current state. If the remote restores the exact original pin, th
 again until it expires. A change to plan or artifact contents requires approval of a new record. The controller must consume the returned candidate
 verbatim and verify the corresponding Git blobs whenever it uses a materialized copy.
 
+This section describes the version 1 record. A plan-file approval (record version 2) starts from a child of the plan commit with the same tree and needs the remote branch to equal the plan commit; see [the plan contract](../reference/plan-contract.md#plan-file-approval-and-the-start-from-the-plan-commit).
+
 ## Local worker execution
 
 The [local execution guide](../guides/opencode-workers.md) describes the Phase 4 APIs and runner contract.
