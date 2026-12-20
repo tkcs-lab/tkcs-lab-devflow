@@ -38,6 +38,7 @@ A literal path is non-empty, has no surrounding whitespace or non-printable char
 | `phase '<id>': edit '<path>' is outside touches` | no `touches` entry names it |
 | `phase '<id>': read '<path>' does not exist at the base commit` | with `--base` only |
 | `phase '<id>': manifest_version 2 needs at least one verify entry` | `verify` missing or empty |
+| `phase '<id>': verify must be a list of mappings` | `verify` is not a list |
 | `phase '<id>': verify[<i>] must be a mapping` | entry is not a mapping |
 | `phase '<id>': verify[<i>] needs a non-empty run command` | empty or multi-line `run` |
 | `phase '<id>': verify[<i>] must not use dispatch` | `run` starts with `dispatch` |
@@ -52,7 +53,7 @@ Warnings, never errors: two phases that can run at the same time where one reads
 Prints a JSON object, phase id to `{"edit": [...], "read": [...]}`, sorted and unique, the shape of `implement.py --scopes`. Same plan and base, same bytes; failure prints `plan: <message>` and exits 1.
 
 - Version 2: `edit` and `read` are exactly the phase's lists (a `read` path also in `edit` is dropped). Nothing is defaulted from `touches` or from `Read first:`.
-- Version 1 (legacy): `edit` is the literal `touches`; `read` is the literal paths of the `Read first:` line. A glob in `touches` fails with `phase '<id>': touches '<entry>' is not a literal path; use --scopes or rewrite the plan as manifest_version 2`, except in the retirement phase.
+- Version 1 (legacy): `edit` is the literal `touches`; `read` is the literal paths of the `Read first:` line. A glob in `touches` fails with `phase '<id>': touches '<entry>' is not a literal path; use --scopes or rewrite the plan as manifest_version 2`, except in the retirement phase. With `--base`, a `Read first:` path that is absent at REF (and not edited by a phase it depends on) is silently dropped from `read`.
 
 ## Phase `verify` trust
 
@@ -76,6 +77,8 @@ The record is version 2, sealed with the existing HMAC, with `source: plan-file`
 
 `implement.py --approval ID` then starts from a child of the plan commit with the same tree, needs no `--scopes` (derived as above; for a version 2 manifest a scope file must equal the derived scopes), accepts the remote feature branch only while it equals the plan commit, and publishes with a lease on that commit, so a moved branch is never overwritten. The local feature branch must not exist in the controller checkout.
 
+The approval binds the tree difference from the base to the plan commit, not the commits between them. Merge the pull request with squash-merge, so only that approved tree reaches the main branch; the intermediate history of the feature branch (for example a workflow edit that was added and reverted) is not approved.
+
 ## Versions
 
 | Version | Where | Rule |
@@ -95,3 +98,5 @@ The record is version 2, sealed with the existing HMAC, with `source: plan-file`
 [The delivery plan](../architecture/opencode-native-delivery.md) lists `phases.py`, `publication.py` and `implement.GitHub` as unchanged or reused; the plan-contract change alters them (the trust sorter, the publish push rule, the expected remote head). Phase `verify` runs on the merged phase commit in the controller's offline runner.
 
 Conflict: the delivery plan makes `edit` and `read` optional and defaults them from literal `touches` and the `Read first:` line. Version 2 requires both, because a derived list changes silently when a brief or glob is edited. The defaults remain for version 1 manifests only. The delivery plan is not edited.
+
+Conflict: the delivery plan accepts only approval record `version` 1. The controller accepts approval record `version` 1 or 2 (`local.SUPPORTED`); version 2 is the plan-file approval.

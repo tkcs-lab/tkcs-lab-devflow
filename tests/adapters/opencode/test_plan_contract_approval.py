@@ -100,6 +100,9 @@ def test_plan_contract_approval_confirmed_command_recorded(repo, monkeypatch, st
     assert f"{path} {hashlib.sha256(text.encode()).hexdigest()}" in shown
     assert "1. frobnicate --all" in shown and "Plan commit " + sha in shown and "scopes: " in shown
     assert terminal.prompts[0].startswith(f"Type start {SLUG} ")
+    # the list, plan commit and candidate digest are repeated after the untrusted plan text
+    tail = shown[shown.rindex(text.strip().splitlines()[-1]):]
+    assert "1. frobnicate --all" in tail and "Plan commit " + sha in tail and "Candidate SHA-256 " in tail
     record = controller.load_approved(project, state, ident, BRANCH)
     assert record["confirmed_commands"] == ["frobnicate --all"]
 

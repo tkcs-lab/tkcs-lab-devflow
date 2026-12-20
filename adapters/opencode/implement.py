@@ -204,10 +204,8 @@ def run(args, *, runtime_factory=OpenCode, remote_factory=GitHub, confirm=attend
         if ledger.data:
             raise Blocked("this approval already has an execution ledger")
         if plan_file:
-            probe = subprocess.run(["git", "-C", str(project), "rev-parse", "--verify", "-q",
-                                    f"refs/heads/{args.branch}"], capture_output=True, stdin=subprocess.DEVNULL,
-                                   timeout=30)
-            if probe.returncode not in (0, 1):
+            probe = trust._git(str(project), "rev-parse", "--verify", "-q", f"refs/heads/{args.branch}", timeout=30)
+            if probe is None or probe.returncode not in (0, 1):
                 raise Blocked("the local feature branch could not be checked")
             if probe.returncode == 0:
                 raise Blocked("the feature branch exists in this checkout; delete the local branch (it stays on "

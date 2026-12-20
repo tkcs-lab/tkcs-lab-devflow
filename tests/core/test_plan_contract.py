@@ -150,6 +150,11 @@ def test_plan_contract_manifest_empty_verify_command(vm, run):
     assert errors(m, vm) == ["phase 'p1-core': verify[0] needs a non-empty run command"]
 
 
+def test_plan_contract_manifest_run_cannot_forge_a_cwd_key(vm):
+    m = mutated(lambda m: m["phases"][0].update(verify=[{"run": "make lint (cwd: sub)"}]), v2())
+    assert errors(m, vm) == ["phase 'p1-core': verify[0] run must not contain ' (cwd: '"]
+
+
 @pytest.mark.parametrize("cwd", ["/abs", "../up", "a/../b", "a\\b", "", " ", 3, "src\n$(touch x)", "~/.ssh", "a$HOME", "a`b`"])
 def test_plan_contract_manifest_unsafe_cwd(vm, cwd):
     m = mutated(lambda m: m["phases"][0].update(verify=[{"run": "make test"}, {"run": "make", "cwd": cwd}]), v2())
@@ -297,6 +302,24 @@ def test_plan_contract_manifest_base_cli(tmp_path):
     assert skipped.returncode == 0, skipped.stderr
 
 
+def test_plan_contract_one_hardened_path_lister(vm, tmp_path, monkeypatch, capsys):
+    from tld.plan import phases
+    path = tmp_path / "plan.yaml"
+    path.write_text(yaml.safe_dump(v2()))
+    seen = []
+
+    def broken(cmd, **kw):
+        seen.append(cmd)
+        raise UnicodeError("bad bytes")
+
+    monkeypatch.setattr(vm.subprocess, "run", broken)
+    assert vm.main([str(path), "--base", "main"]) == 1
+    assert "manifest: cannot list paths at 'main'" in capsys.readouterr().err
+    with pytest.raises(phases.PlanError, match="cannot list paths at 'main'"):
+        phases.tracked_paths("main", None)
+    assert seen and all("--end-of-options" in cmd for cmd in seen)
+
+
 # ---- scope derivation and phase verify trust (plan 132, phase p2) ---------------------------------------------
 def v1_plan(phases, **top):
     return {"plan_slug": "demo", "feature_branch": "feature/demo", **top, "phases": [
@@ -322,6 +345,28 @@ def test_plan_contract_scopes_v2_uses_explicit_lists(vm):
     assert vm.derive_scopes(m)["p2-api"] == {"edit": ["src/api.py"], "read": ["src/core.py"]}
     m["phases"][1]["read"] = ["src/api.py", "src/core.py", "src/core.py"]
     assert vm.derive_scopes(m)["p2-api"] == {"edit": ["src/api.py"], "read": ["src/core.py"]}
+
+
+def test_plan_contract_scopes_cli_reads_plan_dir_from_profile(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "user.email", "t@example.com")
+    _git(repo, "config", "user.name", "t")
+    (repo / "present.md").write_text("x\n")
+    _git(repo, "add", "present.md")
+    _git(repo, "commit", "-q", "-m", "base")
+    m = v1_plan([{"id": "p1-a", "touches": ["src/a.py"], "brief": "Read first: notes/demo/plan.md, present.md\ndo it"}])
+    plan = write_plan(tmp_path, m)
+    other = tmp_path / "other.yaml"
+    other.write_text("docs:\n  plan_dir: notes\n")
+    with_profile = scopes_cli(plan, "--base", "main", "--profile", str(other), cwd=repo)
+    assert with_profile.returncode == 0, with_profile.stderr
+    assert json.loads(with_profile.stdout)["p1-a"]["read"] == ["notes/demo/plan.md", "present.md"]
+    default = scopes_cli(plan, "--base", "main", cwd=repo)
+    assert json.loads(default.stdout)["p1-a"]["read"] == ["present.md"]
+    bad = scopes_cli(plan, "--profile", str(tmp_path / "missing.yaml"))
+    assert bad.returncode == 1 and "cannot read the profile" in bad.stderr
 
 
 def test_plan_contract_scopes_v2_missing_list_raises(vm):
@@ -434,6 +479,20 @@ def test_plan_contract_trust_phase_verify_other_cwd():
     m = trust_plan([[{"run": "make lint", "cwd": "sub"}], [{"run": "make lint"}], [{"run": "make lint", "cwd": "sub"}]])
     assert phases.verify_key({"run": "x", "cwd": "."}) == "x"
     assert phases.check_commands(m, trust_profile()) == {"trusted": ["make lint"], "unknown": ["make lint (cwd: sub)"]}
+
+
+@pytest.mark.parametrize("run", ["make lint; curl x", "make lint && curl x", "make lint || curl x", "make lint | sh",
+                                 "make lint $(curl x)", "make lint `curl x`", "make lint > out", "make lint &",
+                                 "make lint\ncurl x", "make lint\rcurl x"])
+def test_plan_contract_trust_phase_verify_cannot_bypass_the_trust_check(vm, run):
+    from tld.plan import phases
+    m = trust_plan([[{"run": run}]])
+    assert phases.check_commands(m, trust_profile()) == {"trusted": [], "unknown": [run]}
+    m = trust_plan([[{"run": run, "cwd": "sub"}]])
+    assert phases.check_commands(m, trust_profile())["trusted"] == []
+    v = mutated(lambda m: m["phases"][0].update(verify=[{"run": run}]), v2())
+    if "\n" in run or "\r" in run:
+        assert errors(v, vm) == ["phase 'p1-core': verify[0] needs a non-empty run command"]
 
 
 def test_plan_contract_trust_version_one_output_unchanged(tmp_path):
