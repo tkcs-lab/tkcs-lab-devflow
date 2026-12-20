@@ -98,3 +98,5 @@ The approval binds the tree difference from the base to the plan commit, not the
 [The delivery plan](../architecture/opencode-native-delivery.md) lists `phases.py`, `publication.py` and `implement.GitHub` as unchanged or reused; the plan-contract change alters them (the trust sorter, the publish push rule, the expected remote head). Phase `verify` runs on the merged phase commit in the controller's offline runner.
 
 Conflict: the delivery plan makes `edit` and `read` optional and defaults them from literal `touches` and the `Read first:` line. Version 2 requires both, because a derived list changes silently when a brief or glob is edited. The defaults remain for version 1 manifests only. The delivery plan is not edited.
+
+Conflict: the delivery plan accepts only approval record `version` 1. The controller accepts approval record `version` 1 or 2 (`local.SUPPORTED`); version 2 is the plan-file approval.
