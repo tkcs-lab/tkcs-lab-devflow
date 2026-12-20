@@ -566,11 +566,17 @@ def approve_plan(args, project, root, ask=input):
           f"\nCandidate SHA-256 {content_digest}\nscopes: {scopes}\nBundle:")
     for path, body in sorted({plan_path: text, **candidate["files"]}.items()):
         print(f"  {path} {hashlib.sha256(body.encode()).hexdigest()}")
-    if unknown:
-        print("Unknown verification commands (typing the challenge confirms them):")
-        for number, command in enumerate(unknown, 1):
-            print(f"  {number}. {command}")
+    def show_unknown():
+        if unknown:
+            print("Unknown verification commands (typing the challenge confirms them):")
+            for number, command in enumerate(unknown, 1):
+                print(f"  {number}. {command}")
+
+    show_unknown()
     print(f"\n{text}")
+    # the plan text is untrusted and long: repeat what the challenge confirms, right above the prompt
+    print(f"\nPlan commit {head}\nCandidate SHA-256 {content_digest}")
+    show_unknown()
     challenge = f"start {data['plan_slug']} {content_digest[:8]}{secrets.token_hex(4)}"
     if ask(f"Type {challenge} to approve this exact plan commit, or Enter to stop: ") != challenge:
         return None
