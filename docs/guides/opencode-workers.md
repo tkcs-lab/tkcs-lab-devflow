@@ -74,6 +74,10 @@ object. Reject unknown modes or unsupported limits.
 | `worker-review` | Disposable snapshot mounted read-only. Deny execution of repository code. | Forward only the supplied loopback relay port. |
 | `worker-verify` | Disposable copy with preinstalled trusted dependencies and the supplied command in its selected working directory. | Deny all networking and host sockets. |
 
+In `worker-verify` mode, files the command writes under the home directory stay readable by the controller
+at the same path after the runner returns. The controller reads an exit-code marker there for a non-zero
+`expect_exit`; a runner without it makes such entries fail, never pass.
+
 Give each invocation a separate process containment unit, filesystem view and writable runtime home.
 Expose only its project and home as writable where allowed. Expose trusted executable dependencies and
 the reviewed toolkit read-only. Keep controller state, other worker homes and snapshots, the original

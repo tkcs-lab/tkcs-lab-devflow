@@ -1,6 +1,6 @@
 # Run an approved plan locally
 
-Use this route after [attended Plan approval](opencode.md#attended-full-planning). The reviewed toolkit,
+Use this route after [attended Plan approval](opencode.md#attended-full-planning) or a `plan.py --approve-plan` approval of a Claude plan. The reviewed toolkit,
 controller checkout, state directory and administrator-provisioned runner must be separate as described in
 the [worker guide](opencode-workers.md). Resolve and cache the trusted profile and its base before starting.
 Use the profile's scoped write identity with GitHub CLI and configure human reviewers through
@@ -9,12 +9,28 @@ Keep the pinned runtime and model route from the worker guide. Provide the prein
 OpenSpec package when the plan declares a specification change. A delta that adds a capability
 needs an explicit Purpose, which OpenSpec carries into the generated specification during archive.
 
-Set the worker's literal scope for each approved phase in a JSON file outside the checkout and controller
-state. Use `edit` for explicitly authorized paths, including new files, and `read` for committed context.
-The controller also supplies the approved plan, must-read files and configured docs index. An edit scope
-must fit the manifest's `touches` entries. The controller runs spec and model retirement itself, so the
-retirement phase can have an empty edit list when its only work is archiving. Include archive destinations
-and generated architecture docs in the manifest's retirement scope.
+Approve a Claude plan that is pushed on its feature branch, then run it from that plan commit:
+
+```sh
+python3 /path/to/toolkit/adapters/opencode/plan.py --approve-plan \
+  --project /path/to/project --state-dir /private/tld-state \
+  --branch feature/approved-branch --plan-path docs/plans/<n>/plan.md
+```
+
+Type the displayed `start <slug> <16 hex>` challenge to approve. It confirms every listed unknown verification command, so read each one and press Enter to stop if any is unexpected. Then run `implement.py --approval ID`
+without `--scopes`: the controller derives each phase's literal `edit` and `read` scopes with the rules of
+`tld plan scopes` (see the [plan contract](../reference/plan-contract.md)). It also adds the approved plan,
+must-read files and configured docs index to every worker's reads. The controller runs spec and model
+retirement itself, so the retirement phase can have an empty `edit` list. Phases serialize when their
+explicit read and write paths overlap; record required dependencies in the plan anyway. Phase `verify`
+commands run in the offline runner, so one that needs the network or tools the runner lacks fails there.
+The local feature branch must not exist in the controller checkout.
+
+For a version 1 plan whose `touches` hold globs, scopes cannot be derived. Pass `--scopes FILE`, a JSON
+file outside the checkout and controller state, as the override (also valid for a Plan-session approval).
+Use `edit` for explicitly authorized paths, including new files, and `read` for committed context. An edit
+scope must fit the manifest's `touches` entries. Include archive destinations and generated architecture
+docs in the manifest's retirement scope.
 
 ```json
 {
@@ -24,14 +40,11 @@ and generated architecture docs in the manifest's retirement scope.
 }
 ```
 
-These example phases serialize when their explicit read and write paths overlap. Record required
-dependencies in the plan even when file scopes are disjoint.
-
 ```sh
 python3 /path/to/toolkit/adapters/opencode/implement.py \
   --project /path/to/project --state-dir /private/tld-state \
   --approval APPROVAL_ID --branch feature/approved-branch \
-  --scopes /private/phase-scopes.json --sandbox /path/to/runner \
+  --sandbox /path/to/runner \
   --model-config /private/models.json --title 'Implement the approved workflow'
 ```
 

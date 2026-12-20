@@ -72,3 +72,25 @@ def test_plan_contract_playbooks_tools_accept_v2_fixture():
     assert got["trusted"] == ["grep -q Unreleased CHANGELOG.md"]
     assert sorted(got["trusted"] + got["unknown"]) == sorted(commands)
     assert got["unknown"] and all(c in commands for c in got["unknown"])
+
+
+def test_plan_contract_verify_semantics_consistent():
+    def flat(text):
+        return " ".join(text.split()).lower()
+
+    clauses = (
+        "run exactly the listed command",
+        "only when it is trusted or the owner confirmed it",
+        "the command itself exits with its `expect_exit` (default 0)",
+        "a timeout, an interruption, a kill by signal or a tool failure is a failure whatever `expect_exit` says",
+        "must resolve, symlinks followed, to a directory inside the checkout with no part of its path a symlink",
+    )
+    six = flat(step(6))
+    reference = flat((ROOT / "docs" / "reference" / "plan-contract.md").read_text())
+    for clause in clauses:
+        assert clause.lower() in six, clause
+        assert clause.lower() in reference, clause
+    local = (ROOT / "src" / "tld" / "workers" / "local.py").read_text()
+    controller = (ROOT / "src" / "tld" / "implementation" / "controller.py").read_text()
+    assert "verification cwd is missing or unsafe" in local
+    assert "verification command was not trusted or confirmed" in controller
