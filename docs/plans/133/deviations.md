@@ -15,7 +15,8 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p3-assets
 
-- pending
+- worker: OWNED is stricter than the plan section 3.3 regex (no dot or dot-dot components, no trailing newline) after a security reviewer finding; plan text 3.3 needs the same fix and p4 to p6 must use assets.OWNED and keep paths under the target
+- review: diff reviewed: inside touches, no protected paths; full suite green after merge
 
 ## p4-meta-lock
 
