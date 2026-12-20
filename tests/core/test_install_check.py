@@ -1,0 +1,301 @@
+"""Engine tests of `tld.install.state`: check and remove (the apply fixtures come from test_install_tree)."""
+import builtins
+import io
+import json
+import os
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from conftest import ROOT
+from test_install_tree import (  # noqa: F401  (target is a fixture)
+    AGENT, NOTES, OTHER, SKILL, TMP, UP1, UP2, V1, V2, COMMAND,
+    _counting, fresh_upgrade, journal_state, snap, target, write_journal,
+)
+from tld.install import assets, lock, meta, state, tree
+
+LOOKALIKES = {
+    "agents/.tld-tmp-1": b"x",
+    "agents/notes.tld-tmp": b"y",
+    "agents/tkcs-x.md": b"z",
+    "commands/helper.md": b"c",
+}
+
+
+def install(t, files=V1, version="1.0.0"):
+    tree.apply(t, files, version)
+
+
+def full_snap(t):
+    out = {}
+    for p in sorted(Path(t).rglob("*")):
+        st = p.lstat()
+        data = p.read_bytes() if stat.S_ISREG(st.st_mode) else None
+        out[p.relative_to(t).as_posix()] = (data, stat.S_IMODE(st.st_mode), st.st_mtime_ns)
+    return out
+
+
+def test_install_check_reports_problems(target):
+    install(target)
+    assert state.check(target).problems == []
+    (target / NOTES).unlink()
+    (target / AGENT).write_bytes(b"edited\n")
+    (target / "agents/tld-x.md").write_bytes(b"x")
+    (target / "agent").mkdir()
+    (target / "agent/tld-z.md").write_bytes(b"z")
+    res = state.check(target)
+    assert res.problems == [
+        (AGENT, "modified"),
+        (NOTES, "missing"),
+        ("agent/tld-z.md", "unlisted"),
+        ("agents/tld-x.md", "unlisted"),
+    ]
+    assert res.manifest["version"] == "1.0.0" and res.journal is None
+
+
+def test_install_check_leftover_and_unreadable(target):
+    install(target)
+    write_journal(target, journal_state(V1, "1.0.0"), journal_state(V2, "2.0.0"))
+    (target / "commands").mkdir()
+    (target / (COMMAND + TMP)).write_bytes(b"half")
+    (target / (AGENT + ".other" + TMP)).write_bytes(b"x")
+    assert state.check(target).problems == [
+        (assets.PENDING, "pending"),
+        (AGENT + ".other" + TMP, "unlisted"),
+        (COMMAND + TMP, "leftover"),
+    ]
+    (target / assets.PENDING).unlink()
+    (target / assets.MANIFEST).write_text("{not json")
+    res = state.check(target)
+    assert res.manifest is None
+    assert res.problems[0] == (assets.MANIFEST, "unreadable")
+    assert {p for p, label in res.problems[1:]} >= {SKILL, AGENT} and {l for _, l in res.problems[1:]} == {"unlisted"}
+
+
+def test_install_check_interrupted_apply_is_visible(tmp_path, monkeypatch):
+    for i in range(1, 8):
+        t = fresh_upgrade(tmp_path, f"t{i}")
+        assert state.check(t).problems == []
+        _counting(monkeypatch, fail_at=i)
+        with pytest.raises(OSError):
+            tree.apply(t, UP2, "2.0.0")
+        monkeypatch.undo()
+        res = state.check(t)
+        assert (assets.PENDING, "pending") in res.problems, i
+        assert res.problems
+        tree.apply(t, UP2, "2.0.0")
+        assert state.check(t).problems == []
+
+
+def test_install_check_never_healthy_while_locked_or_pending(target):
+    install(target)
+    (target / assets.LOCK).write_text(json.dumps({"pid": 1, "host": "h", "since": "2026-01-01T00:00:00Z"}))
+    assert state.check(target).problems == [(assets.LOCK, "locked")]
+    (target / assets.LOCK).write_text("garbage")
+    assert (assets.LOCK, "locked") in state.check(target).problems
+    (target / assets.LOCK).unlink()
+    write_journal(target, journal_state(V2, "2.0.0"), journal_state(V2, "2.0.0"))
+    problems = state.check(target).problems
+    assert (assets.PENDING, "pending") in problems and (assets.PENDING, "unreadable") in problems
+    (target / assets.PENDING).unlink()
+    (target / assets.MANIFEST).unlink()
+    for f in V1:
+        (target / f).unlink()
+    write_journal(target, None, journal_state(V1, "1.0.0"))
+    res = state.check(target)
+    assert res.manifest is None and res.problems == [(assets.PENDING, "pending")]
+
+
+def test_install_check_rereads_journal(target, monkeypatch):
+    install(target)
+    real = meta.load_manifest
+
+    def sneaky(t):
+        out = real(t)
+        write_journal(Path(t), journal_state(V1, "1.0.0"), journal_state(V2, "2.0.0"))
+        return out
+
+    monkeypatch.setattr(meta, "load_manifest", sneaky)
+    res = state.check(target)
+    assert (assets.PENDING, "pending") in res.problems
+    assert res.journal is not None and res.journal["to"]["version"] == "2.0.0"
+
+
+def test_install_check_writes_nothing(target, monkeypatch):
+    install(target)
+    (target / NOTES).unlink()
+    (target / "agents/tld-x.md").write_bytes(b"x")
+    before = full_snap(target)
+    expected = state.check(target).problems
+
+    def boom(*a, **k):
+        raise AssertionError("check wrote")
+
+    real_open, real_os_open = builtins.open, os.open
+
+    def guarded_open(file, mode="r", *a, **k):
+        if any(c in str(mode) for c in "wax+"):
+            boom()
+        return real_open(file, mode, *a, **k)
+
+    def guarded_os_open(path, flags, *a, **k):
+        if flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND):
+            boom()
+        return real_os_open(path, flags, *a, **k)
+
+    with monkeypatch.context() as m:
+        for name in ("replace", "rename", "unlink", "mkdir", "rmdir", "chmod"):
+            m.setattr(os, name, boom)
+        m.setattr(os, "open", guarded_os_open)
+        m.setattr(builtins, "open", guarded_open)
+        m.setattr(io, "open", guarded_open)
+        assert state.check(target).problems == expected
+    assert expected and full_snap(target) == before
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores read-only modes")
+def test_install_check_read_only_mount(target):
+    install(target)
+    (target / NOTES).unlink()
+    expected = state.check(target).problems
+    paths = sorted(Path(target).rglob("*"), reverse=True)
+    try:
+        for p in paths + [target]:
+            p.chmod(0o555 if p.is_dir() else 0o444)
+        assert state.check(target).problems == expected == [(NOTES, "missing")]
+    finally:
+        for p in [target] + sorted(Path(target).rglob("*")):
+            p.chmod(0o755 if p.is_dir() else 0o644)
+
+
+def test_install_remove_keeps_unrelated(target):
+    for rel, data in LOOKALIKES.items():
+        (target / rel).parent.mkdir(parents=True, exist_ok=True)
+        (target / rel).write_bytes(data)
+    (target / "skills/tld-empty").mkdir()
+    before = snap(target)
+    install(target)
+    res = state.remove(target)
+    assert sorted(res.removed) == sorted(V1) and res.kept == [] and res.left_in_place == []
+    assert not (target / assets.MANIFEST).exists() and not (target / assets.LOCK).exists()
+    assert snap(target) == before
+
+
+def test_install_remove_keeps_modified(target):
+    install(target)
+    (target / AGENT).write_bytes(b"mine\n")
+    res = state.remove(target)
+    assert res.kept == [AGENT] and sorted(res.removed) == sorted([NOTES, SKILL])
+    manifest = meta.load_manifest(target)
+    assert manifest["files"] == {AGENT: assets.hashes(V1)[AGENT]} and manifest["version"] == "1.0.0"
+    assert (target / AGENT).read_bytes() == b"mine\n" and not (target / SKILL).exists()
+    (target / AGENT).write_bytes(V1[AGENT])
+    res = state.remove(target)
+    assert res.removed == [AGENT] and res.kept == []
+    assert not (target / assets.MANIFEST).exists() and not (target / AGENT).exists()
+
+
+def test_install_remove_leaves_unlisted_entries(target):
+    install(target)
+    (target / "agents/tld-x.md").write_bytes(b"x")
+    (target / "skills/tld-old").mkdir()
+    (target / "skills/tld-old/notes.txt").write_bytes(b"n")
+    res = state.remove(target)
+    assert res.left_in_place == ["agents/tld-x.md", "skills/tld-old/notes.txt"] and res.kept == []
+    assert (target / "agents/tld-x.md").exists() and (target / "skills/tld-old/notes.txt").exists()
+    assert not (target / assets.MANIFEST).exists()
+
+
+def test_install_remove_refuses_while_pending(target):
+    d12 = journal_state(V1, "1.0.0")["digest"][:12]
+    text = f"pending apply of 1.0.0 ({d12}): finish it with that same version of apply; remove cannot run"
+    write_journal(target, None, journal_state(V1, "1.0.0"))
+    before = snap(target)
+    with pytest.raises(tree.Refused) as e:
+        state.remove(target)
+    assert e.value.problems == [(assets.PENDING, text)] and "another" not in text
+    assert snap(target) == before
+    (target / assets.PENDING).unlink()
+    install(target)
+    write_journal(target, journal_state(V1, "1.0.0"), journal_state(V2, "2.0.0"))
+    d12 = journal_state(V2, "2.0.0")["digest"][:12]
+    with pytest.raises(tree.Refused) as e:
+        state.remove(target)
+    assert e.value.problems == [
+        (assets.PENDING, f"pending apply of 2.0.0 ({d12}): finish it with that same version of apply; remove cannot run")
+    ]
+    assert (target / AGENT).exists()
+
+
+def test_install_remove_parent_symlink_refused_before_deleting(target, tmp_path):
+    install(target)
+    out = tmp_path / "out"
+    (target / "skills/tld-a").rename(out)
+    os.symlink(out, target / "skills/tld-a")
+    with pytest.raises(tree.Refused) as e:
+        state.remove(target)
+    assert ("skills/tld-a", "symbolic link") in e.value.problems
+    assert (target / AGENT).exists() and (out / "SKILL.md").exists() and (out / "notes.md").exists()
+    assert (target / assets.MANIFEST).exists()
+
+
+def test_install_remove_rejects_bad_metadata(target):
+    install(target)
+    good = json.loads((target / assets.MANIFEST).read_text())
+    bad_listing = dict(good, files={**good["files"], "opencode.json": "0" * 64})
+    bad_digest = dict(good, digest="f" * 64)
+    cases = [
+        (assets.MANIFEST, bad_listing, None),
+        (assets.MANIFEST, bad_digest, None),
+        (assets.PENDING, good, "journal"),
+    ]
+    for name, content, kind in cases:
+        install_dir = target
+        if kind == "journal":
+            write_journal(install_dir, journal_state(V2, "2.0.0"), journal_state(V2, "2.0.0"))
+            # a valid journal that does not match the installed manifest
+        else:
+            (install_dir / assets.MANIFEST).write_text(json.dumps(content))
+        before = snap(target)
+        with pytest.raises(tree.Refused) as e:
+            state.remove(target)
+        [(path, reason)] = e.value.problems
+        assert path == name and reason.startswith("unreadable: "), reason
+        assert snap(target) == before
+        if kind == "journal":
+            (target / assets.PENDING).unlink()
+        (target / assets.MANIFEST).write_text(json.dumps(good))
+
+
+KILL = """
+import os, sys
+from tld.install import tree, state
+real, n = tree._unlink, [0]
+def hook(p):
+    n[0] += 1
+    if n[0] == 2:
+        os._exit(9)
+    real(p)
+tree._unlink = hook
+state.remove(sys.argv[1])
+"""
+
+
+def test_install_remove_interrupted(target, tmp_path):
+    install(target)
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
+    assert subprocess.run([sys.executable, "-c", KILL, str(target)], env=env, timeout=30).returncode == 9
+    assert (target / assets.LOCK).exists() and (target / assets.MANIFEST).exists()
+    assert len([f for f in V1 if (target / f).exists()]) == 2
+    with pytest.raises(lock.Locked, match="stale lock"):
+        state.remove(target)
+    res = state.remove(target, break_lock=True)
+    assert sorted(res.removed) == sorted(V1) and res.kept == []
+    assert not (target / assets.MANIFEST).exists() and not (target / assets.LOCK).exists()
+    assert not list(target.rglob("tld-*"))
+    assert state.remove.__name__ == "remove"
+    with pytest.raises(tree.TargetError, match="not installed"):
+        state.remove(target)
