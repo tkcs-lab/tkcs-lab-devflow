@@ -545,7 +545,10 @@ def approve_plan(args, project, root, ask=input):
     binding, profile = context(project, branch, "spec_change" in plan_manifest(text), False)
     candidate, data = plan_commit_candidate(project, binding, head, plan_path)
     text = candidate["plan"]
-    commands = phases.check_commands(data, profile)
+    try:
+        commands = phases.check_commands(data, profile)
+    except phases.PlanError as error:
+        raise Invalid(str(error)) from error
     unknown = commands["unknown"]
     if not all(local.safe_text(command) and not set(command) & set("\n\r\t") for command in unknown):
         raise Invalid("a verification command is not safe single-line text")
