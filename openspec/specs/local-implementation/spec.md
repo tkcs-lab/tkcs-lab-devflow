@@ -8,7 +8,7 @@ Run an approved multi-phase plan with deterministic local scheduling, integratio
 
 ### Requirement: Trusted implementation entry
 
-The controller SHALL accept only a current authenticated local planning approval bound to the repository, exact base, default branch, resolved profile, intended feature branch and plan bundle. It SHALL bind worker edit paths to literal paths inside the approved scopes and apply Phase 4 protections to all imports. Manual-before and phase gates SHALL require explicit attended confirmation.
+The controller SHALL accept only a current authenticated local approval (planning or plan-file) bound to the repository, exact base, default branch, resolved profile, intended feature branch and plan bundle. It SHALL bind worker edit paths to literal paths inside the approved scopes and apply Phase 4 protections to all imports. Manual-before and phase gates SHALL require explicit attended confirmation.
 
 #### Scenario: Modified approval or unsupported policy
 

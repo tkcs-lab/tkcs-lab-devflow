@@ -17,7 +17,7 @@ python3 /path/to/toolkit/adapters/opencode/plan.py --approve-plan \
   --branch feature/approved-branch --plan-path docs/plans/<n>/plan.md
 ```
 
-Type the displayed `start <slug> <16 hex>` challenge to approve. Then run `implement.py --approval ID`
+Type the displayed `start <slug> <16 hex>` challenge to approve. It confirms every listed unknown verification command, so read each one and press Enter to stop if any is unexpected. Then run `implement.py --approval ID`
 without `--scopes`: the controller derives each phase's literal `edit` and `read` scopes with the rules of
 `tld plan scopes` (see the [plan contract](../reference/plan-contract.md)). It also adds the approved plan,
 must-read files and configured docs index to every worker's reads. The controller runs spec and model

@@ -20,7 +20,7 @@ phases:
         expect_exit: 1
 ```
 
-A literal path is non-empty, has no `*?[`, no leading or trailing `/`, no backslash and no `.`, `..` or empty segment. `tld plan validate-manifest PLAN --base REF` also checks that every `read` file exists at `REF`, is edited by an earlier phase it depends on, or is in the plan's own bundle.
+A literal path is non-empty, has no surrounding whitespace or non-printable character, has no `*?[`, no leading or trailing `/`, no backslash and no `.`, `..` or empty segment. `tld plan validate-manifest PLAN --base REF` also checks that every `read` file exists at `REF`, is edited by an earlier phase it depends on, or is in the plan's own bundle.
 
 ## Validation messages
 
@@ -42,7 +42,7 @@ A literal path is non-empty, has no `*?[`, no leading or trailing `/`, no backsl
 | `phase '<id>': verify[<i>] needs a non-empty run command` | empty or multi-line `run` |
 | `phase '<id>': verify[<i>] must not use dispatch` | `run` starts with `dispatch` |
 | `phase '<id>': verify[<i>] unknown key '<key>'` | key other than `run`, `cwd`, `expect_exit` |
-| `phase '<id>': verify[<i>] cwd must be a relative path inside the repository` | absolute, `..`, backslash, empty |
+| `phase '<id>': verify[<i>] cwd must be a relative path inside the repository` | absolute, `..`, backslash, empty, or containing `$`, backtick, `~` or a wildcard |
 | `phase '<id>': verify[<i>] expect_exit must be an integer from 0 to 125` | 126 and above are runner errors |
 
 Warnings, never errors: two phases that can run at the same time where one reads what the other edits (the controller runs them one after the other), and a brief that leaves a decision open.
@@ -70,7 +70,7 @@ The OpenCode controller runs phase `verify` in the offline runner, on the merged
 
 ## Plan-file approval and the start from the plan commit
 
-`python3 adapters/opencode/plan.py --approve-plan --project P --state-dir S --branch FEATURE --plan-path <plan_dir>/<n>/plan.md` reads the plan from the pushed feature branch, validates it (with `tracked`), prints the plan, the bundle files with their SHA-256 and every unknown verification command, and asks for the challenge `Start <slug> <16 hex>` (typed as `start <slug> <16 hex>`). Typing it confirms the listed commands. Anything else writes no record.
+`python3 adapters/opencode/plan.py --approve-plan --project P --state-dir S --branch FEATURE --plan-path <plan_dir>/<n>/plan.md` reads the plan from the pushed feature branch, validates it (with `tracked`), prints the plan, the bundle files with their SHA-256 and every unknown verification command, and asks for the challenge `start <slug> <16 hex>` (8 hex of the plan digest, 8 random). Typing it confirms every listed unknown command, so read each one first. Anything else writes no record.
 
 The record is version 2, sealed with the existing HMAC, with `source: plan-file`. It has the fields of a version 1 record plus `plan_path`, `confirmed_commands` (the unknown commands confirmed, verbatim), and in `binding` the `plan_commit`, `plan_sha256` and `manifest_digest`. A plan edit after approval, a different base or a plan commit that does not descend from the base voids it.
 

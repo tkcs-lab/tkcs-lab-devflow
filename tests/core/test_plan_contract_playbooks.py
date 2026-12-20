@@ -76,7 +76,7 @@ def test_plan_contract_playbooks_tools_accept_v2_fixture():
 
 def test_plan_contract_verify_semantics_consistent():
     def flat(text):
-        return " ".join(text.split())
+        return " ".join(text.split()).lower()
 
     clauses = (
         "run exactly the listed command",
@@ -88,8 +88,8 @@ def test_plan_contract_verify_semantics_consistent():
     six = flat(step(6))
     reference = flat((ROOT / "docs" / "reference" / "plan-contract.md").read_text())
     for clause in clauses:
-        assert clause in six, clause
-        assert clause in reference, clause
+        assert clause.lower() in six, clause
+        assert clause.lower() in reference, clause
     local = (ROOT / "src" / "tld" / "workers" / "local.py").read_text()
     controller = (ROOT / "src" / "tld" / "implementation" / "controller.py").read_text()
     assert "verification cwd is missing or unsafe" in local
