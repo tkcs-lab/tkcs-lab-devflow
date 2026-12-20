@@ -139,7 +139,7 @@ def run(args, *, runtime_factory=OpenCode, remote_factory=GitHub, confirm=attend
             record = approved()
             binding = record["binding"]
             fresh, profile = context(project, args.branch, binding["spec"], binding["sysml"])
-            if fresh != binding:
+            if fresh != {key: binding[key] for key in fresh}:
                 raise Blocked("the approved plan no longer matches the trusted default")
         scope = Scope(str(project), binding["main"], binding["base"], binding["branch"], frozenset(), profile)
         remote = remote_factory(project, scope)
@@ -168,10 +168,22 @@ def run(args, *, runtime_factory=OpenCode, remote_factory=GitHub, confirm=attend
                 "publication", {"head": head, "title": title, "body": body}), revalidate=revalidate, seconds=seconds,
                 title=ledger.data["publication"].get("title"), body=ledger.data["publication"].get("body"))
 
-        if not all((args.scopes, args.sandbox, args.model_config, args.title)):
-            raise Blocked("execution requires --scopes, --sandbox, --model-config and --title")
+        plan_file = record.get("source") == "plan-file"
+        if not all((args.sandbox, args.model_config, args.title) if plan_file else
+                   (args.scopes, args.sandbox, args.model_config, args.title)):
+            raise Blocked("execution requires --sandbox, --model-config and --title" if plan_file else
+                          "execution requires --scopes, --sandbox, --model-config and --title")
         if ledger.data:
             raise Blocked("this approval already has an execution ledger")
+        if plan_file:
+            probe = subprocess.run(["git", "-C", str(project), "rev-parse", "--verify", "-q",
+                                    f"refs/heads/{args.branch}"], capture_output=True, stdin=subprocess.DEVNULL,
+                                   timeout=30)
+            if probe.returncode not in (0, 1):
+                raise Blocked("the local feature branch could not be checked")
+            if probe.returncode == 0:
+                raise Blocked("the feature branch exists in this checkout; delete the local branch (it stays on "
+                              "origin) and approve again")
         paths = {}
         for name in ("sandbox", "model_config", "scopes", "openspec_package", "pr_template_notes"):
             value = getattr(args, name)
@@ -180,7 +192,8 @@ def run(args, *, runtime_factory=OpenCode, remote_factory=GitHub, confirm=attend
                 if path.is_relative_to(project) or path.is_relative_to(root):
                     raise Blocked(f"{name} must be provided outside the project and controller state")
                 paths[name] = path
-        scopes = json.loads(read_regular(paths["scopes"], local.MAX_CANDIDATE), object_pairs_hook=local.unique)
+        scopes = (json.loads(read_regular(paths["scopes"], local.MAX_CANDIDATE), object_pairs_hook=local.unique)
+                  if "scopes" in paths else None)
         notes = template_notes(repo, binding["base"], paths.get("pr_template_notes"))
         # Read-only preflight makes the GitHub identity and destination failures
         # visible before starting workers. All remote writes happen in publish.

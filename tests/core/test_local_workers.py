@@ -12,7 +12,8 @@ import pytest
 
 from conftest import ROOT
 from tld.workers.local import Blocked, Controller, Job, Kind, Limits, Role, State
-from tld.workers.process import Invocation
+from tld.workers import local as local_module
+from tld.workers.process import Exit, Invocation
 from tld.workers.repository import Repository
 
 
@@ -306,3 +307,124 @@ print('{"report":"Updated the fixture."}')
     passed = verify.startswith("grep")
     assert (check.exit.state == State.COMPLETED) == passed
     assert bool(result.commit) == passed
+
+
+FAILED_EXIT = "sandbox command exited unsuccessfully"
+
+
+def verify_row(repo, runner, job, rows, **options):
+    with Controller(repo, FakeRuntime(""), runner, parallelism=1) as controller:
+        return controller.verify_commands(job.base, "phase-verify", rows, **options)
+
+
+def fake_offline(monkeypatch, outcome, marker="match", expect=3, calls=None):
+    """Replace the sandbox call: write the exit-code marker as asked and report `outcome`."""
+    def offline(self, tree, home, argv, run):
+        if calls is not None:
+            calls.append(argv)
+        if marker == "match":
+            (home / "exit-code").write_text(str(expect))
+        elif marker == "other":
+            (home / "exit-code").write_text(str(expect + 1))
+        elif marker == "symlink":
+            (home / "target").write_text(str(expect))
+            (home / "exit-code").symlink_to(home / "target")
+        return outcome
+
+    monkeypatch.setattr(Controller, "_offline", offline)
+
+
+@pytest.mark.parametrize(("outcome", "marker", "expect", "state", "reason"), [
+    (Exit(State.FAILED, 3, reason=FAILED_EXIT), "match", 3, State.COMPLETED, ""),
+    (Exit(State.COMPLETED, 0), "match", 3, State.FAILED, "expected exit 3"),
+    (Exit(State.TIMED_OUT, 3), "match", 3, State.TIMED_OUT, ""),
+    (Exit(State.CANCELLED, 3), "match", 3, State.CANCELLED, ""),
+    (Exit(State.FAILED, 3, reason="sandbox error"), "match", 3, State.FAILED, "sandbox error"),
+    (Exit(State.FAILED, 3, reason="worker output exceeded its byte limit"), "match", 3, State.FAILED,
+     "worker output exceeded its byte limit"),
+    (Exit(State.FAILED, None, reason=FAILED_EXIT), "match", 3, State.FAILED, FAILED_EXIT),
+    (Exit(State.FAILED, 3, reason="another reason"), "match", 3, State.FAILED, "another reason"),
+    (Exit(State.TIMED_OUT, 124), "match", 124, State.TIMED_OUT, ""),
+    (Exit(State.FAILED, 3, reason=FAILED_EXIT), None, 3, State.FAILED, FAILED_EXIT),
+    (Exit(State.FAILED, 3, reason=FAILED_EXIT), "other", 3, State.FAILED, FAILED_EXIT),
+    (Exit(State.FAILED, 3, reason=FAILED_EXIT), "symlink", 3, State.FAILED, FAILED_EXIT),
+], ids=["real-exit", "zero-exit", "timed-out", "cancelled", "sandbox-error", "output-limit", "no-code",
+        "other-reason", "timeout-code-124", "missing-marker", "other-marker", "symlink-marker"])
+def test_plan_contract_controller_expect_exit_requires_real_exit(local_workers, monkeypatch, outcome, marker,
+                                                                 expect, state, reason):
+    repo, runner, job = local_workers
+    fake_offline(monkeypatch, outcome, marker, expect)
+    row, = verify_row(repo, runner, job, [{"run": "exit 3", "expect_exit": expect}])
+    assert (row.exit.state, row.exit.reason) == (state, reason)
+
+
+def test_plan_contract_controller_expect_exit_runner_failure(local_workers, tmp_path):
+    repo, runner, job = local_workers
+    for code in (1, 125):
+        failing = tmp_path / f"failing-{code}"
+        failing.write_text(f"#!/bin/sh\nexit {code}\n")
+        failing.chmod(0o700)
+        row, = verify_row(repo, failing, job, [{"run": "true", "expect_exit": code}])
+        assert row.exit.state == State.FAILED and row.exit.code == code
+    row, = verify_row(repo, runner, job, [{"run": "exit 3", "expect_exit": 3}])
+    assert row.exit.state == State.COMPLETED, row.exit
+    row, = verify_row(repo, runner, job, [{"run": "exit 4", "expect_exit": 3}])
+    assert row.exit.state == State.FAILED
+    row, = verify_row(repo, runner, job, [{"run": "true", "expect_exit": 3}])
+    assert row.exit.state == State.FAILED and row.exit.reason == "expected exit 3"
+    row, = verify_row(repo, runner, job, [{"run": "true"}])
+    assert row.exit.state == State.COMPLETED
+
+
+def test_plan_contract_controller_cancel_beats_expect_exit(local_workers, monkeypatch):
+    from threading import Event
+
+    repo, runner, job = local_workers
+    fake_offline(monkeypatch, Exit(State.FAILED, 3, reason=FAILED_EXIT))
+    cancel = Event()
+    cancel.set()
+    row, = verify_row(repo, runner, job, [{"run": "exit 3", "expect_exit": 3}], cancel=cancel)
+    assert row.exit.state == State.CANCELLED
+
+
+def plant(tree, outside):
+    (tree / "linkout").symlink_to(outside)
+    (tree / "linkin").symlink_to("sub")
+    (tree / "linkdeep").symlink_to("sub")
+
+
+@pytest.mark.parametrize(("cwd", "allowed"), [
+    ("sub", True), ("sub/deep", True), ("hello.txt", False), ("missing", False), ("..", False), ("sub/..", False),
+    ("/tmp", False), ("linkout", False), ("linkin", False), ("linkdeep/deep", False), ("", True),
+], ids=["subdirectory", "nested", "file", "missing", "parent", "dotdot-inside", "absolute", "link-outside",
+        "link-inside", "symlinked-component", "empty-is-root"])
+def test_plan_contract_controller_verify_cwd_inside_workspace(local_workers, monkeypatch, tmp_path, cwd, allowed):
+    repo, runner, job = local_workers
+    (repo.project / "sub/deep").mkdir(parents=True)
+    (repo.project / "sub/deep/file.txt").write_text("x\n")
+    git(repo.project, "add", "sub")
+    git(repo.project, "commit", "-qm", "directories")
+    commit = git(repo.project, "rev-parse", "HEAD")
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    real = local_module.materialize
+
+    def planted(tree, files):
+        real(tree, files)
+        plant(tree, outside)
+
+    monkeypatch.setattr(local_module, "materialize", planted)
+    calls = []
+    fake_offline(monkeypatch, Exit(State.COMPLETED, 0), None, 0, calls)
+    with Controller(repo, FakeRuntime(""), runner, parallelism=1) as controller:
+        if allowed:
+            row, = controller.verify_commands(commit, "phase-verify", [{"run": "true", "cwd": cwd}])
+            assert row.exit.state == State.COMPLETED
+            assert calls[0][4].endswith(f"/project/{cwd}".rstrip("/")) or cwd == ""
+        else:
+            with pytest.raises(Blocked, match="verification cwd is missing or unsafe"):
+                controller.verify_commands(commit, "phase-verify", [{"run": "true", "cwd": cwd}])
+            assert not calls
+        with pytest.raises(Blocked, match="verification cwd is missing or unsafe"):
+            controller.verify_commands(commit, "fast", ["true", {"run": "true", "cwd": "linkin"}])
+        assert len(calls) == (2 if allowed else 1)

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -27,6 +28,42 @@ LEVELS = ("fast", "standard", "strong")
 UNAVAILABLE_ROLES = {"dependency-auditor", "reflektor", "refactorer", "website-maintainer"}
 MAX_PROMPT_BYTES = 48_000
 MAX_SCOPE = 128
+
+
+def _cwd_inside(tree, cwd):
+    """A canonical relative cwd with no symlinked component that resolves to a directory inside the snapshot."""
+    if not canonical_path(cwd):
+        return False
+    here = tree
+    for part in Path(cwd).parts:
+        here = here / part
+        if here.is_symlink():
+            return False
+    target = (tree / cwd).resolve()
+    return target.is_dir() and target.is_relative_to(tree.resolve())
+
+
+def _marker(path):
+    """The few bytes of a regular exit-code marker, else None. Never follows a symlink."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    with os.fdopen(fd, "rb") as file:
+        metadata = os.fstat(file.fileno())
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1 or metadata.st_size > 8:
+            return None
+        return file.read(9).decode("ascii", "replace")
+
+
+def _expected_exit(outcome, expect, home):
+    """Read a non-zero `expect_exit`: only a real exit of the command itself, proven by its marker, matches."""
+    if outcome.state == State.COMPLETED:
+        return replace(outcome, state=State.FAILED, reason=f"expected exit {expect}")
+    if (outcome.state == State.FAILED and outcome.reason == "sandbox command exited unsuccessfully"
+            and outcome.code == expect and _marker(home / "exit-code") == str(expect)):
+        return replace(outcome, state=State.COMPLETED, reason="")
+    return outcome
 
 
 class Kind(StrEnum):
@@ -305,14 +342,25 @@ class Controller:
             evidence = []
             for row in rows:
                 command, cwd = (row, ".") if isinstance(row, str) else (row["run"], row.get("cwd") or ".")
+                expect = 0 if isinstance(row, str) else row.get("expect_exit", 0)
+                if type(expect) is not int or not 0 <= expect <= 125:
+                    raise Blocked("verification expect_exit must be an integer from 0 to 125")
                 with tempfile.TemporaryDirectory(prefix="tld-verify-") as scratch:
                     home, tree = Path(scratch) / "runtime", Path(scratch) / "project"
                     home.mkdir(mode=0o700)
                     materialize(tree, files)
-                    if cwd != "." and (not canonical_path(cwd) or not (tree / cwd).is_dir()):
+                    if cwd != "." and not _cwd_inside(tree, cwd):
                         raise Blocked("verification cwd is missing or unsafe")
-                    argv = ("/bin/sh", "-ec", 'cd -- "$1"; exec /bin/sh -ec "$2"', "verify", str(tree / cwd), command)
+                    if expect:
+                        # The marker holds the command's own exit code, so a runner failure with the same code cannot pass.
+                        argv = ("/bin/sh", "-c", 'cd -- "$1" || exit 126; /bin/sh -ec "$2"; code=$?; '
+                                'printf "%s" "$code" > "$3/exit-code"; exit "$code"',
+                                "verify", str(tree / cwd), command, str(home))
+                    else:
+                        argv = ("/bin/sh", "-ec", 'cd -- "$1"; exec /bin/sh -ec "$2"', "verify", str(tree / cwd), command)
                     outcome = self._offline(tree, home, argv, run)
+                    if expect:
+                        outcome = _expected_exit(outcome, expect, home)
                     if outcome.state == State.COMPLETED:
                         try:
                             check_inputs(tree, files)

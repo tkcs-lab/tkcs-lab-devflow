@@ -34,6 +34,7 @@ class Phase:
     level: str
     human_gate: bool
     retire: bool
+    verify: tuple = ()
 
 
 def overlaps(left, right):
@@ -111,8 +112,23 @@ class Implementation:
         if data.get("screenshots_after_merge"):
             raise Blocked("this route cannot collect screenshot evidence after phase integration")
         self.tool = finish.openspec_tool(package, self.profile["spec"]["version"]) if "spec_change" in data else None
+        self.verify_allowed = set()
+        if record.get("source") == "plan-file":
+            scopes = self._plan_file_scopes(scopes, catalog)
         self.phases = self._scopes(scopes)
         self.refs = []
+
+    def _plan_file_scopes(self, given, catalog):
+        """A plan-file approval derives its scopes; a scope file is the manual route of a version 1 manifest."""
+        if given is not None and manifest.manifest_version(self.data)[0] != 2:
+            return given
+        try:
+            derived = manifest.derive_scopes(self.data, frozenset(catalog), plan_dir=self.profile["docs"]["plan_dir"])
+        except ValueError as error:
+            raise Blocked(str(error)) from None
+        if given is not None and given != derived:
+            raise Blocked("the scope file differs from the derived scopes")
+        return derived
 
     def _scopes(self, requested):
         if not isinstance(requested, dict) or set(requested) != {p["id"] for p in self.data["phases"]}:
@@ -145,9 +161,12 @@ class Implementation:
                     or scope.classify(list(edits), row["touches"], {}, [])["out_of_scope"]):
                 raise Blocked(f"invalid or unauthorized literal scope for {row['id']}")
             self.repo.check_scope({}, edits)
+            verify = tuple(row.get("verify", ()))
+            if not all(local.safe_text(entry["run"]) for entry in verify):
+                raise Blocked("unsafe verification command")
             result.append(Phase(row["id"], tuple(row.get("depends_on", [])), tuple(row["touches"]), edits, reads,
                                 row["brief"], tuple(row["acceptance"]), row.get("worker_level") or
-                                self.profile["models"]["worker"], row.get("human_gate", False), retirement))
+                                self.profile["models"]["worker"], row.get("human_gate", False), retirement, verify))
         return result
 
     def initialize(self):
@@ -161,8 +180,10 @@ class Implementation:
         for row in self.data.get("manual_before", []):
             self._confirm("manual-before", {"id": row["id"], "title": row["title"], "done_when": row["done_when"],
                                             "why": row["why"], "approval": approval["digest"]})
-        if self.after["unknown"]:
-            self._confirm("post-integration commands", {"commands": self.after["unknown"], "approval": approval["digest"]})
+        confirmed = set(self.record.get("confirmed_commands", []))
+        if unknown := [cmd for cmd in self.after["unknown"] if cmd not in confirmed]:
+            self._confirm("post-integration commands", {"commands": unknown, "approval": approval["digest"]})
+        self.verify_allowed = set(self.after["trusted"]) | (confirmed & set(self.after["unknown"]))
 
     def _confirm(self, gate, evidence):
         passed = self.confirm(gate, evidence)
@@ -319,6 +340,11 @@ class Implementation:
         self._checks(merged, "fast", attempt["verification"])
         if commands := self.data.get("verify_after_merge"):
             self._checks(merged, "after-merge", attempt["verification"], commands)
+        if phase.verify:
+            for row in phase.verify:
+                if phases.verify_key(row) not in self.verify_allowed:
+                    raise Blocked("verification command was not trusted or confirmed")
+            self._checks(merged, "phase-verify", attempt["verification"], [dict(row) for row in phase.verify])
         if phase.human_gate:
             self._confirm("phase approval", {"phase": phase.id, "commit": merged, "base": head,
                                              "paths": sorted(change.path for change in delta),
