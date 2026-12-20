@@ -547,14 +547,14 @@ def approve_plan(args, project, root, ask=input):
     text = candidate["plan"]
     commands = phases.check_commands(data, profile)
     unknown = commands["unknown"]
-    if not all(local.safe_text(command) for command in unknown):
-        raise Invalid("a verification command is not safe text")
+    if not all(local.safe_text(command) and not set(command) & set("\n\r\t") for command in unknown):
+        raise Invalid("a verification command is not safe single-line text")
     try:
         tracked = frozenset(tracked_paths(project, binding["base"]))
         scopes = local.encode(manifest.derive_scopes(data, tracked, plan_dir=profile["docs"]["plan_dir"].rstrip("/"))
                               ).decode()
     except ValueError as error:
-        scopes = f"not derivable ({error}); implement.py needs --scopes"
+        scopes = f"not derivable ({summary.scrub(str(error))}); implement.py needs --scopes"
     extended = plan_file_binding(binding, head, text, data)
     content_digest = local.digest(candidate)
     print(f"\nRepository {binding['repository']}\nBase {binding['main']} {binding['base']}"

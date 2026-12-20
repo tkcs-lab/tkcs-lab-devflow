@@ -255,3 +255,13 @@ def test_plan_contract_approval_spec_variant_roundtrip(repo, monkeypatch, state)
     base = f"openspec/changes/{SLUG}/"
     assert set(record["candidate"]["files"]) == {base + ".openspec.yaml", base + "proposal.md",
                                                   base + "specs/fixture/spec.md"}
+
+
+def test_plan_contract_approval_escape_in_scope_error_is_scrubbed(repo, monkeypatch, state, capsys):
+    glob = PLAN.replace("touches: [hello.txt]", 'touches: ["hello.*\\e[8m"]')
+    project, pin = repo
+    sha, path = plan_only_commit(project, pin, glob)
+    remote_head(monkeypatch, sha)
+    approve(project, state, path)
+    out = capsys.readouterr().out
+    assert "scopes: not derivable" in out and "\x1b" not in out
