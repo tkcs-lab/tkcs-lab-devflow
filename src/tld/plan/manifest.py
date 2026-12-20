@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Validate a plan's implementation manifest, for /make-plan (before it pushes) and /implement (before it starts).
 
-    tld plan validate-manifest PLAN.md|MANIFEST.yaml [--profile .tld/toolkit.yaml] [--ref REF]
+    tld plan validate-manifest PLAN.md|MANIFEST.yaml [--profile .tld/toolkit.yaml] [--ref REF] [--base REF]
 
 PLAN.md: the first fenced yaml block under the '## Implementation manifest' heading is checked.
+--base REF: a version 2 `read` file must exist at that commit (or be edited by a phase it depends on).
 Exit 0 (warnings go to stderr) or 1 with one error per line. Python 3.11+, PyYAML.
 """
 from __future__ import annotations
@@ -12,6 +13,7 @@ import argparse
 import fnmatch
 import posixpath
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -23,7 +25,8 @@ from tld.guard._common import BUILTIN_PROTECT_ALLOW, DEFAULT_PROTECT_PATHS
 HEADING = "## Implementation manifest"
 LEVELS = ("strong", "standard", "fast")
 WILDCARDS = "*?["
-TOP_KEYS = ("plan_slug", "feature_branch", "tracking_issue", "spec_change", "sysml_change", "closes", "max_parallel", "manual_before",
+MANIFEST_VERSION = 2
+TOP_KEYS = ("plan_slug", "manifest_version", "feature_branch", "tracking_issue", "spec_change", "sysml_change", "closes", "max_parallel", "manual_before",
             "manual_after", "manual", "verify_after_merge", "screenshots_after_merge", "final_checks", "phases")
 ID_RE = r"[a-z0-9]+(-[a-z0-9]+)*"
 # One entry per fenced manifest key: only the last phase may touch the fenced paths. The messages are the
@@ -54,7 +57,10 @@ FENCES = {
     },
 }
 PHASE_KEYS = ("id", "title", "depends_on", "complexity", "touches", "brief", "acceptance", "human_gate",
-              "worker_level", "worker_level_reason")
+              "worker_level", "worker_level_reason", "edit", "read", "verify")
+V2_PHASE_KEYS = ("edit", "read", "verify")
+VERIFY_KEYS = ("run", "cwd", "expect_exit")
+OPEN_DECISION_RE = re.compile(r"\b(choose|decide|consider|if appropriate)\b|\be\.g\.", re.I)
 HINTS = {  # legacy keys (claude-toolkit) and what replaced them
     "worker_model": "use worker_level (strong, standard or fast); tld migrate rewrites it",
     "worker_model_reason": "use worker_level_reason; tld migrate rewrites it",
@@ -96,6 +102,57 @@ def _static_prefix(pattern: str) -> str:
 
 def _norm(path: str) -> str:
     return path.strip().removeprefix("./")
+
+
+def literal_path(entry) -> bool:
+    """True when `entry` is one literal repository path: no wildcard, no trailing or leading '/', no backslash,
+    no '.', '..' or empty segment, no surrounding whitespace."""
+    if not isinstance(entry, str) or not entry or entry != entry.strip() or not entry.isprintable():
+        return False
+    if any(c in entry for c in WILDCARDS) or entry.endswith("/") or entry.startswith("/") or "\\" in entry:
+        return False
+    return all(seg not in ("", ".", "..") for seg in entry.split("/"))
+
+
+def manifest_version(manifest) -> tuple[int, list[str]]:
+    """The manifest version (1 when absent) and the errors of the `manifest_version` key."""
+    if not isinstance(manifest, dict) or "manifest_version" not in manifest:
+        return 1, []
+    value = manifest["manifest_version"]
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        return 1, ["manifest_version must be 1 or 2"]
+    if value > MANIFEST_VERSION:
+        return value, [f"manifest_version {value} is newer than this tld supports ({MANIFEST_VERSION})"]
+    return value, []
+
+
+def retirement_phase(manifest) -> str | None:
+    """The id of the last phase when `spec_change` or `sysml_change` is set, else None."""
+    if not isinstance(manifest, dict) or not (manifest.get("spec_change") or manifest.get("sysml_change")):
+        return None
+    phases = manifest.get("phases")
+    if isinstance(phases, list) and phases and isinstance(phases[-1], dict):
+        pid = phases[-1].get("id")
+        return pid if isinstance(pid, str) else None
+    return None
+
+
+def path_exists(path: str, tracked, manifest, plan_dir: str) -> bool:
+    """True when `path` is in `tracked` (the paths at the base commit) or belongs to the plan's own bundle
+    (committed with the plan, not at the base): openspec/changes/<plan_slug>/, sysml/changes/<plan_slug>/ and
+    <plan_dir>/<tracking_issue or plan_slug>/."""
+    if tracked is not None and path in tracked:
+        return True
+    manifest = manifest if isinstance(manifest, dict) else {}
+    slug = manifest.get("plan_slug")
+    issue = manifest.get("tracking_issue")
+    prefixes = []
+    if isinstance(slug, str) and slug:
+        prefixes += [f"openspec/changes/{slug}/", f"sysml/changes/{slug}/"]
+    name = issue if isinstance(issue, int) and not isinstance(issue, bool) and issue else slug
+    if name:
+        prefixes.append(f"{plan_dir.rstrip('/')}/{name}/")
+    return any(path.startswith(prefix) for prefix in prefixes)
 
 
 def path_matches(path: str, pattern: str) -> bool:
@@ -256,13 +313,88 @@ def _is_plan_record(entry: str, plan_dir: str, known: tuple[str, ...] = ()) -> b
     return any(path_matches(f"{base}/{sl}/{f}", name) for sl in slugs for f in ("plan.md", "deviations.md"))
 
 
-def validate(manifest, profile: dict | None = None, *, plan_dir: str = "docs/plans") -> tuple[list[str], list[str]]:
+def _path_list(pid: str, ph: dict, key: str, errors: list[str]) -> list[str] | None:
+    """The entries of a version 2 `edit` or `read` list (None when absent or not a list); reports its errors."""
+    if key not in ph:
+        errors.append(f"phase '{pid}': manifest_version 2 needs an edit list" if key == "edit"
+                      else f"phase '{pid}': manifest_version 2 needs a read list (it may be empty)")
+        return None
+    value = ph[key]
+    if not isinstance(value, list):
+        errors.append(f"phase '{pid}': {key} must be a list of paths")
+        return None
+    seen: set = set()
+    out = []
+    for entry in value:
+        if not literal_path(entry):
+            errors.append(f"phase '{pid}': {key} '{entry}' is not a literal path")
+        elif entry in seen:
+            errors.append(f"phase '{pid}': {key} '{entry}' is listed twice")
+        else:
+            seen.add(entry)
+            out.append(entry)
+    return out
+
+
+def _check_v2_phase(pid: str, ph: dict, errors: list[str], warnings: list[str], retire: bool = False) -> None:
+    """The version 2 keys of one phase: `edit`, `read`, `verify` and the open-decision warning of the brief."""
+    edit = _path_list(pid, ph, "edit", errors)
+    if edit is not None:
+        touches = ph.get("touches")
+        touches = touches if isinstance(touches, list) else []
+        for entry in edit:
+            if not any(isinstance(t, str) and path_matches(entry, t) for t in touches):
+                errors.append(f"phase '{pid}': edit '{entry}' is outside touches")
+        if ph["edit"] == [] and not retire:
+            errors.append(f"phase '{pid}': edit must not be empty")
+    _path_list(pid, ph, "read", errors)
+
+    verify = ph.get("verify")
+    if verify is None or verify == []:
+        errors.append(f"phase '{pid}': manifest_version 2 needs at least one verify entry")
+    elif not isinstance(verify, list):
+        errors.append(f"phase '{pid}': verify must be a list of mappings")
+    else:
+        for i, entry in enumerate(verify):
+            where = f"phase '{pid}': verify[{i}]"
+            if not isinstance(entry, dict):
+                errors.append(f"{where} must be a mapping")
+                continue
+            for key in entry:
+                if key not in VERIFY_KEYS:
+                    errors.append(f"{where} unknown key '{key}'")
+            run = entry.get("run")
+            if not isinstance(run, str) or not run.strip() or "\n" in run.strip() or "\r" in run:
+                errors.append(f"{where} needs a non-empty run command")
+            elif run.split()[0] == "dispatch":
+                errors.append(f"{where} must not use dispatch")
+            if "cwd" in entry:
+                cwd = entry["cwd"]
+                if not (cwd == "." or (literal_path(cwd) and not any(c in cwd for c in "$`~"))):
+                    errors.append(f"{where} cwd must be a relative path inside the repository")
+            if "expect_exit" in entry:
+                code = entry["expect_exit"]
+                if not isinstance(code, int) or isinstance(code, bool) or not 0 <= code <= 125:
+                    errors.append(f"{where} expect_exit must be an integer from 0 to 125")
+
+    brief = ph.get("brief")
+    if isinstance(brief, str):
+        found = OPEN_DECISION_RE.search(brief)
+        if found:
+            warnings.append(f"phase '{pid}': the brief leaves a decision open ('{found.group(0)}'); spell it out")
+
+
+def validate(manifest, profile: dict | None = None, *, plan_dir: str = "docs/plans",
+             tracked=None) -> tuple[list[str], list[str]]:
     errors: list[str] = []
     warnings: list[str] = []
     if not isinstance(manifest, dict):
         return ["the manifest must be a YAML mapping"], []
 
     errors += _unknown(manifest, TOP_KEYS, "")
+    version, version_errors = manifest_version(manifest)
+    errors += version_errors
+    retire = retirement_phase(manifest)
     for key in ("plan_slug", "feature_branch", "phases"):
         if not _nonempty(manifest.get(key)):
             errors.append(f"missing required key '{key}'")
@@ -330,6 +462,8 @@ def validate(manifest, profile: dict | None = None, *, plan_dir: str = "docs/pla
     ids: list[str] = []
     deps: dict[str, list[str]] = {}
     touches: dict[str, list[str]] = {}
+    v2_edit: dict[str, list[str]] = {}
+    v2_read: dict[str, list[str]] = {}
     for i, ph in enumerate(phases):
         if not isinstance(ph, dict):
             errors.append(f"phases[{i}] must be a mapping")
@@ -342,6 +476,15 @@ def validate(manifest, profile: dict | None = None, *, plan_dir: str = "docs/pla
             errors.append(f"duplicate phase id '{pid}'")
         ids.append(pid)
         errors += _unknown(ph, PHASE_KEYS, f"phase '{pid}': ")
+        if version == 2:
+            _check_v2_phase(pid, ph, errors, warnings, retire=(pid == retire))
+            for key, store in (("edit", v2_edit), ("read", v2_read)):
+                if isinstance(ph.get(key), list):
+                    store[pid] = [x for x in ph[key] if literal_path(x)]
+        elif not version_errors:
+            for key in V2_PHASE_KEYS:
+                if key in ph:
+                    errors.append(f"phase '{pid}': '{key}' needs manifest_version: 2")
         for field in ("title", "brief", "acceptance"):
             if not _nonempty(ph.get(field)):
                 errors.append(f"phase '{pid}' is missing '{field}'")
@@ -426,6 +569,24 @@ def validate(manifest, profile: dict | None = None, *, plan_dir: str = "docs/pla
                             f"phases '{a}' and '{b}' can run at the same time but both touch "
                             f"'{pa}' / '{pb}': add a depends_on edge or split the path"
                         )
+    if version == 2:
+        for pid in ids:
+            for path in v2_read.get(pid, []):
+                if tracked is None or path_exists(path, tracked, manifest, plan_dir):
+                    continue
+                if any(path in v2_edit.get(dep, []) for dep in reach.get(pid, set())):
+                    continue
+                errors.append(f"phase '{pid}': read '{path}' does not exist at the base commit")
+        for i, a in enumerate(ids):
+            for b in ids[i + 1:]:
+                if {a, b} & (reach.get(a, set()) | reach.get(b, set())):
+                    continue
+                for reader, writer in ((a, b), (b, a)):
+                    for path in v2_read.get(reader, []):
+                        if path in v2_edit.get(writer, []):
+                            warnings.append(
+                                f"phases '{a}' and '{b}' can run at the same time but '{reader}' reads '{path}' "
+                                f"that '{writer}' edits; the controller runs them one after the other")
     for pid in ids:
         if not touches.get(pid):
             warnings.append(f"phase '{pid}' has no 'touches'; overlap with parallel phases cannot be checked")
@@ -437,6 +598,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("plan")
     ap.add_argument("--profile", help="resolved or raw .tld/toolkit.yaml, to check feature_branch against git.branch_types")
     ap.add_argument("--ref", help="the branch the plan file is on: it may only be on main or on its own feature branch")
+    ap.add_argument("--base", help="a commit: every version 2 `read` file must exist at it (or be edited by an earlier phase)")
     args = ap.parse_args(argv)
 
     path = Path(args.plan)
@@ -471,7 +633,19 @@ def main(argv: list[str] | None = None) -> int:
             plan_dir = str(docs["plan_dir"])
         if isinstance(git, dict) and git.get("main_branch"):
             main_branch = str(git["main_branch"])
-    errors, warnings = validate(manifest, profile, plan_dir=plan_dir.rstrip("/") or plan_dir)
+    tracked = None
+    if args.base is not None:
+        try:
+            done = subprocess.run(["git", "ls-tree", "-r", "--name-only", "-z", args.base],
+                                  capture_output=True, text=True, timeout=60)
+            failed = done.returncode != 0
+        except (OSError, subprocess.SubprocessError):
+            failed = True
+        if failed:
+            print(f"manifest: cannot list paths at '{args.base}'", file=sys.stderr)
+            return 1
+        tracked = frozenset(p for p in done.stdout.split("\0") if p)
+    errors, warnings = validate(manifest, profile, plan_dir=plan_dir.rstrip("/") or plan_dir, tracked=tracked)
     for w in warnings:
         print(f"manifest: warning: {w}", file=sys.stderr)
     for e in errors:
