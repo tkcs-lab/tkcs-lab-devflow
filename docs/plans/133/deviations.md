@@ -46,4 +46,7 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## Finishing
 
-- pending
+- final: scope disposition: no phase changed a path outside its touches, so nothing was accepted or reverted
+- final: plan section 3.3 text is stale: the owned-path rule in assets.OWNED is stricter (no dot or dot-dot component, no trailing newline); the plan file was not edited
+- final: fix round: 24 fixed, 5 declined
+- final: fix round declines: F11 is the plan own verbatim command text, F25 and F26 need a live OpenCode 2.6.4 (live acceptance step 7), F28 and F29 name no repository path; F5 needed a second commit (folder flock) after the new race test found two holders
