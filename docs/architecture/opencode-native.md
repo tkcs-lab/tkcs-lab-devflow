@@ -165,7 +165,7 @@ A worktree is not an operating-system security boundary, and neither is mode 070
 
 | Event | Handling | Counts as |
 |---|---|---|
-| Interruption (controller or server stops) | `tld implement --resume` (proposed) re-verifies approval, binding and that `refs/heads/<feature>` equals `ledger.head`, marks attempts left `running` as `abandoned`, records their sessions under `orphan_sessions`, preserves their worktrees, starts a fresh attempt from the head; never reuses an abandoned worktree (today there is no resume, `src/tld/implementation/controller.py:153`) | attempt in `attempts_total`, no correction round |
+| Interruption (controller or server stops) | Built (#143): `implement.py --runtime native --resume` (see [Resuming](../guides/opencode-native-run.md#resuming) in the run guide) re-verifies approval, binding and that `refs/heads/<feature>` equals `ledger.head`, marks attempts left `running` as `abandoned`, records their sessions under `orphan_sessions`, preserves their worktrees, starts a fresh attempt from the head; never reuses an abandoned worktree | attempt in `attempts_total`, no correction round |
 | Execution failure, timeout, cancel | one retry from the latest head, as today | execution attempt, within `ATTEMPTS` |
 | Verification failure of the proposal | `rejected`; correction by R-true resume or fresh attempt with the failing evidence | correction round |
 | Review finding (phase roles, final review) | same correction path; final-review repair rounds rise from one (`src/tld/implementation/controller.py:427-429`) to two, recommended, pending O4, each re-running gates and the final review for the new head | correction round, or repair round |
