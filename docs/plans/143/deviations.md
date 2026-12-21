@@ -63,6 +63,7 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 - final: Fix round: fix-1 (p7 tests), fix-2 (p8 resume stops at verified; scopes test) and fix-3 (p1 loopback cases, SECURITY.md native paragraph, verification-limits scenario moved to the guide risks) were merged. Full suite after merges: 9496 and 9503 passed. One full-suite run after the fix-2 merge showed 1 failure (test name not captured) and passed on rerun; one worker run showed 2 failures and passed on rerun: suspected flake, unresolved.
 - final: Review 2 (changes, 1 blocking). All 8 blocking findings of review 1 confirmed fixed. 1: the main() branch for a resumed native run returning None (prints "Run verified. Publish with --resume-publication.", exit 0) has no test (adapters/opencode/implement.py:342, fix-2 / p8). Waiting for the owner (ask a-49e3bd8be2fa7f3e).
 - final: Owner answered fix for review 2. fix-4 (test for the resumed native main() exit) merged; full suite 9504 passed. The earlier suspected flake is identified: tests/core/test_guard_mutations.py::test_only_public_and_pubkey_exempt_a_name[REPUBLISH_API_KEY] builds random content with _rand(40) and failed once in a worker run (passes alone); neither that test nor src/tld/guard is touched by this branch, so it is a pre-existing random flake, left for the owner.
+- final: Review 3 (approve): the review 2 finding is fixed (mutation check failed as expected); all final_checks pass; full suite 9504 passed. Non-blocking findings of reviews 1 and 2 go to the fix round.
 
 ## Finishing
 
