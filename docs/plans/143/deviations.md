@@ -5,7 +5,9 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p1-native-config
 
-- pending
+- retry: sent back once: the security review had run at the wrong point (adhoc) and roles verify failed; the worker reran it at implement_phase and added no commit
+- worker: hardened the config and journal checks beyond the brief after its security review (regular-file, size and owner checks, typed journal fields); no design change
+- review: none
 
 ## p2-worktree
 
