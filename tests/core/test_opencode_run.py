@@ -1,0 +1,139 @@
+import json
+import os
+import stat
+import sys
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from tld.workers import opencode_run
+from tld.workers.process import State
+from tld.workers.repository import Blocked
+
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "opencode-native"
+STREAM = FIXTURES / "run-events.jsonl"
+EXPORT = FIXTURES / "session-export.json"
+SESSION = "ses_d681ff110ffeSYpk0RVZ3q0wdv"  # docs/plans/143/evidence/summary.txt, probe a4
+
+SCRIPT = '''#!PYTHON
+import json, os, sys
+here = HERE
+open(os.path.join(here, "argv.json"), "w").write(json.dumps(sys.argv[1:]))
+open(os.path.join(here, "stdin_eof"), "w").write(str(sys.stdin.read() == ""))
+stream = open(STREAM, "rb").read()
+export = json.load(open(EXPORT))
+if sys.argv[1] == "run":
+    sys.stdout.buffer.write(stream)
+    if os.environ.get("FAKE_PAD"):
+        line = json.dumps({"type": "text", "sessionID": export["info"]["id"],
+                           "part": {"type": "text", "text": "x" * 65536}}) + "\\n"
+        sys.stdout.write(line * 32)
+elif sys.argv[1:3] == ["session", "export"]:
+    if os.environ.get("FAKE_FAIL") or sys.argv[3] != export["info"]["id"]:
+        sys.stderr.write("Session not found: " + sys.argv[3] + "\\n")
+        sys.exit(1)
+    export["info"]["location"]["directory"] = os.environ.get("FAKE_DIR", os.getcwd())
+    json.dump(export, sys.stdout)
+'''
+
+
+def fake(tmp_path, **extra):
+    exe = tmp_path / "opencode"
+    exe.write_text(SCRIPT.replace("PYTHON", sys.executable).replace("HERE", repr(str(tmp_path)))
+                   .replace("STREAM", repr(str(STREAM))).replace("EXPORT", repr(str(EXPORT))))
+    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+    config = dict(executable=exe, server="http://127.0.0.1:4096", dir_flag=False, deadline_seconds=60,
+                  stall_seconds=60, output_bytes=16 * 1024 * 1024)
+    config.update(extra)
+    return SimpleNamespace(**config)
+
+
+def call(config, tmp_path, **kw):
+    return opencode_run.argv(config, model="bifrost/local-coder", agent="tld-implementer", title="t",
+                             prompt="do it", cwd=str(tmp_path), **kw)
+
+
+def started():
+    pass
+
+
+def test_argv_shape_and_stdin_closed(tmp_path):
+    config = fake(tmp_path)
+    head = [str(config.executable), "run", "--server", "http://127.0.0.1:4096", "--model", "bifrost/local-coder",
+            "--agent", "tld-implementer", "--format", "json", "--title", "t"]
+    assert call(config, tmp_path) == head + ["--", "do it"]
+    assert call(config, tmp_path, session=SESSION) == head + ["-s", SESSION, "--", "do it"]
+    assert call(fake(tmp_path, dir_flag=True), tmp_path) == head + ["--dir", str(tmp_path), "--", "do it"]
+    done = opencode_run.run_turn(config, argv=call(config, tmp_path), cwd=tmp_path, env=opencode_run.environment(config),
+                                 cancel=threading.Event(), started=started)
+    assert done.state == State.COMPLETED
+    assert json.loads((tmp_path / "argv.json").read_text()) == call(config, tmp_path)[1:]
+    assert (tmp_path / "stdin_eof").read_text() == "True"
+
+
+def test_environment_allowlist(monkeypatch):
+    for name in ("TLD_BOARD_TOKEN", "GH_TOKEN", "ANTHROPIC_API_KEY"):
+        monkeypatch.setenv(name, "secret")
+    monkeypatch.setenv("HOME", "/home/x")
+    monkeypatch.delenv("LC_ALL", raising=False)
+    env = opencode_run.environment(None)
+    assert env["HOME"] == "/home/x" and "LC_ALL" not in env
+    assert not {"TLD_BOARD_TOKEN", "GH_TOKEN", "ANTHROPIC_API_KEY"} & set(env)
+    assert (env["TERM"], env["NO_COLOR"], env["CI"]) == ("dumb", "1", "1")
+    assert set(env) <= set(opencode_run.ENVIRONMENT) | {"TERM", "NO_COLOR", "CI"}
+
+
+def test_decode_fixture_session():
+    decoded = opencode_run.decode(STREAM.read_bytes())
+    assert decoded == opencode_run.Decoded(SESSION, "done")
+
+
+def test_decode_conflicting_missing_malformed():
+    def line(**kw):
+        return json.dumps(kw).encode() + b"\n"
+    with pytest.raises(opencode_run.SessionMissing, match="no session identifier in the run output"):
+        opencode_run.decode(line(type="text", part={"text": "hi"}))
+    with pytest.raises(opencode_run.SessionMissing):
+        opencode_run.decode(b"")
+    for bad in (line(type="text", sessionID="ses_a") + line(type="text", sessionID="ses_b"),
+                line(type="text", sessionID="ses_a", part={"sessionID": "ses_b"}),
+                line(type="text", sessionID=7), line(type="text", sessionID="--server=x"),
+                b'{"a":' * 100000 + b"\n", line(type="text", sessionID=""),
+                b"not json\n", b"[1]\n", b"\xff\n", line(type="text", sessionID="ses_a", part={"text": 3})):
+        with pytest.raises(Blocked, match="malformed OpenCode run output") as raised:
+            opencode_run.decode(bad)
+        assert not isinstance(raised.value, opencode_run.SessionMissing)
+
+
+def test_run_turn_accepts_stream_over_one_mib(tmp_path):
+    config = fake(tmp_path)
+    env = {**opencode_run.environment(config), "FAKE_PAD": "1"}
+    done = opencode_run.run_turn(config, argv=call(config, tmp_path), cwd=tmp_path, env=env,
+                                 cancel=threading.Event(), started=started)
+    assert done.state == State.COMPLETED and len(done.stdout) > 2 * 1024 * 1024
+    assert opencode_run.decode(done.stdout).session == SESSION
+
+
+def test_confirm_accepts_confirmed_session(tmp_path):
+    config = fake(tmp_path)
+    env = opencode_run.environment(config)
+    opencode_run.confirm(config, SESSION, cwd=str(tmp_path), env=env)
+    assert json.loads((tmp_path / "argv.json").read_text()) == ["session", "export", SESSION, "--server", config.server]
+    link = tmp_path.parent / (tmp_path.name + "-link")
+    os.symlink(tmp_path, link)
+    opencode_run.confirm(config, SESSION, cwd=str(link), env={**env, "FAKE_DIR": str(tmp_path)})
+
+
+def test_confirm_refuses_unknown_session_or_failed_export(tmp_path):
+    config = fake(tmp_path)
+    env = opencode_run.environment(config)
+    cases = [("ses_unknown", env, tmp_path), (SESSION, {**env, "FAKE_FAIL": "1"}, tmp_path),
+             (SESSION, {**env, "FAKE_DIR": "/elsewhere"}, tmp_path)]
+    for session, case_env, cwd in cases:
+        with pytest.raises(opencode_run.SessionInvalid, match="the server did not confirm the session"):
+            opencode_run.confirm(config, session, cwd=str(cwd), env=case_env)
+    broken = SimpleNamespace(**{**vars(config), "executable": tmp_path / "missing"})
+    with pytest.raises(opencode_run.SessionInvalid):
+        opencode_run.confirm(broken, SESSION, cwd=str(tmp_path), env=env)
