@@ -1,0 +1,68 @@
+"""Checks that run before a native execution creates any ledger or worktree (plan 143, sections 3.7b and 3.11)."""
+import subprocess
+import urllib.error
+import urllib.request
+
+import tld
+from tld.install import assets as installed, state
+from tld.roles import dispatch
+from tld.workers.local import UNAVAILABLE_ROLES
+from tld.workers.repository import Blocked
+
+
+def _assets(config):
+    result = state.check(config.assets_dir)
+    if result.manifest is None or result.problems:
+        first = result.problems[0] if result.problems else (installed.MANIFEST, "missing")
+        raise Blocked("native preflight: the OpenCode assets are not installed or are not consistent "
+                      f"({first[0]}: {first[1]})")
+    return result.manifest["version"]
+
+
+def _opencode(config):
+    try:
+        done = subprocess.run([str(config.executable), "--version"], stdin=subprocess.DEVNULL, capture_output=True,
+                              timeout=30)
+        actual = done.stdout.decode("utf-8", "replace").strip() if done.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        actual = ""
+    if actual != config.opencode_version:
+        raise Blocked(f"native preflight: OpenCode {actual} differs from the configured {config.opencode_version}")
+    return actual
+
+
+def _server(config):
+    try:
+        urllib.request.build_opener(urllib.request.ProxyHandler({})).open(config.server, timeout=5).close()
+    except urllib.error.HTTPError:
+        return  # any HTTP answer counts
+    except (urllib.error.URLError, OSError, ValueError):
+        raise Blocked(f"native preflight: the OpenCode server does not answer at {config.server}") from None
+
+
+def check(config, project) -> dict:
+    assets = _assets(config)
+    if tld.__version__ != assets:
+        raise Blocked(f"native preflight: tld {tld.__version__} differs from the installed assets {assets}")
+    actual = _opencode(config)
+    _server(config)
+    return {"server": config.server, "opencode_version": actual, "tld_version": tld.__version__,
+            "assets_version": assets, "worktree_root": str(config.worktree_root)}
+
+
+def roles(profile, phases, plan_path, deviations_path) -> None:
+    """Refuse a profile that needs a role the native route cannot run; the profile is never edited."""
+    everything = sorted({path for phase in phases for path in phase.edits} | {plan_path, deviations_path})
+    problems = []
+    for point in ("implement_phase", "implement_final", "dod"):
+        seen = set()
+        groups = [sorted(phase.edits) for phase in phases] if point == "implement_phase" else [everything]
+        for changed in groups:
+            required = dispatch.required(profile, point, changed)
+            for item in required["required"]:
+                if ((item["role"] in UNAVAILABLE_ROLES or item["role"] in required["disabled"]
+                     or item["mode"] == "edit") and (item["role"], item["mode"]) not in seen):
+                    seen.add((item["role"], item["mode"]))
+                    problems.append(f"native roles: unsupported at {point}: {item['role']} ({item['mode']})")
+    if problems:
+        raise Blocked("; ".join(problems))

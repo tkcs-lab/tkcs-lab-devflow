@@ -9,6 +9,7 @@ import secrets
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import quote, urlencode
 
 from install import TOOLKIT
@@ -24,7 +25,9 @@ from tld.plan import local, summary
 from tld.plan.phases import PlanError
 from tld.roles.dispatch import RolesError
 from tld.sysml.model import ModelError
+from tld.workers import native_config, native_preflight
 from tld.workers.local import Controller
+from tld.workers.native import NativeController
 from tld.workers.repository import Blocked, Repository
 
 
@@ -137,9 +140,37 @@ def attended(gate, evidence):
     return input(f"Type {challenge} to confirm this evidence, or press Enter to stop: ") == challenge
 
 
-def run(args, *, runtime_factory=OpenCode, remote_factory=GitHub, confirm=attended):
+def native_context(args, native_path, project, root, record, profile, confirm):
+    """Load the native config and refuse an unusable installation or profile before any ledger exists."""
+    config = native_config.load(native_path, project=project, state=root)
+    facts = native_preflight.check(config, project)
+    scopes = None
+    if args.scopes is not None:
+        path = args.scopes.resolve(strict=True)
+        if path.is_relative_to(project) or path.is_relative_to(root):
+            raise Blocked("scopes must be provided outside the project and controller state")
+        scopes = json.loads(read_regular(path, local.MAX_CANDIDATE), object_pairs_hook=local.unique)
+    # The approved plan, its derived scopes and the profile are only known here; the throwaway object reads nothing
+    # else from the workers, so the real controller is built later exactly as for the legacy runtime.
+    probe = Implementation(SimpleNamespace(repo=Repository(project, profile)), None, record, scopes, TOOLKIT, confirm,
+                           native=facts)
+    native_preflight.roles(probe.profile, probe.phases, probe.plan_path, probe.deviations_path)
+    return config, facts
+
+
+def run(args, *, runtime_factory=OpenCode, remote_factory=GitHub, confirm=attended, native_factory=NativeController):
     project = args.project.resolve(strict=True)
     root = state_root(args.state_dir, project)
+    native = getattr(args, "runtime", "legacy") == "native"
+    resume = getattr(args, "resume", False)
+    native_path = getattr(args, "native_config", None)
+    if native:
+        if args.sandbox is not None or args.model_config is not None:
+            raise Blocked("--sandbox and --model-config belong to the legacy runtime")
+        if native_path is None:
+            raise Blocked("--runtime native requires --native-config")
+    elif native_path is not None or resume:
+        raise Blocked("--native-config and --resume need --runtime native")
     if os.environ.get("TLD_BOARD_URL") or os.environ.get("TLD_BOARD_TOKEN"):
         raise Blocked("the local controller cannot enforce the configured central board")
     if not 1 <= args.parallelism <= MAX_PARALLEL:
@@ -150,6 +181,18 @@ def run(args, *, runtime_factory=OpenCode, remote_factory=GitHub, confirm=attend
     def approved():
         return load_approved(project, root, args.approval, args.branch)
 
+    config = facts = None
+    if native and not (args.resume_ci or args.resume_publication):
+        if not args.title:
+            raise Blocked("execution requires --native-config and --title")
+        record = approved()
+        pre = record["binding"]
+        fresh, profile = context(project, args.branch, pre["spec"], pre["sysml"])
+        if fresh != {key: pre[key] for key in fresh}:
+            raise Blocked("the approved plan no longer matches the trusted default")
+        if resume and not (root / f"implement-{args.approval}" / "ledger.json").exists():
+            raise Blocked("nothing to resume: no ledger for this approval")
+        config, facts = native_context(args, native_path, project, root, record, profile, confirm)
     with Ledger.open(root, args.approval) as ledger:
         if args.resume_ci:
             # Once the PR is open, resuming may observe and request review of that
@@ -197,13 +240,19 @@ def run(args, *, runtime_factory=OpenCode, remote_factory=GitHub, confirm=attend
                 title=ledger.data["publication"].get("title"), body=ledger.data["publication"].get("body"))
 
         plan_file = record.get("source") == "plan-file"
-        if not all((args.sandbox, args.model_config, args.title) if plan_file else
-                   (args.scopes, args.sandbox, args.model_config, args.title)):
+        if native:
+            if not (plan_file or args.scopes):
+                raise Blocked("execution requires --scopes, --native-config and --title")
+        elif not all((args.sandbox, args.model_config, args.title) if plan_file else
+                     (args.scopes, args.sandbox, args.model_config, args.title)):
             raise Blocked("execution requires --sandbox, --model-config and --title" if plan_file else
                           "execution requires --scopes, --sandbox, --model-config and --title")
-        if ledger.data:
+        if resume:
+            if not ledger.data:
+                raise Blocked("nothing to resume: no ledger for this approval")
+        elif ledger.data:
             raise Blocked("this approval already has an execution ledger")
-        if plan_file:
+        if plan_file and not resume:
             probe = trust._git(str(project), "rev-parse", "--verify", "-q", f"refs/heads/{args.branch}", timeout=30)
             if probe is None or probe.returncode not in (0, 1):
                 raise Blocked("the local feature branch could not be checked")
@@ -227,12 +276,21 @@ def run(args, *, runtime_factory=OpenCode, remote_factory=GitHub, confirm=attend
         if remote.inspect() != (expected, None):
             raise Blocked("the approved remote branch or PR already exists" if expected is None else
                           "the remote feature branch no longer equals the approved plan commit, or a pull request exists")
-        runtime = runtime_factory(project, paths["model_config"], executable=args.opencode)
-        with Controller(repo, runtime, paths["sandbox"], parallelism=args.parallelism) as workers:
-            controller = Implementation(workers, ledger, record, scopes, TOOLKIT, confirm,
-                                            package=paths.get("openspec_package"))
-            controller.execute(args.parallelism)
-            body = pr_body(controller, notes)
+        if native:
+            effective = min(args.parallelism, config.max_parallel)
+            with native_factory(repo, config, state=ledger.path.parent, run_id=args.approval, parallelism=effective,
+                                feature=binding["branch"]) as workers:
+                controller = Implementation(workers, ledger, record, scopes, TOOLKIT, confirm,
+                                            package=paths.get("openspec_package"), native=facts)
+                controller.execute(effective, resume=resume)
+                body = pr_body(controller, notes)
+        else:
+            runtime = runtime_factory(project, paths["model_config"], executable=args.opencode)
+            with Controller(repo, runtime, paths["sandbox"], parallelism=args.parallelism) as workers:
+                controller = Implementation(workers, ledger, record, scopes, TOOLKIT, confirm,
+                                                package=paths.get("openspec_package"))
+                controller.execute(args.parallelism)
+                body = pr_body(controller, notes)
         ledger.data["publication"].update(title=args.title, body=body)
         ledger.save(publication_profile=profile)
         return publish(ledger, remote, reviewers, title=args.title, body=body, authorize=lambda head, title, body:
@@ -249,6 +307,9 @@ def main(argv=None):
     recovery = parser.add_mutually_exclusive_group()
     recovery.add_argument("--resume-publication", action="store_true")
     recovery.add_argument("--resume-ci", action="store_true")
+    recovery.add_argument("--resume", action="store_true")
+    parser.add_argument("--runtime", choices=("legacy", "native"), default="legacy")
+    parser.add_argument("--native-config", type=Path)
     parser.add_argument("--scopes", type=Path)
     parser.add_argument("--sandbox", type=Path)
     parser.add_argument("--model-config", type=Path)
