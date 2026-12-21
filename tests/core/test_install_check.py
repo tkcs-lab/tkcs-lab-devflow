@@ -184,12 +184,12 @@ def unprivileged_tree(tmp_path_factory_dir):
     return base
 
 
-def run_unprivileged(code: str, *args: str):
+def run_unprivileged(code: str, *args: str, uid: int = NOBODY):
     """Run `python -c code args` as an unprivileged uid; only possible (and only needed) when the suite runs as root."""
     def drop():
         os.setgroups([])
-        os.setgid(NOBODY)
-        os.setuid(NOBODY)
+        os.setgid(uid)
+        os.setuid(uid)
 
     env = {"PATH": os.environ["PATH"], "PYTHONDONTWRITEBYTECODE": "1"}
     code = f"import sys; sys.path.insert(0, {str(ROOT / 'src')!r}); " + code
@@ -219,6 +219,48 @@ def test_install_check_read_only_mount_as_unprivileged_uid(target):
         assert denied.returncode != 0 and "PermissionError" in denied.stderr, "the mount really is read-only"
     finally:
         shutil.rmtree(base, ignore_errors=True)
+
+
+CODER = 10001  # the OpenCode container's `coder` uid and gid
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="only root can drop to an unprivileged uid; other runs use the plain test")
+def test_install_check_admin_owned_tree_as_coder_uid(target):
+    """An administrator-owned tree (here root) passes check as uid 10001; apply and remove still refuse and write nothing."""
+    install(target, assets.build(), tld_version())
+    base = unprivileged_tree(None)
+    try:
+        t = base / "cfg"
+        shutil.copytree(target, t, symlinks=True)
+        for p in [t, *t.rglob("*")]:
+            os.chown(p, 0, 0, follow_symlinks=False)
+        cli = "import sys; from tld.cli import main; sys.exit(main(['install','opencode',*sys.argv[1:]]))"
+        before = full_snap(t)
+        for strict in ([], ["--strict"]):
+            done = run_unprivileged(cli, "check", "--target", str(t), *strict, uid=CODER)
+            assert (done.returncode, done.stderr) == (0, ""), done.stdout
+            assert "problem" not in done.stdout and "ok: tld-assets" in done.stdout
+        for command in ("apply", "remove"):
+            done = run_unprivileged(cli, command, "--target", str(t), uid=CODER)
+            assert done.returncode == 1 and "target is not writable" in done.stderr, done.stderr
+        assert full_snap(t) == before
+        os.chown(t, CODER, CODER)  # the root is the writer's own; the folders below still belong to the administrator
+        before = full_snap(t)
+        for command in ("apply", "remove"):
+            done = run_unprivileged(cli, command, "--target", str(t), uid=CODER)
+            assert done.returncode == 1, done.stderr
+            assert "refused: agents: not owned by the running user or writable by others" in done.stderr
+        assert full_snap(t) == before
+        done = run_unprivileged(cli, "check", "--target", str(t), "--strict", uid=CODER)
+        assert done.returncode == 0, done.stdout
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def tld_version():
+    import tld
+
+    return tld.__version__
 
 
 def test_install_remove_keeps_unrelated(target):
@@ -375,15 +417,44 @@ def test_install_remove_refusal_before_any_change_is_not_partial(target):
 
 def test_install_check_reports_unsafe_parent_folder(target, monkeypatch):
     install(target)
-    label = "folder not owned by the running user or writable by others"
+    label = "folder writable by group or others"
     (target / "agents").chmod(0o775)
     before = snap(target)
     assert state.check(target).problems == [("agents", label)]
     assert snap(target) == before
     (target / "agents").chmod(0o755)
     assert state.check(target).problems == []
+    # Intended change (fix-2 item 1): check is a reader and no longer requires the folders to be owned by the
+    # running user; apply and remove (writers) still refuse such a folder.
     monkeypatch.setattr(os, "geteuid", lambda: os.stat(target).st_uid + 1)
-    assert sorted(p for p, why in state.check(target).problems if why == label) == ["agents", "skills"]
+    assert state.check(target).problems == []
+    monkeypatch.setattr(tree, "_owned", lambda p: True)  # the root passes; the folders below belong to "someone else"
+    writer = "not owned by the running user or writable by others"
+    with pytest.raises(tree.Refused) as e:
+        tree.apply(target, V2, "2.0.0")
+    assert ("agents", writer) in e.value.problems
+    with pytest.raises(tree.Refused) as e:
+        state.remove(target)
+    assert ("agents", writer) in e.value.problems
+    assert snap(target) == before
+
+
+def test_install_check_reader_ignores_owner_writer_still_refuses(target, capsys, monkeypatch):
+    """Runs everywhere: an owner other than the running user is fine for check, never for apply or remove."""
+    from tld.cli import main
+
+    install(target, assets.build(), tld_version())
+    before = full_snap(target)
+    monkeypatch.setattr(os, "geteuid", lambda: os.stat(target).st_uid + 1)
+    assert tree.parent_problem(target, "agents/tld-x.md", {}, reader=True) is None
+    assert tree.parent_problem(target, "agents/tld-x.md", {}) == ("agents", tree.UNSAFE_DIR)
+    for strict in ([], ["--strict"]):
+        assert main(["install", "opencode", "check", "--target", str(target), *strict]) == 0
+        assert "problem" not in capsys.readouterr().out
+    monkeypatch.setattr(tree, "_owned", lambda p: True)
+    assert main(["install", "opencode", "remove", "--target", str(target)]) == 1
+    assert "refused: agents: not owned by the running user or writable by others" in capsys.readouterr().err
+    assert full_snap(target) == before
 
 
 def test_install_modules_share_helpers_through_public_names():
@@ -396,3 +467,28 @@ def test_install_modules_share_helpers_through_public_names():
         text = (src / name).read_text()
         assert "_CREATE" not in text and "def _state" not in text, name
     assert all(callable(getattr(tree, n)) for n in ("current", "sweep", "drop_temp", "ancestors", "safe", "parent_problem", "remove_file"))
+
+
+@pytest.mark.parametrize("kind", ["hard link", "mode 0666", "mode 0755", "other owner", "oversize"])
+def test_install_remove_preserves_a_foreign_manifest_temp(target, monkeypatch, kind):
+    from test_install_tree import make_foreign
+
+    install(target)
+    tmp = assets.MANIFEST + TMP
+    make_foreign(target / tmp, kind, monkeypatch)
+    content = (target / tmp).read_bytes()
+    before = full_snap(target)
+    with pytest.raises(tree.Refused) as e:
+        state.remove(target)
+    assert e.value.problems == [(tmp, tree.FOREIGN_TEMP)] and e.value.partial is False
+    assert full_snap(target) == before and (target / tmp).read_bytes() == content
+
+
+def test_install_remove_cleans_its_own_leftover_manifest_temp(target):
+    from test_install_tree import make_leftover
+
+    install(target)
+    make_leftover(target / (assets.MANIFEST + TMP))
+    res = state.remove(target)
+    assert sorted(res.removed) == sorted(V1) and not res.kept
+    assert not (target / (assets.MANIFEST + TMP)).exists() and not (target / assets.MANIFEST).exists()

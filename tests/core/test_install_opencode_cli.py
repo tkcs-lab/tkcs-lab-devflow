@@ -336,3 +336,30 @@ def test_install_cli_group_writable_parent_exits_1_and_changes_nothing(target, c
     assert f"{P}refused: agents: not owned by the running user or writable by others\n" in err
     assert err.endswith(f"{P}nothing was written\n")
     assert snap(target, times=True) == before
+
+
+@pytest.mark.parametrize("command", ["apply", "remove"])
+def test_install_cli_foreign_temp_exits_1_and_is_kept(target, capsys, command):
+    assert apply(capsys, target)[0] == 0
+    (target / assets.MANIFEST).write_bytes(assets.dump(assets.manifest("0.0.1", FILES)))  # force a real apply
+    tmp = assets.MANIFEST + assets.TEMP_SUFFIX
+    (target / tmp).write_bytes(b"admin notes\n")
+    (target / tmp).chmod(0o666)
+    before = snap(target, times=True)
+    rc, out, err = run(capsys, command, "--target", target)
+    assert (rc, out) == (1, "")
+    assert f"{P}refused: {tmp}: {tree.FOREIGN_TEMP}\n" in err and "remove it by hand" in err
+    assert err.endswith(f"{P}nothing was written\n")
+    assert snap(target, times=True) == before
+
+
+@pytest.mark.parametrize("command", ["apply", "remove"])
+def test_install_cli_own_leftover_temp_is_cleaned(target, capsys, command):
+    from test_install_tree import make_leftover
+
+    assert apply(capsys, target)[0] == 0
+    (target / assets.MANIFEST).write_bytes(assets.dump(assets.manifest("0.0.1", FILES)))
+    make_leftover(target / (assets.MANIFEST + assets.TEMP_SUFFIX))
+    rc, out, err = run(capsys, command, "--target", target)
+    assert (rc, err) == (0, ""), out
+    assert not (target / (assets.MANIFEST + assets.TEMP_SUFFIX)).exists()

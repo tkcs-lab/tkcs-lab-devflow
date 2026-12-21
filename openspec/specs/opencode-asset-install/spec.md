@@ -52,6 +52,10 @@ Before it writes anything the installer SHALL refuse the whole apply, name each 
 - **WHEN** a temporary file of an owned path exists and no pending apply lists that path
 - **THEN** apply refuses it, writes nothing and exits 1
 
+#### Scenario: Temporary file that no interrupted write left
+- **WHEN** a file with a reserved temporary name exists that is not a regular file with one link, owned by the running user, with a mode within 0644 that keeps owner read and write and no larger than the metadata limit
+- **THEN** apply and remove keep it byte for byte, name it, tell the administrator to inspect and remove it by hand, write nothing and exit 1; a leftover with those marks is deleted and the run completes
+
 ### Requirement: Reserve the tld namespace for collision detection
 The installer SHALL reserve the names that start with `tld-` in the skills, agents and commands folders, and the same names in the singular `skill`, `agent` and `command` folders. Apply SHALL refuse any entry in the reserved names that no valid manifest or journal lists. Check and remove SHALL use the same definition of the reserved names. Membership in the reserved names alone SHALL never be treated as ownership for deletion.
 
@@ -160,6 +164,13 @@ Check SHALL never write and SHALL work on a read-only target. Apply and remove S
 - **WHEN** the target directory given to apply or remove is a symbolic link
 - **THEN** it refuses, writes nothing and exits 1
 
+### Requirement: Writer ownership for apply and remove only
+Apply and remove SHALL require writer ownership: every directory they write through is owned by the running user and not writable by group or others. Check SHALL NOT require ownership: it SHALL accept a directory owned by another user, such as an administrator, when it is not writable by group or others, and SHALL still report a symbolic link, a non-directory or a directory writable by group or others below the target.
+
+#### Scenario: Check of an administrator-owned tree by another user
+- **WHEN** check runs as an unprivileged user on an installation whose directories belong to the administrator and are not writable by group or others
+- **THEN** it reports no ownership problem and exits 0 when the files match the manifest, while apply and remove run by that user refuse and write nothing
+
 ### Requirement: Agents carry fixed permissions
 Every installed role agent SHALL carry a fixed permission list: review roles deny editing, shell and network access except an exact list of read-only shell commands; roles that edit or run commands ask before each edit or command. No installed agent SHALL name a model, so each runs on the configuration's default model; the installer SHALL make no claim about which model that is.
 
@@ -181,3 +192,10 @@ The released package SHALL carry the playbooks, role cards, checklists, stack gu
 #### Scenario: Wheel carries the content
 - **WHEN** the package is built
 - **THEN** it contains every tracked playbook, role card, checklist, stack guide and OpenCode asset source, and assets built from it equal those built from the checkout
+
+### Requirement: Runtime behaviour is gated on live acceptance
+Static and unit tests prove only the generated agent, skill and command text, not that OpenCode enforces the permissions, discovers the skills and commands or keeps a review agent read-only. Those SHALL be verified on the deployed OpenCode runtime (live acceptance steps 6 and 7 and the `$ARGUMENTS` check of the install guide) before R4.3 execution is authorized.
+
+#### Scenario: Live acceptance not yet passed
+- **WHEN** steps 6 or 7 or the `$ARGUMENTS` check of the live acceptance have not passed on the deployed runtime
+- **THEN** the permissions, discovery and read-only reviewer behaviour count as unverified and R4.3 execution is not authorized

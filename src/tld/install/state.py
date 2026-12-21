@@ -94,9 +94,9 @@ def check(target) -> CheckResult:
 
     dir_cache: dict = {}
     for path in sorted(listed):
-        problem = tree.parent_problem(root, path, dir_cache)
-        if problem and problem[1] == tree.UNSAFE_DIR:
-            add(problem[0], "folder not owned by the running user or writable by others")
+        problem = tree.parent_problem(root, path, dir_cache, reader=True)
+        if problem and problem[1] == tree.UNSAFE_DIR_READER:
+            add(problem[0], "folder writable by group or others")
 
     known = set(listed)
     justified = set()
@@ -181,8 +181,9 @@ def remove(target, *, break_lock: bool = False) -> RemoveResult:
         tmp = assets.temp_name(assets.MANIFEST)
         try:
             tree.check_parents(root, tmp)
-            if tree.current(root, tmp)[0] not in ("absent", "file"):
-                problems.append((tmp, "unexpected temporary file"))
+            reason = tree.temp_problem(root, tmp)
+            if reason:
+                problems.append((tmp, reason))
         except Refused as e:
             problems += e.problems
         if problems:

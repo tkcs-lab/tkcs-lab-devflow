@@ -740,3 +740,109 @@ def test_install_tree_group_writable_parent_refusal_changes_nothing(target):
     before = snap(target, times=True)
     assert ("agents", "not owned by the running user or writable by others") in refusal(target, V2, "2.0.0")
     assert snap(target, times=True) == before
+
+
+def make_leftover(path: Path, data: bytes = b"half", umask: int = 0o077) -> None:
+    """Create `path` exactly as write_atomic does before its fchmod: the bare mode a crash can leave."""
+    old = os.umask(umask)
+    try:
+        fd = os.open(path, assets.CREATE_FLAGS, 0o644)
+    finally:
+        os.umask(old)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+
+
+FOREIGN_KINDS = ("hard link", "mode 0666", "mode 0755", "other owner", "oversize")
+
+
+def make_foreign(path: Path, kind: str, monkeypatch) -> None:
+    path.write_bytes(b"admin notes\n" if kind != "oversize" else b"x" * (meta.MAX_BYTES + 1))
+    path.chmod(0o644)
+    if kind == "hard link":
+        os.link(path, path.parent / "kept-elsewhere")
+    elif kind == "mode 0666":
+        path.chmod(0o666)
+    elif kind == "mode 0755":
+        path.chmod(0o755)
+    elif kind == "other owner":
+        monkeypatch.setattr(tree, "_mine", lambda st: False)
+
+
+def test_install_tree_temp_problem_accepts_only_write_atomic_marks(tmp_path, monkeypatch):
+    p = tmp_path / "x.tld-tmp"
+    assert tree.temp_problem(tmp_path, "x.tld-tmp") is None  # absent
+    for umask in (0o022, 0o027, 0o077, 0o033):
+        make_leftover(p, umask=umask)
+        assert tree.temp_problem(tmp_path, "x.tld-tmp") is None, oct(umask)
+        p.unlink()
+    p.write_bytes(b"x")
+    for mode in (0o666, 0o755, 0o400, 0o200, 0o4644, 0o700):
+        p.chmod(mode)
+        assert tree.temp_problem(tmp_path, "x.tld-tmp") == tree.FOREIGN_TEMP, oct(mode)
+    p.unlink()
+    for kind in FOREIGN_KINDS:
+        with monkeypatch.context() as m:
+            make_foreign(p, kind, m)
+            assert tree.temp_problem(tmp_path, "x.tld-tmp") == tree.FOREIGN_TEMP, kind
+        for q in (p, tmp_path / "kept-elsewhere"):
+            q.unlink(missing_ok=True)
+    p.mkdir()
+    assert tree.temp_problem(tmp_path, "x.tld-tmp") == "unexpected temporary file"
+
+
+@pytest.mark.parametrize("kind", FOREIGN_KINDS)
+@pytest.mark.parametrize("which", ["asset", "manifest", "journal"])
+def test_install_tree_foreign_temp_preserved_and_refused(target, monkeypatch, kind, which):
+    if which == "asset":
+        pending_install(target)
+        tmp = AGENT + TMP
+    else:
+        tree.apply(target, V1, "1.0.0")
+        tmp = (assets.MANIFEST if which == "manifest" else assets.PENDING) + TMP
+    make_foreign(target / tmp, kind, monkeypatch)
+    content = (target / tmp).read_bytes()
+    before = snap(target, times=True)
+    assert (tmp, tree.FOREIGN_TEMP) in refusal(target, V2, "2.0.0")
+    assert snap(target, times=True) == before and (target / tmp).read_bytes() == content
+
+
+def test_install_tree_drop_temp_refuses_a_foreign_file_late(target, monkeypatch):
+    """The late check in drop_temp itself: a file that appears after the preflight is still never deleted."""
+    tmp = assets.MANIFEST + TMP
+    make_foreign(target / tmp, "mode 0666", monkeypatch)
+    with pytest.raises(tree.Refused) as e:
+        tree.drop_temp(target, tmp)
+    assert e.value.problems == [(tmp, tree.FOREIGN_TEMP)] and (target / tmp).exists()
+
+
+@pytest.mark.parametrize("which", ["manifest", "journal"])
+def test_install_tree_own_leftover_root_temp_is_cleaned(target, tmp_path, which):
+    tree.apply(target, V1, "1.0.0")
+    tmp = (assets.MANIFEST if which == "manifest" else assets.PENDING) + TMP
+    make_leftover(target / tmp)
+    tree.apply(target, V2, "2.0.0")
+    assert not (target / tmp).exists()
+    assert snap(target) == snap(clean(tmp_path, V2, "2.0.0"))
+
+
+def test_install_tree_interrupted_write_leftover_is_recovered(target, tmp_path, monkeypatch):
+    """A write interrupted after its temporary file was created is cleaned and finished by a rerun."""
+    real = tree.write_atomic
+
+    def crash(target_, rel, data):
+        if rel != AGENT:
+            return real(target_, rel, data)
+        make_leftover(Path(target_) / assets.temp_name(rel), data[:3])  # the process dies part way into the write
+        raise KeyboardInterrupt("crash after the temporary file was created")
+
+    monkeypatch.setattr(tree, "write_atomic", crash)
+    with pytest.raises(KeyboardInterrupt):
+        tree.apply(target, V1, "1.0.0")
+    monkeypatch.undo()
+    assert (target / (AGENT + TMP)).exists() and (target / assets.PENDING).exists()
+    if (target / assets.LOCK).exists():
+        (target / assets.LOCK).unlink()
+    tree.apply(target, V1, "1.0.0")
+    assert not list(target.rglob("*" + TMP)) and not (target / assets.PENDING).exists()
+    assert snap(target) == snap(clean(tmp_path, V1, "1.0.0"))

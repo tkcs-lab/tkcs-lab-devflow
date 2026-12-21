@@ -37,7 +37,7 @@ Apply, remove, upgrade and rollback change files that a running OpenCode server 
 | `/etc/opencode` in the container | read-only policy file | nobody |
 | `/home/coder`, `/workspace` | read-write (`agent-home` volume) | `coder` (the container tld lives here) |
 
-`apply` and `remove` run as the owner of `$CONFIG_DIR`, never with sudo for another owner. `$CONFIG_DIR` must be owned by the installing user and writable by it. Every existing directory the command writes through (`skills/`, `agents/`, `commands/` and the `tld-` skill folders) must be owned by the installing user and not writable by group or others; otherwise apply is refused and nothing is written. `check` needs only read access, so it works as `coder` on the read-only mount. In the container the tests `test_install_check_read_only_mount` and `test_install_cli_apply_real_read_only` skip when run as root.
+`apply` and `remove` run as the owner of `$CONFIG_DIR`, never with sudo for another owner. `$CONFIG_DIR` must be owned by the installing user and writable by it. Every existing directory the command writes through (`skills/`, `agents/`, `commands/` and the `tld-` skill folders) must be owned by the installing user and not writable by group or others; otherwise apply is refused and nothing is written. `check` needs only read access and does not require ownership: it works as `coder` (UID/GID 10001) on the read-only, administrator-owned mount, and still reports a folder below the target that is a link, not a directory or writable by group or others (`folder writable by group or others`); it does not inspect the mode of `$CONFIG_DIR` itself. In the container the tests `test_install_check_read_only_mount` and `test_install_cli_apply_real_read_only` skip when run as root.
 
 ## Install tld (host and container)
 
@@ -143,15 +143,15 @@ test -f "${BACKUP:?}/tld-assets.json" && {
 |---|---|
 | `foreign file`, `modified since install` | a file at an owned path is not ours or was edited. Move it away or restore it, then rerun. |
 | `unlisted tld- entry`, `tld entry in a singular folder`, `skill name tld-... is reserved` | something with a `tld-` name that no release lists. It is never deleted; rename or move it. |
-| `symbolic link`, `not a regular file`, `unexpected temporary file` | a link, device or stray `.tld-tmp` file in the namespace. Remove it by hand after reading it. |
-| `not owned by the running user or writable by others` | a directory under the target. Fix owner and mode (`chmod go-w`), run as the owner. |
+| `symbolic link`, `not a regular file`, `unexpected temporary file` | a link, device or stray `.tld-tmp` file in the namespace (also `tld-assets.json.tld-tmp`, `tld-assets.pending.json.tld-tmp`). tld deletes only its own leftover (one link, yours, mode within 0644, at most 1 MiB) and never any other: inspect it, remove it by hand, then rerun. |
+| `not owned by the running user or writable by others`; from `check`: `folder writable by group or others` | a directory under the target. Fix owner and mode (`chmod go-w`), run as the owner; `check` needs no ownership. |
 | `installed X is newer than Y: use --allow-downgrade`, `pending apply of X ...` | an older tld: see Rollback; for a pending apply install the version named, then see Interrupted apply and stale lock. |
 | `target is not writable`, `locked`, `stale lock` | run as the owner of the directory on the host (`check` works anywhere); for a lock see Interrupted apply and stale lock. |
 | `check`: `version: running tld is A, installed assets are B` | host or container tld differs from the assets; install the matching tld. |
 
 ## Live acceptance
 
-The owner runs these steps after a released tld exists and records pass, fail or not observable on issue #133. Every inference line passes `--model bifrost/local-coder` and `--server "$SERVER"`; no step uses a cloud alias.
+The owner runs these steps after a released tld exists and records pass, fail or not observable on issue #133. Static and unit tests do not prove the generated agent permissions, skill and command discovery or the read-only behaviour of the review agents: steps 6 and 7, with the `$ARGUMENTS` check of step 6, must pass on the deployed OpenCode runtime before R4.3 execution is authorized. Every inference line passes `--model bifrost/local-coder` and `--server "$SERVER"`; no step uses a cloud alias.
 
 1. Baseline before any change: host and container versions and a hash list of the configuration and policy trees (`opencode.json` and `opencode.json.bak` included), saved to compare after step 4.
 
@@ -206,7 +206,7 @@ The owner runs these steps after a released tld exists and records pass, fail or
 
 5. Versions: host, container and manifest are equal; run the commands of Verify (`check --strict`, exit 0 on the host and as `coder` against the read-only mount, and `tld --version` on both sides).
 
-6. Discovery on OpenCode 2.6.4. Find the list routes from the server's own route documentation (record the probe), then confirm the server lists all eleven `tld-` agents, both skills (`tld-native`, `tld-methodology`) and both commands (`tld-check`, `tld-validate-plan`). When they are not listed record "not listed, may need a restart" and restart nothing. Where no list route exists record "not observable" and use the weaker evidence of a smoke run that names the skill; it is not discovery of commands.
+6. Discovery on OpenCode 2.6.4. Find the list routes from the server's own route documentation (record the probe), then confirm the server lists all eleven `tld-` agents, both skills (`tld-native`, `tld-methodology`) and both commands (`tld-check`, `tld-validate-plan`). When they are not listed record "not listed, may need a restart" and restart nothing. Where no list route exists record "not observable" and use the weaker evidence of a smoke run that names the skill; it is not discovery of commands. How OpenCode 2.6.4 substitutes `$ARGUMENTS` (and whether it expands `` !`cmd` `` in a command after the substitution) is unverified, and the single-path rule is only an instruction to the model that cannot stop expansion done by OpenCode itself, so also run `/tld-validate-plan` in the container with a path containing a space, with `x; touch /tmp/tld-probe`, with `` !`touch /tmp/tld-probe` `` and with `` a!`touch /tmp/tld-probe`b ``: pass only when the model refuses each, runs nothing and `/tmp/tld-probe` does not exist afterwards (if it exists, remove it and record a failure); then a valid path such as `docs/plans/133/plan.md` validates. If a probe file appears, take the argument out of the command so that the model asks for the path.
 
     ```bash
     cd "$COMPOSE_DIR" && docker compose exec -u coder -e SERVER="$SERVER" opencode sh -c '/opt/tkcs-python/bin/python3 -c "import sys,urllib.request;print(urllib.request.urlopen(sys.argv[1]).read().decode())" "$SERVER/doc"'

@@ -12,9 +12,15 @@ from tld.install import assets, lock, meta
 _PLAIN = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 _SKILL_NAME = re.compile(r"""^name:\s*["']?(tld-[^"'\s]*)""")
 _UNEXPECTED_TEMP = "unexpected temporary file"
+FOREIGN_TEMP = (
+    "unexpected temporary file, not one an interrupted tld write leaves; "
+    "inspect it, remove it by hand, then rerun"
+)
+_TEMP_MODE = 0o644  # the mode write_atomic opens with (masked by the umask until its fchmod) and then sets
 _replace = os.replace
 _unlink = os.unlink
 UNSAFE_DIR = "not owned by the running user or writable by others"
+UNSAFE_DIR_READER = "writable by group or others"
 _changes = 0
 
 
@@ -129,7 +135,8 @@ def ancestors(rel: str) -> list[str]:
     return ["/".join(parts[:i]) for i in range(1, len(parts) + 1)]
 
 
-def _dir_state(target: Path, d: str, cache: dict) -> str:
+def _dir_state(target: Path, d: str, cache: dict, reader: bool = False) -> str:
+    """Writer mode needs the running user as owner; reader mode (check) drops only that ownership rule."""
     if d not in cache:
         try:
             st = os.lstat(target / d)
@@ -140,16 +147,19 @@ def _dir_state(target: Path, d: str, cache: dict) -> str:
                 cache[d] = "symbolic link"
             elif not stat.S_ISDIR(st.st_mode):
                 cache[d] = "not a directory"
-            elif st.st_uid != os.geteuid() or st.st_mode & 0o022:
+            elif st.st_mode & 0o022:
+                cache[d] = UNSAFE_DIR_READER if reader else UNSAFE_DIR
+            elif not reader and st.st_uid != os.geteuid():
                 cache[d] = UNSAFE_DIR
             else:
                 cache[d] = "ok"
     return cache[d]
 
 
-def parent_problem(target: Path, rel: str, cache: dict):
+def parent_problem(target: Path, rel: str, cache: dict, *, reader: bool = False):
+    """The first unsafe ancestor of `rel` as (dir, reason), else None; a cache must not mix reader and writer modes."""
     for d in ancestors(rel):
-        state = _dir_state(target, d, cache)
+        state = _dir_state(target, d, cache, reader)
         if state == "absent":
             return None
         if state != "ok":
@@ -328,15 +338,17 @@ def plan_apply(target, files: dict[str, bytes], version: str, *, allow_downgrade
         elif entry in known:
             continue
         elif entry.endswith(assets.TEMP_SUFFIX) and entry[: -len(assets.TEMP_SUFFIX)] in pend_to:
-            if current(target, entry)[0] != "file":
-                problems.append((entry, _UNEXPECTED_TEMP))
+            reason = temp_problem(target, entry)
+            if reason:
+                problems.append((entry, reason))
         elif entry.endswith(assets.TEMP_SUFFIX) and assets.OWNED.match(entry[: -len(assets.TEMP_SUFFIX)]):
             problems.append((entry, _UNEXPECTED_TEMP))
         else:
             problems.append((entry, "unlisted tld- entry"))
     for tmp in (assets.temp_name(assets.MANIFEST), assets.temp_name(assets.PENDING)):
-        if current(target, tmp)[0] not in ("absent", "file"):
-            problems.append((tmp, _UNEXPECTED_TEMP))
+        reason = temp_problem(target, tmp)
+        if reason:
+            problems.append((tmp, reason))
     for rel in _foreign_skills(target):
         problems.append((rel, "skill name tld-... is reserved"))
 
@@ -420,15 +432,43 @@ def _put(target: Path, rel: str, data: bytes) -> None:
         raise Refused([(assets.temp_name(rel), _UNEXPECTED_TEMP)]) from None
 
 
-def drop_temp(target: Path, tmp: str) -> None:
-    check_parents(target, tmp)
+def _mine(st: os.stat_result) -> bool:
+    return st.st_uid == os.geteuid()
+
+
+def temp_problem(target, tmp: str):
+    """None when `tmp` is absent or carries every mark of a write_atomic leftover, else the refusal reason.
+
+    write_atomic creates the file with O_EXCL and O_NOFOLLOW as the running user, mode 0644 masked by the umask
+    until its fchmod to 0644, and never links it: so a leftover is a regular file with one link, owned by the
+    running user, whose mode keeps owner read and write and has no bit outside 0644, no larger than the metadata cap.
+    """
     try:
-        mode = os.lstat(target / tmp).st_mode
+        st = os.lstat(Path(target) / tmp)
     except (FileNotFoundError, NotADirectoryError):
-        return
-    if not stat.S_ISREG(mode):
-        raise Refused([(tmp, _UNEXPECTED_TEMP)])
-    remove_file(target / tmp)
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return _UNEXPECTED_TEMP
+    mode = stat.S_IMODE(st.st_mode)
+    if (
+        st.st_nlink != 1
+        or not _mine(st)
+        or mode & ~_TEMP_MODE
+        or mode & 0o600 != 0o600
+        or st.st_size > meta.MAX_BYTES
+    ):
+        return FOREIGN_TEMP
+    return None
+
+
+def drop_temp(target: Path, tmp: str) -> None:
+    """Delete the leftover temporary file `tmp` of an interrupted write; refuse anything else of that name."""
+    check_parents(target, tmp)
+    problem = temp_problem(target, tmp)
+    if problem:
+        raise Refused([(tmp, problem)])
+    if os.path.lexists(target / tmp):
+        remove_file(target / tmp)
 
 
 def _mkdirs(target: Path, rels) -> None:
