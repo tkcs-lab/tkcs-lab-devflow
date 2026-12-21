@@ -151,7 +151,7 @@ test -f "${BACKUP:?}/tld-assets.json" && {
 
 ## Live acceptance
 
-The owner runs these steps after a released tld exists and records pass, fail or not observable on issue #133. Every inference line passes `--model bifrost/local-coder` and `--server "$SERVER"`; no step uses a cloud alias.
+The owner runs these steps after a released tld exists and records pass, fail or not observable on issue #133. Static and unit tests do not prove the generated agent permissions, skill and command discovery or the read-only behaviour of the review agents: steps 6 and 7, with the `$ARGUMENTS` check of step 6, must pass on the deployed OpenCode runtime before R4.3 execution is authorized. Every inference line passes `--model bifrost/local-coder` and `--server "$SERVER"`; no step uses a cloud alias.
 
 1. Baseline before any change: host and container versions and a hash list of the configuration and policy trees (`opencode.json` and `opencode.json.bak` included), saved to compare after step 4.
 

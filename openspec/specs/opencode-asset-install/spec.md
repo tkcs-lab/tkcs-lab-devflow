@@ -192,3 +192,10 @@ The released package SHALL carry the playbooks, role cards, checklists, stack gu
 #### Scenario: Wheel carries the content
 - **WHEN** the package is built
 - **THEN** it contains every tracked playbook, role card, checklist, stack guide and OpenCode asset source, and assets built from it equal those built from the checkout
+
+### Requirement: Runtime behaviour is gated on live acceptance
+Static and unit tests prove only the generated agent, skill and command text, not that OpenCode enforces the permissions, discovers the skills and commands or keeps a review agent read-only. Those SHALL be verified on the deployed OpenCode runtime (live acceptance steps 6 and 7 and the `$ARGUMENTS` check of the install guide) before R4.3 execution is authorized.
+
+#### Scenario: Live acceptance not yet passed
+- **WHEN** steps 6 or 7 or the `$ARGUMENTS` check of the live acceptance have not passed on the deployed runtime
+- **THEN** the permissions, discovery and read-only reviewer behaviour count as unverified and R4.3 execution is not authorized
