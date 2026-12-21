@@ -1,0 +1,168 @@
+import copy
+import json
+import os
+import stat
+
+import pytest
+
+from tld.plan.local import Invalid, unique
+from tld.workers import native_config
+from tld.workers.repository import Blocked
+
+EXAMPLE = {
+    "version": 1, "server": "http://127.0.0.1:4096", "executable": "/home/coder/.opencode/bin/opencode",
+    "opencode_version": "2.6.4",
+    "models": {"fast": "bifrost/local-coder", "standard": "bifrost/local-coder", "strong": "bifrost/local-coder"},
+    "local_models": ["bifrost/local-coder"],
+    "agents": {"implement": "tld-implementer", "review": "tld-code-reviewer"},
+    "worktree_root": "/workspace/tld-worktrees", "assets_dir": "/home/coder/.config/opencode",
+    "verify_path": "/opt/tkcs-python/bin:/usr/local/bin:/usr/bin:/bin",
+    "deadline_seconds": 3600, "stall_seconds": 1800, "verify_seconds": 1800, "output_bytes": 16777216,
+    "max_parallel": 1, "dir_flag": False,
+}
+REV = "a" * 40
+
+
+@pytest.fixture
+def dirs(tmp_path):
+    project, state, outside = tmp_path / "project", tmp_path / "state", tmp_path / "outside"
+    for item in (project, state, outside):
+        item.mkdir()
+    return project, state, outside
+
+
+def write(path, data, raw=None):
+    path.write_text(raw if raw is not None else json.dumps(data))
+    return path
+
+
+def load(path, dirs):
+    return native_config.load(path, project=dirs[0], state=dirs[1])
+
+
+def test_native_config_loads(dirs):
+    config = load(write(dirs[2] / "c.json", EXAMPLE), dirs)
+    assert config.server == "http://127.0.0.1:4096"
+    assert config.models["strong"] == "bifrost/local-coder"
+    assert config.local_models == ("bifrost/local-coder",)
+    assert config.agents == {"implement": "tld-implementer", "review": "tld-code-reviewer"}
+    assert config.worktree_root == native_config.Path("/workspace/tld-worktrees")
+    assert (config.version, config.max_parallel, config.output_bytes, config.dir_flag) == (1, 1, 16777216, False)
+    short = {k: v for k, v in EXAMPLE.items() if k not in ("output_bytes", "max_parallel", "dir_flag")}
+    assert load(write(dirs[2] / "d.json", short), dirs).output_bytes == 16777216
+
+
+def test_native_config_refuses_unlisted_model(dirs):
+    data = copy.deepcopy(EXAMPLE)
+    data["models"]["standard"] = "cloud/big"
+    with pytest.raises(Blocked) as error:
+        load(write(dirs[2] / "c.json", data), dirs)
+    assert str(error.value) == "native config: model cloud/big for level standard is not listed in local_models"
+
+
+def case(**changes):
+    data = copy.deepcopy(EXAMPLE)
+    data.update(changes)
+    return data
+
+
+PATH_MSG = "native config: {} must be an absolute path outside the checkout and the controller state"
+CASES = {
+    "relative": (case(worktree_root="tree"), PATH_MSG.format("worktree_root")),
+    "inside_project": (case(assets_dir="@project/assets"), PATH_MSG.format("assets_dir")),
+    "inside_state": (case(executable="@state/bin/opencode"), PATH_MSG.format("executable")),
+    "unknown_key": (case(extra=1), "native config: extra is missing or invalid"),
+    "missing_key": ({k: v for k, v in EXAMPLE.items() if k != "agents"}, "native config: agents is missing or invalid"),
+    "non_loopback": (case(server="http://10.0.0.1:4096"), "native config: the server must be an http loopback address"),
+    "no_port": (case(server="http://127.0.0.1"), "native config: the server must be an http loopback address"),
+    "server_path": (case(server="http://localhost:4096/x"), "native config: the server must be an http loopback address"),
+    "https": (case(server="https://127.0.0.1:4096"), "native config: the server must be an http loopback address"),
+    "ancestor": (case(worktree_root="/"), PATH_MSG.format("worktree_root")),
+    "verify_in_project": (case(verify_path="@project/bin:/usr/bin"), "native config: verify_path is missing or invalid"),
+    "port_zero": (case(server="http://127.0.0.1:0"), "native config: the server must be an http loopback address"),
+    "seconds_low": (case(stall_seconds=59), "native config: stall_seconds is missing or invalid"),
+    "seconds_high": (case(deadline_seconds=14401), "native config: deadline_seconds is missing or invalid"),
+    "seconds_bool": (case(verify_seconds=True), "native config: verify_seconds is missing or invalid"),
+    "output_low": (case(output_bytes=1048575), "native config: output_bytes is missing or invalid"),
+    "output_high": (case(output_bytes=67108865), "native config: output_bytes is missing or invalid"),
+    "parallel": (case(max_parallel=3), "native config: max_parallel is missing or invalid"),
+    "dir_flag": (case(dir_flag=1), "native config: dir_flag is missing or invalid"),
+    "verify_path": (case(verify_path="/bin:bin"), "native config: verify_path is missing or invalid"),
+    "missing_level": (case(models={"fast": "bifrost/local-coder"}), "native config: models is missing or invalid"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(CASES))
+def test_native_config_rejects_paths_and_keys(dirs, name):
+    data, message = CASES[name]
+    text = json.dumps(data).replace("@project", str(dirs[0])).replace("@state", str(dirs[1]))
+    with pytest.raises(Blocked) as error:
+        load(write(dirs[2] / "c.json", None, text), dirs)
+    assert str(error.value) == message
+
+
+def test_native_config_rejects_file_placement(dirs):
+    for place in (dirs[1], dirs[0]):
+        with pytest.raises(Blocked, match="outside the checkout and the controller state"):
+            load(write(place / "c.json", EXAMPLE), dirs)
+
+
+def test_native_config_rejects_duplicate_key(dirs):
+    raw = json.dumps(EXAMPLE)[:-1] + ', "version": 1}'
+    with pytest.raises(Invalid):
+        json.loads(raw, object_pairs_hook=unique)
+    with pytest.raises(Blocked, match="unique keys"):
+        load(write(dirs[2] / "c.json", None, raw), dirs)
+
+
+def test_native_config_rejects_symlink_and_size(dirs):
+    target = write(dirs[2] / "real.json", EXAMPLE)
+    link = dirs[2] / "link.json"
+    link.symlink_to(target)
+    with pytest.raises(Blocked):
+        load(link, dirs)
+    big = write(dirs[2] / "big.json", None, " " * 65537)
+    with pytest.raises(Blocked, match="65536"):
+        load(big, dirs)
+
+
+def record(**extra):
+    return {"v": 1, "ts": 1, "event": "turn.start", "run": "r1", "task": "p1", "attempt": 1, "role": "implement",
+            "session": None, "phase": "implement", "outcome": None, "revision": REV, **extra}
+
+
+def test_native_journal_append_only(tmp_path):
+    path = tmp_path / "native-journal.jsonl"
+    assert native_config.read(path) == []
+    native_config.append(path, record())
+    native_config.append(path, record(event="turn.end", outcome="completed", ts=2))
+    assert len(path.read_text().splitlines()) == 2
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    native_config.append(path, record(event="worktree", worktree="/workspace/w/r1/p1"))
+    rows = native_config.read(path)
+    assert [r["event"] for r in rows] == ["turn.start", "turn.end", "worktree"]
+    with pytest.raises(Blocked):
+        native_config.append(path, record(prompt="secret"))
+    with pytest.raises(Blocked):
+        native_config.append(path, record(v=2))
+    with pytest.raises(Blocked):
+        native_config.append(path, record(event="other"))
+    with pytest.raises(Blocked):
+        native_config.append(path, record(task="bad\x00text"))
+    assert len(path.read_text().splitlines()) == 3
+    with pytest.raises(Blocked):
+        native_config.append(path, record(outcome="free prose, not a typed word"))
+    wide = tmp_path / "wide.jsonl"
+    wide.write_text("")
+    wide.chmod(0o644)
+    native_config.append(wide, record())
+    assert stat.S_IMODE(os.stat(wide).st_mode) == 0o600
+    link = tmp_path / "link.jsonl"
+    link.symlink_to(path)
+    with pytest.raises(Blocked):
+        native_config.append(link, record())
+    with pytest.raises(Blocked):
+        native_config.read(link)
+    path.write_text(path.read_text() + "not json\n")
+    with pytest.raises(Blocked, match="native journal: malformed line 4"):
+        native_config.read(path)
