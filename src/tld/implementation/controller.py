@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import json
+import os
+import re
+import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -11,11 +14,15 @@ from tld.implementation import finish, git
 from tld.ops import deps_checks
 from tld.plan import deviations, local, manifest, phases, scope
 from tld.roles import dispatch
+from tld.workers import native_config
 from tld.workers.local import Job, Kind, MAX_SCOPE, State
 from tld.workers.repository import Blocked, Change, File
 
 MAX_PARALLEL = 8
 ATTEMPTS = 2
+ATTEMPT_BUDGET = 4
+LABEL = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
+START_GATES = ("manual-before", "post-integration commands")
 
 
 class HumanRequired(Blocked):
@@ -67,10 +74,13 @@ def exit_record(exit):
             "stderr": _safe(exit.stderr.decode(errors="replace"))[-2000:]}
 
 
-def result_record(result):
-    return {"worker": result.events[0].worker_id, "states": [event.state for event in result.events],
-            "base": result.job.base, "result": result.commit, "exit": exit_record(result.exit),
-            "report": _safe(result.report), "role": result.job.role.name if result.job.role else None}
+def result_record(result, native=False):
+    record = {"worker": result.events[0].worker_id, "states": [event.state for event in result.events],
+              "base": result.job.base, "result": result.commit, "exit": exit_record(result.exit),
+              "report": _safe(result.report), "role": result.job.role.name if result.job.role else None}
+    if native:
+        record.update(session=result.session, worktree=result.workspace, outcome=result.outcome)
+    return record
 
 
 def verification_records(evidence):
@@ -79,7 +89,8 @@ def verification_records(evidence):
 
 
 class Implementation:
-    def __init__(self, workers, ledger, record, scopes, toolkit, confirm, *, package=None):
+    def __init__(self, workers, ledger, record, scopes, toolkit, confirm, *, package=None, native=None):
+        self.native = native
         self.workers, self.repo, self.ledger = workers, workers.repo, ledger
         self.record, self.toolkit, self.confirm = record, toolkit, confirm
         self.binding, self.candidate = record["binding"], record["candidate"]
@@ -119,6 +130,10 @@ class Implementation:
             scopes = self._plan_file_scopes(scopes, catalog)
         self.phases = self._scopes(scopes)
         self.refs = []
+        if self.native is not None:
+            for phase in self.phases:
+                if not LABEL.fullmatch(phase.id):
+                    raise Blocked(f"native phase id is not label-safe: {phase.id}")
 
     def _plan_file_scopes(self, given, catalog):
         """A plan-file approval derives its scopes; a scope file is the manual route of a version 1 manifest."""
@@ -177,8 +192,11 @@ class Implementation:
         approval = {key: self.record[key] for key in ("id", "digest", "approved_at", "operator_uid")}
         phases = {p.id: {"dependencies": p.deps, "state": "pending", "edit": sorted(p.edits), "read": sorted(p.reads),
                          "attempts": []} for p in self.phases}
+        extra = ({} if self.native is None else
+                 dict(runtime="native", native=self.native, interrupted=False, orphan_sessions=[], resumes=0,
+                      worktrees=[]))
         self.ledger.save(version=1, state="preparing", approval=approval, binding=self.binding, phases=phases,
-                         final=[], preserved_refs=[], publication={})
+                         final=[], preserved_refs=[], publication={}, **extra)
         for row in self.data.get("manual_before", []):
             self._confirm("manual-before", {"id": row["id"], "title": row["title"], "done_when": row["done_when"],
                                             "why": row["why"], "approval": approval["digest"]})
@@ -195,48 +213,247 @@ class Implementation:
         if passed is not True:
             raise HumanRequired(f"operator confirmation is required for {gate}")
 
-    def execute(self, parallelism):
+    def execute(self, parallelism, *, resume=False):
+        if resume:
+            plan = self._resume_plan()  # every refusal is raised here and changes nothing
+        elif self.native is not None and self.ledger.data:
+            raise Blocked("this approval already has an execution ledger")
         try:
-            self.initialize()
-            approved = {path: File(0o644, text.encode()) for path, text in self.bundle.items()}
-            plan_blob = self.repo.git("hash-object", "--stdin", data=approved[self.plan_path].data).decode().strip()
-            message = f"Start {self.slug}\n\nPlan-Started: {self.slug} {plan_blob}"
-            if self.plan_file:
-                if (self.repo.changed(self.base, self.plan_commit) != tuple(sorted(approved))
-                        or self.repo.files(self.repo.catalog(self.plan_commit), approved.keys()) != approved):
-                    raise Blocked("the approved plan commit does not hold the approved bundle")
-                anchor = self.repo.stage(self.plan_commit, (), message)
+            if resume:
+                self._resume(parallelism, plan)
             else:
-                anchor = self.repo.stage(self.base, tuple(Change(path, None, blob)
-                                                          for path, blob in sorted(approved.items())), message)
-            if self.repo.files(self.repo.catalog(anchor), approved.keys()) != approved:
-                raise Blocked("materialized Git blobs differ from the approved plan bundle")
-            git.create_ref(self.repo, self.ref, anchor)
-            self.ledger.save(state="implementing", anchor=anchor, head=anchor)
-            with git.integration_tree(self.repo, self.ledger.path.parent / "integration", anchor) as worktree:
-                self._implement_phases(worktree, min(parallelism, self.data.get("max_parallel") or 2))
-                self._finalize(worktree)
-            if (self.ledger.path.parent / "integration").exists():
-                self.ledger.save(preserved_worktree=True)
+                self.initialize()
+                approved = {path: File(0o644, text.encode()) for path, text in self.bundle.items()}
+                plan_blob = self.repo.git("hash-object", "--stdin", data=approved[self.plan_path].data).decode().strip()
+                message = f"Start {self.slug}\n\nPlan-Started: {self.slug} {plan_blob}"
+                if self.plan_file:
+                    if (self.repo.changed(self.base, self.plan_commit) != tuple(sorted(approved))
+                            or self.repo.files(self.repo.catalog(self.plan_commit), approved.keys()) != approved):
+                        raise Blocked("the approved plan commit does not hold the approved bundle")
+                    anchor = self.repo.stage(self.plan_commit, (), message)
+                else:
+                    anchor = self.repo.stage(self.base, tuple(Change(path, None, blob)
+                                                              for path, blob in sorted(approved.items())), message)
+                if self.repo.files(self.repo.catalog(anchor), approved.keys()) != approved:
+                    raise Blocked("materialized Git blobs differ from the approved plan bundle")
+                git.create_ref(self.repo, self.ref, anchor)
+                self.ledger.save(state="implementing", anchor=anchor, head=anchor)
+                with git.integration_tree(self.repo, self.ledger.path.parent / "integration", anchor) as worktree:
+                    self._implement_phases(worktree, min(parallelism, self.data.get("max_parallel") or 2))
+                    self._finalize(worktree)
+                if (self.ledger.path.parent / "integration").exists():
+                    self.ledger.save(preserved_worktree=True)
             self.ledger.save(state="verified")
         except (Exception, KeyboardInterrupt) as error:
-            self.ledger.save(state="blocked", reason=_safe(str(error)))
+            fields = {"state": "blocked", "reason": _safe(str(error))}
+            if self.native is not None:
+                fields["interrupted"] = isinstance(error, KeyboardInterrupt)
+            self.ledger.save(**fields)
             raise
         finally:
             if self.refs:
                 preserved = git.cleanup(self.repo, self.ledger.data["head"], self.refs)
-                self.ledger.save(preserved_refs=preserved)
+                self.ledger.save(preserved_refs=list(dict.fromkeys([*self.ledger.data["preserved_refs"], *preserved])))
 
-    def _start(self, phase, task, base):
+    # -- recovery of an interrupted native run (plan 143, section 3.10) ---------------------------
+
+    def _journal_path(self):
+        return self.ledger.path.parent / "native-journal.jsonl"
+
+    def _journal(self, event, **fields):
+        native_config.append(self._journal_path(), {"v": 1, "ts": time.time_ns(), "event": event,
+                                                    "run": self.record["id"], **fields})
+
+    def _resume_plan(self):
+        """Check every entry condition and read the world; nothing is written."""
+        data = self.ledger.data
+        if self.native is None or data.get("runtime") != "native":
+            raise Blocked("resume needs a native run")
+        gates = [row for row in data.get("human", []) if row["gate"] in START_GATES]
+        unstarted = "nothing to resume: the run did not pass its start gates"
+        if "anchor" not in data or "head" not in data or any(row["confirmed"] is not True for row in gates):
+            raise Blocked(unstarted)
+        state = data.get("state")
+        if state in ("verified", "pr_open"):
+            raise Blocked("this run is complete: use --resume-publication or --resume-ci")
+        if state != "implementing" and not (state == "blocked" and data.get("interrupted") is True):
+            raise Blocked("this run stopped for a human decision: it is not resumed")
+        if self.native != data.get("native"):
+            raise Blocked("the installation changed since the interrupted run")
+        confirmed = set(self.record.get("confirmed_commands", []))
+        if any(cmd not in confirmed for cmd in self.after["unknown"]) and not any(
+                row["gate"] == "post-integration commands" and row["confirmed"] is True for row in gates):
+            raise Blocked(unstarted)
+        inventory = self._inventory()
+        ref = self.repo.git("rev-parse", "--verify", self.ref).decode().strip()
+        head, moved = data["head"], "the feature ref moved since the interrupted run"
+        integrating = [(pid, attempt) for pid, row in data["phases"].items() for attempt in row["attempts"]
+                       if attempt["state"] == "integrating"]
+        adopt = None
+        if integrating:
+            if len(integrating) > 1:
+                raise Blocked(moved)
+            pid, attempt = integrating[0]
+            if ref == attempt.get("integration") and self._adoptable(pid, attempt, ref, head):
+                adopt = (pid, attempt)
+            elif ref != head:
+                raise Blocked(moved)
+        elif ref != head:
+            raise Blocked(moved)
+        if any(attempt.get("repair") and attempt["state"] != "integrated"
+               and (adopt is None or attempt is not adopt[1])
+               for row in data["phases"].values() for attempt in row["attempts"]):
+            raise Blocked("an interrupted final repair needs a human decision")
+        return {"inventory": inventory, "adopt": adopt}
+
+    def _adoptable(self, pid, attempt, integration, head):
+        result = attempt.get("result")
+        phase = next((p for p in self.phases if p.id == pid), None)
+        if phase is None or result is None:
+            return False
+
+        def parents(commit):
+            return self.repo.git("rev-list", "--parents", "-n", "1", commit).decode().split()[1:]
+
+        if phase.human_gate:
+            outer = parents(integration)
+            ok = len(outer) == 1 and parents(outer[0]) == [head, result]
+        else:
+            ok = parents(integration)[:1] == [head]
+        return ok and self.repo.changed(head, integration) == self.repo.changed(attempt["base"], result)
+
+    def _inventory(self):
+        """Classify every recorded worktree and list the unrecorded directories. Nothing is touched."""
+        journal = native_config.read(self._journal_path())
+        listed, current = {}, None
+        for line in self.repo.git("worktree", "list", "--porcelain").decode().splitlines():
+            if line.startswith("worktree "):
+                current = os.path.realpath(line[len("worktree "):])
+                listed[current] = None
+            elif line.startswith("HEAD ") and current:
+                listed[current] = line[len("HEAD "):]
+        rows, named = [], set()
+        for entry in self.ledger.data["worktrees"]:
+            row = dict(entry)
+            named.add(os.path.realpath(row["path"]))
+            rows.append(row)
+            if row.get("inventory") == "unrecorded":
+                continue
+            events = {record["event"] for record in journal
+                      if record["task"] == row["label"] and record["event"] in ("turn.start", "turn.end")}
+            if not Path(row["path"]).exists():
+                row["inventory"] = "absent"
+            elif "turn.start" not in events:
+                row["inventory"] = "idle" if listed.get(os.path.realpath(row["path"])) == row["base"] else "partial"
+            else:
+                row["inventory"] = "ended" if "turn.end" in events else "interrupted"
+        root = Path(self.native["worktree_root"]) / self.record["id"]
+        if root.is_dir():
+            rows.extend({"path": str(child), "inventory": "unrecorded"} for child in sorted(root.iterdir())
+                        if os.path.realpath(child) not in named)
+        return rows
+
+    def _resume(self, parallelism, plan=None):
+        plan = plan or self._resume_plan()
+        data, approval = self.ledger.data, self.record["id"]
+        journal = native_config.read(self._journal_path())
+        data["worktrees"] = plan["inventory"]
+        adopted = None
+        if plan["adopt"]:
+            pid, adopted = plan["adopt"]
+            adopted.update(state="integrated", adopted_integration=adopted["integration"])
+            data["phases"][pid].update(state="integrated", integration=adopted["integration"])
+            data["head"] = adopted["integration"]
+        abandoned = []
+        for pid, row in data["phases"].items():
+            for attempt in row["attempts"]:
+                if attempt["state"] not in ("running", "integrating"):
+                    continue
+                running = attempt["state"] == "running"
+                attempt["state"] = "abandoned"
+                label, number = attempt.get("label"), attempt["number"]
+                if running:
+                    attempt["outcome"] = "abandoned"
+                for entry in data["worktrees"]:
+                    if entry.get("phase") == pid and entry.get("attempt") == number:
+                        entry["state"] = "abandoned"
+                session = attempt.get("session") or next(
+                    (record["session"] for record in journal if record["event"] == "session"
+                     and record["task"] == label and record["attempt"] == number), None)
+                if running and label and not any(row["label"] == label for row in data["orphan_sessions"]):
+                    data["orphan_sessions"].append({"phase": pid, "attempt": number, "label": label,
+                                                    "session": session, "title": attempt.get("title"),
+                                                    "reason": "abandoned"})
+                if label:
+                    abandoned.append((label, number, session, attempt["base"]))
+        for index, record in enumerate(journal):
+            if record["event"] != "session" or not record.get("session"):
+                continue
+            ended = next((later for later in journal[index + 1:]
+                          if later["event"] == "turn.end" and later["task"] == record["task"]), None)
+            if (ended is not None and ended.get("outcome") == "completed") or any(
+                    row["session"] == record["session"] for row in data["orphan_sessions"]):
+                continue
+            data["orphan_sessions"].append({"phase": None, "attempt": record["attempt"], "label": record["task"],
+                                            "session": record["session"], "title": None, "reason": "interrupted"})
+        done = {pid for pid, row in data["phases"].items()
+                if row.get("integration") or any(attempt["state"] == "integrated" for attempt in row["attempts"])}
+        for pid, row in data["phases"].items():
+            if pid not in done:
+                row["state"] = "pending"
+        final = data["final"]
+        if final and not final[-1].get("findings"):
+            final[-1]["interrupted"] = True
+        reviewed = [entry for entry in final if entry.get("findings")]
+        resumes = data["resumes"] = data["resumes"] + 1
+        self.verify_allowed = set(self.after["trusted"]) | set(self.after["unknown"])
+        self.ledger.save(state="implementing", interrupted=False)
+        for label, number, session, base in abandoned:
+            self._journal("attempt.abandoned", task=label, attempt=number, role="implement", session=session,
+                          phase="resume", outcome="abandoned", revision=base)
+        self._journal("resume", task="resume", attempt=resumes, phase="resume")
+        for row in data["worktrees"]:
+            self._journal("resume", task=row.get("label") or "unrecorded", attempt=row.get("attempt", 0),
+                          phase=row["inventory"])
+        if len(reviewed) >= 2:
+            raise Blocked("findings remain after the single scoped final review repair")
+        start, previous = len(reviewed), (reviewed[-1]["findings"] if reviewed else [])
+        repair = bool(final) and bool(final[-1].get("findings")) and not any(
+            attempt.get("repair") for row in data["phases"].values() for attempt in row["attempts"])
+        with git.integration_tree(self.repo, self.ledger.path.parent / f"integration-{resumes}",
+                                  data["head"]) as worktree:
+            self._implement_phases(worktree, min(parallelism, self.data.get("max_parallel") or 2), done=done)
+            if repair:
+                self._repair(worktree, final[-1]["findings"])
+                start, previous = 1, final[-1]["findings"]
+            self._finalize(worktree, start=start, previous=previous)
+        if (self.ledger.path.parent / f"integration-{resumes}").exists():
+            self.ledger.save(preserved_worktree=True)
+
+    def _start(self, phase, task, base, *, repair=False):
         state = self.ledger.data["phases"][phase.id]
+        if len(state["attempts"]) >= ATTEMPT_BUDGET:
+            raise HumanRequired(f"phase {phase.id} used {ATTEMPT_BUDGET} attempts: a human decision is required")
         attempt = {"base": base, "state": "running", "number": len(state["attempts"]) + 1}
+        if repair:
+            attempt["repair"] = True
         state["attempts"].append(attempt)
         state["state"] = "running"
         self.ledger.save()
         handle = None
         if phase.edits:
             self.repo.check_scope(self.repo.catalog(base), phase.edits)
-            job = Job(Kind.IMPLEMENT, base, task, phase.level, phase.edits, phase.reads - phase.edits)
+            label = ""
+            if self.native is not None:
+                approval = self.record["id"]
+                label = f"{phase.id}-{attempt['number']}"
+                path = str(Path(self.native["worktree_root"]) / approval / label)
+                attempt.update(label=label, title=f"tld-{approval}-{label}", worktree=path)
+                self.ledger.data["worktrees"].append({"phase": phase.id, "attempt": attempt["number"],
+                                                      "label": label, "path": path, "base": base,
+                                                      "state": "planned", "inventory": None})
+                self.ledger.save()
+            job = Job(Kind.IMPLEMENT, base, task, phase.level, phase.edits, phase.reads - phase.edits, label=label)
             handle = self.workers.start(job)
             attempt["worker"] = handle.events[0].worker_id
             self.ledger.save()
@@ -259,7 +476,18 @@ class Implementation:
         if handle is None:
             return
         result = handle.result()
-        attempt["implementation"] = result_record(result)
+        native = self.native is not None
+        attempt["implementation"] = result_record(result, native)
+        if native:
+            attempt.update(session=result.session, worktree=result.workspace, outcome=result.outcome,
+                           unexpected=[dict(row) for row in result.unexpected])
+            for row in self.ledger.data["worktrees"]:
+                if row.get("phase") == phase.id and row.get("attempt") == attempt["number"]:
+                    row["state"] = "used"
+            if result.outcome in ("cancelled", "timed_out", "stalled"):
+                self.ledger.data["orphan_sessions"].append(
+                    {"phase": phase.id, "attempt": attempt["number"], "label": attempt["label"],
+                     "session": result.session, "title": attempt["title"], "reason": result.outcome})
         attempt["deviations"] = [line.partition(":")[2].strip() for line in result.report.splitlines()
                                  if line.startswith("Deviations:") and line.partition(":")[2].strip().lower()
                                  not in ("", "none", "none.")]
@@ -278,8 +506,8 @@ class Implementation:
                            "instructions": "Follow the approved plan. Report deviations and any protected change needed."},
                           ensure_ascii=False)
 
-    def _implement_phases(self, worktree, capacity):
-        done = set()
+    def _implement_phases(self, worktree, capacity, done=None):
+        done = set(done or ())
         while len(done) != len(self.phases):
             wave = ready_wave(self.phases, done, capacity)
             if not wave:
@@ -305,7 +533,7 @@ class Implementation:
                                             scopes=dict.fromkeys(dispatch.EDIT_ROLES, phase.edits) if phase else None,
                                             read_paths=phase.reads - phase.edits if phase else frozenset())
         entry[point] = {"passed": roles.passed, "messages": roles.messages,
-                        "results": [result_record(row) for row in roles.results]}
+                        "results": [result_record(row, self.native is not None) for row in roles.results]}
         if phase:
             for row in roles.results:
                 if row.commit:
@@ -400,6 +628,9 @@ class Implementation:
                 attempts = self.ledger.data["phases"][phase.id]["attempts"]
                 if any(row["state"] == "failed" for row in attempts):
                     deviations.do_add(str(log_path), phase.id, "retry", "A rejected proposal was retried locally.")
+                if any(row["state"] == "abandoned" for row in attempts):
+                    deviations.do_add(str(log_path), phase.id, "retry",
+                                      "Resume: an interrupted attempt was abandoned and the phase ran again.")
                 if any(row.get("repair") for row in attempts):
                     deviations.do_add(str(log_path), phase.id, "review", "A bounded final review repair was integrated.")
                 if any(row.get("deviations") for row in attempts if row["state"] == "integrated"):
@@ -418,9 +649,9 @@ class Implementation:
                 git.advance(self.repo, self.ref, head, commit)
                 self.ledger.save(head=commit)
 
-    def _finalize(self, worktree):
-        previous = []
-        for iteration in range(2):
+    def _finalize(self, worktree, *, start=0, previous=None):
+        previous = list(previous or [])
+        for iteration in range(start, 2):
             self._deviations()
             head = self.ledger.data["head"]
             entry = {"commit": head, "verification": []}
@@ -450,7 +681,7 @@ class Implementation:
                 self.profile, head, self.base, self.plan_path,
                 {"final_checks": self.data.get("final_checks", []), "earlier_findings": previous,
                  "worker_deviations": worker_deviations}, self.toolkit))
-            entry["review"] = result_record(result)
+            entry["review"] = result_record(result, self.native is not None)
             self.ledger.save()
             if result.exit.state != State.COMPLETED:
                 raise Blocked("the complete integrated diff did not receive a valid final review")
@@ -477,8 +708,7 @@ class Implementation:
                 paths = frozenset(item["path"] for item in repairs[phase.id])
                 repair = replace(phase, edits=paths, reads=phase.reads | (phase.edits - paths))
                 attempt, handle = self._start(repair, self._phase_task(repair, repairs[phase.id]),
-                                              self.ledger.data["head"])
-                attempt["repair"] = True
+                                              self.ledger.data["head"], repair=True)
                 self._collect(repair, attempt, handle)
                 self._try_phase(worktree, repair, attempt, retry=False)
 
