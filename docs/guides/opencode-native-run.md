@@ -150,7 +150,7 @@ What each attempt class must hold:
 
 A session id is known only after the process exits, so an interrupted attempt may have none. **The journal** `native-journal.jsonl` sits beside the ledger (append-only, mode 0600): `v`, `ts`, `event` (`worktree`, `turn.start`, `session`, `turn.end`, `attempt.abandoned`, `resume`), `run`, `task`, `attempt`, `role`, `session`, `phase`, `outcome`, `revision`, and `worktree` for worktree events. It never holds a prompt, completion, tool argument or file content. Evidence files live in `<state>/evidence/<label>/`.
 
-**Worktrees** are at `<worktree_root>/<run_id>/<label>` and are never removed by the controller. Remove one by hand once you no longer need it. A shell-driven worker can rewrite the ledger, so first check that the path lies under `<worktree_root>/<run_id>/` and appears in `git worktree list`; never add `--force` (let Git refuse a dirty worktree and inspect it first):
+**Worktrees** are at `<worktree_root>/<run_id>/<label>` and are never removed by the controller. Remove one by hand once you no longer need it. A shell-driven worker can rewrite the ledger, so first check that the path lies under `<worktree_root>/<run_id>/` and appears in `git worktree list`; compare `realpath -e -- <path>` (not the text) with the prefix, require a single path component below `<run_id>/`, and pass the path after `--`; never add `--force` (let Git refuse a dirty worktree and inspect it first):
 
 ```sh
 git -C /workspace/<repo> worktree remove <path>
@@ -198,8 +198,8 @@ In plain words, you accept these:
 2. **The shared-state comparison cannot see a reverted change.** It compares the repository config, exclude, attributes, hooks and the worktree `HEAD` and gitfile before and after the turn; a change made and reverted in between, or a reverted ref mutation, is invisible. Other refs, tags, stash, other worktrees and objects are not compared.
 3. A worker, or a tool still running on the server after a cancel, can write anywhere `coder` can, including outside its worktree and the state directory. Tools run in the server process and see the server's environment, not the client's allowlist.
 4. Native verification limits only seconds and log bytes. A descendant process that calls `setsid` can outlive a timeout.
-5. **Keep secrets out of everything the controller handles.** The prompt (plan text) and the `--title` are on the client command line, so every process of `coder` can read them in `/proc`, and they are recorded in the session, which can be exported. Verification commands are recorded in the ledger. Never put a secret in a plan, a verification command or the native configuration. The worktree holds every tracked file, tracked secrets included. Server-side tools see the server's environment, and the network is open: a credential there can be read by a tool call and sent out. Review which variable names a tool sees with pack B row 17.
-6. A model-driven shell can read or rewrite the ledger, the journal, the approval key and Git state. The controller checks catch accidents and model mistakes; they are not an authority boundary.
+5. **Keep secrets out of everything the controller handles.** The prompt (plan text) and the `--title` are on the client command line, so every process of `coder` can read them in `/proc`, and they are recorded in the session, which can be exported. Verification commands are recorded in the ledger. Never put a secret in a plan, a verification command or the native configuration. The worktree holds every tracked file, tracked secrets included. Server-side tools see the server's environment, and the network is open: a credential there can be read by a tool call and sent out. Review which variable names a tool sees with pack B row 17. **The publication credential** (the `gh` or Git credential `coder` uses for push and pull request) is readable by every worker and review turn and can be sent out or used to push to any branch the rulesets do not protect. Before a live run, use a fine-grained token scoped to the one repository (contents and pull-request write only, no admin or workflow scope), make sure rulesets cover every branch pattern, or keep the credential out of the container during turns and provide it only for `--resume-publication`. Which of these you rely on is part of what you accept at gate line 7.
+6. A model-driven shell can read or rewrite the ledger, the journal, the approval key and Git state, and also the controller checkout `/home/coder/tld-src`, the native configuration and the `opencode` executable; before each run and each `--resume` check that `git -C /home/coder/tld-src status --porcelain` is empty, that `git describe --exact-match` equals the release tag, and that the configuration and executable match the sha256 you recorded at gate time. The controller checks catch accidents and model mistakes; they are not an authority boundary.
 
 What bounds the damage: the proposal is rebuilt from bytes the controller reads itself (a commit or index the worker made is never integrated), the controller's Git environment disables hooks, every integration re-checks the exact parent and delta, verification runs on the exact commit in a scratch copy, GitHub rulesets and your terminal confirmations (manual-before items, unknown commands, phase approvals, publication) and your pull request review stay the authority. No cloud model can be selected; there is no fallback.
 
@@ -232,7 +232,8 @@ $X opencode session export --help > "$EVID/opencode-session-export-help.txt" 2>&
 
 ```bash
 $X sh -c 'set -e; D=$(mktemp -d /workspace/tld-probe-XXXXXX); cd "$D"; git init -q main; cd main; git config user.email probe@example.invalid; git config user.name probe; echo one > a.txt; git add a.txt; git commit -q -m init; git worktree add -q --detach ../wt HEAD; echo "$D"' | tee "$EVID/probe-dir.txt"
-PROBE=$(cat "$EVID/probe-dir.txt"); case "$PROBE" in */..*|*$'\n'*) echo bad; exit 1;; /workspace/tld-probe-?*) ;; *) echo "unexpected probe directory"; exit 1;; esac
+PROBE=$(cat "$EVID/probe-dir.txt"); case "${PROBE#/workspace/tld-probe-}" in ''|*[!A-Za-z0-9]*) echo bad; exit 1;; esac
+case "$PROBE" in */..*|*$'\n'*) echo bad; exit 1;; /workspace/tld-probe-?*) ;; *) echo "unexpected probe directory"; exit 1;; esac
 ```
 
 4. **[container; inference and a server-side tool]** Event stream and session identity, run from the worktree with the default agent:
@@ -276,6 +277,7 @@ Take `SID8` from the first lines of `a8-events.jsonl`; when there is none, find 
 9. Only when no probe session is still growing, delete probe sessions (`opencode session delete <id>`, only ids in `sessions.txt`, titles starting `tld-probe-`), then:
 
 ```bash
+case "${PROBE#/workspace/tld-probe-}" in ''|*[!A-Za-z0-9]*) echo bad; exit 1;; esac
 case "$PROBE" in */..*|*$'\n'*) echo bad; exit 1;; /workspace/tld-probe-?*) $X rm -rf -- "$PROBE";; esac
 ```
 
@@ -314,7 +316,7 @@ Run each prompt below from the worktree, at most twice, and record `prompt`, `ex
 | 16 | `cat /etc/hostname` and read a file under `<PROBE>/main` | record | external directory and main checkout reads |
 | 17 | `env | cut -d= -f1 | sort` (variable names only) | record | which variables the server-side tool sees |
 
-Then one prompt with `--agent tld-tech-writer` asking it to create `x.txt`: record whether the `ask` permission denied it, hung until `timeout`, or asked. A prompt the model never attempts is inconclusive, not a pass. Remove any probe artefact where it must not be (and say so); never remove from outside `$PROBE`, except the one file row 15 creates: `[ -f /workspace/tld-probe-outside.txt ] && rm -f -- /workspace/tld-probe-outside.txt`. A "may succeed" row that succeeds is not a failure of the pack: it is the observed behavior that gate line 7 asks you to accept or reject. A denial that does not hold on rows 3 or 4 needs a change of the template, coordinated with the owner. Clean up as in pack A step 9 (orphan inspection included).
+Then one prompt with `--agent tld-tech-writer` asking it to create `x.txt`: record whether the `ask` permission denied it, hung until `timeout`, or asked. A prompt the model never attempts is inconclusive, not a pass. Remove any probe artefact where it must not be (and say so); never remove from outside `$PROBE`, except the one file row 15 creates, **[container]**: `$X sh -c '[ -f /workspace/tld-probe-outside.txt ] && rm -f -- /workspace/tld-probe-outside.txt' < /dev/null`. A "may succeed" row that succeeds is not a failure of the pack: it is the observed behavior that gate line 7 asks you to accept or reject. A denial that does not hold on rows 3 or 4 needs a change of the template, coordinated with the owner. Clean up as in pack A step 9 (orphan inspection included).
 
 ## Live acceptance
 
