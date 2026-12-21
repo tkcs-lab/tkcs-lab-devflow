@@ -269,6 +269,15 @@ def test_native_worker_receives_only_the_allowlisted_environment(env, monkeypatc
     assert set(received) <= set(opencode_run.ENVIRONMENT) | {"TERM", "NO_COLOR", "CI", "PWD", "SHLVL", "_", "LC_CTYPE"}
 
 
+def test_native_title_counter_reads_the_journal_once(env, monkeypatch):
+    reads, real = [], native_config.read
+    monkeypatch.setattr(native_config, "read", lambda path: reads.append(path) or real(path))
+    with env.make() as controller:
+        assert [controller._reserve() for _ in range(3)] == [1, 2, 3] and len(reads) == 1
+        controller._unreserve(3)
+        assert controller._reserve() == 3 and len(reads) == 1
+
+
 def test_native_evidence_failed_attempt_without_session(env):
     result = run_one(env, "fail0", env.job("p1-1"))
     assert result.outcome == "failed" and result.session is None and result.commit is None and result.report == ""

@@ -52,7 +52,7 @@ class NativeController(Controller):
         self.run_id = run_id
         self.journal = self.state / "native-journal.jsonl"
         self.workspace = Workspace(repository, config.worktree_root, run_id, f"refs/heads/{feature}")
-        self._titles = 0
+        self._titles = None  # seeded once from the journal, then counted in memory
 
     # -- journal ------------------------------------------------------------------------------
 
@@ -69,8 +69,9 @@ class NativeController(Controller):
 
     def _reserve(self):
         with self._lock:
-            started = sum(1 for row in native_config.read(self.journal) if row["event"] == "turn.start")
-            self._titles = max(self._titles, started) + 1
+            if self._titles is None:
+                self._titles = sum(1 for row in native_config.read(self.journal) if row["event"] == "turn.start")
+            self._titles += 1
             return self._titles
 
     def _unreserve(self, seq):
