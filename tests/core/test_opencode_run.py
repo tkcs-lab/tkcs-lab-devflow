@@ -97,10 +97,11 @@ def test_decode_conflicting_missing_malformed():
         opencode_run.decode(line(type="text", part={"text": "hi"}))
     with pytest.raises(opencode_run.SessionMissing):
         opencode_run.decode(b"")
-    for bad in (line(type="text", sessionID="a") + line(type="text", sessionID="b"),
-                line(type="text", sessionID="a", part={"sessionID": "b"}),
-                line(type="text", sessionID=7), line(type="text", sessionID=""),
-                b"not json\n", b"[1]\n", b"\xff\n", line(type="text", sessionID="a", part={"text": 3})):
+    for bad in (line(type="text", sessionID="ses_a") + line(type="text", sessionID="ses_b"),
+                line(type="text", sessionID="ses_a", part={"sessionID": "ses_b"}),
+                line(type="text", sessionID=7), line(type="text", sessionID="--server=x"),
+                b'{"a":' * 100000 + b"\n", line(type="text", sessionID=""),
+                b"not json\n", b"[1]\n", b"\xff\n", line(type="text", sessionID="ses_a", part={"text": 3})):
         with pytest.raises(Blocked, match="malformed OpenCode run output") as raised:
             opencode_run.decode(bad)
         assert not isinstance(raised.value, opencode_run.SessionMissing)

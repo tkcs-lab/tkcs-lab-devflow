@@ -1,6 +1,7 @@
 """OpenCode command line, run-event decoding and session check (plan 143, section 3.5)."""
 import json
 import os
+import re
 import subprocess
 from dataclasses import dataclass
 
@@ -11,6 +12,7 @@ from tld.workers.repository import Blocked
 ENVIRONMENT = ("HOME", "PATH", "LANG", "LC_ALL", "TMPDIR",
                "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME")
 EXPORT_SECONDS = 60
+SESSION_ID = re.compile(r"ses_[A-Za-z0-9]{1,64}")
 
 
 class SessionMissing(Blocked):
@@ -56,7 +58,7 @@ def decode(stdout: bytes) -> Decoded:
             continue
         try:
             event = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             raise _malformed() from None
         if not isinstance(event, dict):
             raise _malformed()
@@ -66,7 +68,7 @@ def decode(stdout: bytes) -> Decoded:
         for found in (event.get("sessionID"), (part or {}).get("sessionID")):
             if found is None:
                 continue
-            if not isinstance(found, str) or not found or (session is not None and found != session):
+            if not isinstance(found, str) or not SESSION_ID.fullmatch(found) or (session is not None and found != session):
                 raise _malformed()
             session = found
         if event.get("type") == "text" and part is not None:
@@ -90,7 +92,7 @@ def confirm(config, session, *, cwd, env):
         raise invalid
     try:
         data = json.loads(done.stdout)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise invalid from None
     info = data.get("info") if isinstance(data, dict) else None
     if not isinstance(info, dict) or info.get("id") != session:
