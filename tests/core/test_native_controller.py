@@ -1,4 +1,5 @@
 """NativeController behind the Controller interface, against a real Git repository and a fake `opencode`."""
+import fnmatch
 import json
 import os
 import signal
@@ -12,7 +13,8 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import ROOT
-from tld.workers import native_config
+from tld.install import assets
+from tld.workers import native_config, opencode_run
 from tld.workers.local import Job, Kind, Role
 from tld.workers.native import NativeController
 from tld.workers.native_config import NativeConfig
@@ -58,7 +60,8 @@ if sys.argv[1] == "session":
 
 with open(os.path.join(HERE, "calls.jsonl"), "a") as handle:
     handle.write(json.dumps({"argv": sys.argv[1:], "cwd": os.path.realpath(os.getcwd()), "pid": os.getpid(),
-                             "dot_git": os.path.exists(".git")}) + "\n")
+                             "dot_git": os.path.exists(".git"),
+                             "env": dict(os.environ)}) + "\n")
 if "edit" in flags:
     open("a.txt", "w").write("after\n")
 if "edit_out" in flags:
@@ -245,6 +248,36 @@ def test_native_evidence_completed_attempt(env):
     assert env.events() == ["worktree", "turn.start", "session", "turn.end"]
     evidence = env.state / "evidence" / "p1-1"
     assert (evidence / "worker-index.txt").is_file() and (evidence / "refs.txt").is_file()
+
+
+def test_native_evidence_symlinked_directory_is_refused(env):
+    target = env.state.parent / "elsewhere"
+    target.mkdir()
+    (env.state / "evidence").mkdir(parents=True)
+    (env.state / "evidence" / "p1-1").symlink_to(target)
+    result = run_one(env, "edit", env.job("p1-1"))
+    assert result.outcome == "failed" and result.commit is None
+    assert "symlink" in result.exit.reason and list(target.iterdir()) == []
+
+
+def test_native_worker_receives_only_the_allowlisted_environment(env, monkeypatch):
+    for name in ("TLD_BOARD_TOKEN", "GH_TOKEN", "ANTHROPIC_API_KEY", "SSH_AUTH_SOCK"):
+        monkeypatch.setenv(name, "secret")
+    monkeypatch.setenv("HOME", "/home/controller")
+    run_one(env, "edit", env.job("p1-1"))
+    received = env.calls()[0]["env"]
+    assert received["HOME"] == "/home/controller" and (received["TERM"], received["CI"]) == ("dumb", "1")
+    assert not {"TLD_BOARD_TOKEN", "GH_TOKEN", "ANTHROPIC_API_KEY", "SSH_AUTH_SOCK"} & set(received)
+    assert set(received) <= set(opencode_run.ENVIRONMENT) | {"TERM", "NO_COLOR", "CI", "PWD", "SHLVL", "_", "LC_CTYPE"}
+
+
+def test_native_title_counter_reads_the_journal_once(env, monkeypatch):
+    reads, real = [], native_config.read
+    monkeypatch.setattr(native_config, "read", lambda path: reads.append(path) or real(path))
+    with env.make() as controller:
+        assert [controller._reserve() for _ in range(3)] == [1, 2, 3] and len(reads) == 1
+        controller._unreserve(3)
+        assert controller._reserve() == 3 and len(reads) == 1
 
 
 def test_native_evidence_failed_attempt_without_session(env):
@@ -471,3 +504,21 @@ def test_native_turn_stream_over_one_mib_completes(env):
     result = run_one(env, "big", env.review())
     assert result.outcome == "completed" and result.session == SESSION
     assert len(result.exit.stdout) > 2 * 1024 * 1024
+
+
+DENIED = ["git commit -am x", "git push origin HEAD", "git stash pop", "git checkout main", "git config core.x y",
+          "git worktree add ../x", "git update-ref refs/heads/x HEAD"]
+# Documented residual risk 1: the deny list matches command text only, so these still pass it. A change that stops
+# one of them is an improvement; update this list and the guide together.
+BYPASSES = ["command git commit -am x", "/usr/bin/git commit -am x", "env git commit -am x",
+            "sh -c 'git commit -am x'", "git -C /other branch x", "GIT_DIR=/other/.git git update-ref refs/heads/x HEAD",
+            "git -c alias.x='!git commit -am x' x", "python3 -c \"import subprocess\"", "sh t.sh"]
+
+
+def _denied(command):
+    return any(fnmatch.fnmatchcase(command, pattern) for pattern in assets.IMPLEMENT_DENY)
+
+
+def test_implement_deny_list_stops_only_the_literal_commands():
+    assert all(_denied(command) for command in DENIED)
+    assert not any(_denied(command) for command in BYPASSES)

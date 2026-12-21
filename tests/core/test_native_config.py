@@ -98,6 +98,8 @@ CASES = {
     "output_high": (case(output_bytes=67108865), "native config: output_bytes is missing or invalid"),
     "parallel": (case(max_parallel=3), "native config: max_parallel is missing or invalid"),
     "dir_flag": (case(dir_flag=1), "native config: dir_flag is missing or invalid"),
+    "dir_flag_unsupported": (case(dir_flag=True),
+                             "native config: dir_flag is not supported by OpenCode 2.6.4 (it has no --dir)"),
     "verify_path": (case(verify_path="/bin:bin"), "native config: verify_path is missing or invalid"),
     "missing_level": (case(models={"fast": "bifrost/local-coder"}), "native config: models is missing or invalid"),
 }

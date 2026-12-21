@@ -483,11 +483,9 @@ def wrong_parents(env, *, gate=False, double=False):
     head = data["head"]
     parents = ["-p", head]
     if gate:  # outer commit with one parent that is not `[head, result]`
-        outer = env.repo.git("rev-list", "--parents", "-n", "1", old).decode().split()[1]
         if double:
-            parents = ["-p", outer, "-p", head]
-        else:
-            parents = ["-p", head]
+            inner = env.repo.git("rev-list", "--parents", "-n", "1", old).decode().split()[1]
+            parents = ["-p", inner, "-p", head]
     fake = env.repo.git("commit-tree", tree, *parents, "-m", "wrong parents").decode().strip()
     env.repo.git("update-ref", REF, fake, old)
     attempt["integration"] = fake
@@ -667,6 +665,17 @@ def test_resume_orphans_from_journal(env, with_session):
     assert env.ledger()["state"] == "verified"
 
 
+@pytest.mark.parametrize("outcome", ["failed", "rejected_scope"])
+def test_resume_does_not_orphan_ended_failed_turns(env, outcome):
+    env.workers.script["example"] = ["kill"]
+    env.interrupted()
+    base = env.attempts("example")[0]["base"]
+    for event, fields in (("session", {}), ("turn.end", {"outcome": outcome})):
+        env.workers.log(event, "side-1", 1, base, session="ses-side", **fields)
+    env.run(resume=True)
+    assert [row for row in env.ledger()["orphan_sessions"] if row["session"] == "ses-side"] == []
+
+
 def test_resume_refuses_moved_ref(env):
     env.workers.script["parallel"] = ["kill"]
     env.interrupted()
@@ -753,7 +762,8 @@ def test_resume_refuses_unconfirmed_human_row(env, state):
     if state == "implementing":
         data["state"] = "implementing"
         data.pop("interrupted", None)
-    assert data["state"] == "blocked" if state == "interrupted" else True
+    if state == "interrupted":
+        assert data["state"] == "blocked"
     data.setdefault("human", []).append({"gate": "protected change", "evidence": {}, "confirmed": False})
     env.ledger_file.write_text(json.dumps(data, indent=2))
     before = env.snapshot()

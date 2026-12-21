@@ -140,20 +140,31 @@ def attended(gate, evidence):
     return input(f"Type {challenge} to confirm this evidence, or press Enter to stop: ") == challenge
 
 
-def native_context(args, native_path, project, root, record, profile, confirm):
-    """Load the native config and refuse an unusable installation or profile before any ledger exists."""
-    config = native_config.load(native_path, project=project, state=root)
-    facts = native_preflight.check(config, project)
-    given = {}
-    for name in ("scopes", "openspec_package"):
+def external_paths(args, names, project, root):
+    """Resolve the named path options; each must lie outside the project and the controller state."""
+    found = {}
+    for name in names:
         value = getattr(args, name)
         if value is not None:
             path = value.resolve(strict=True)
             if path.is_relative_to(project) or path.is_relative_to(root):
                 raise Blocked(f"{name} must be provided outside the project and controller state")
-            given[name] = path
-    scopes = (json.loads(read_regular(given["scopes"], local.MAX_CANDIDATE), object_pairs_hook=local.unique)
-              if "scopes" in given else None)
+            found[name] = path
+    return found
+
+
+def load_scopes(paths):
+    if "scopes" not in paths:
+        return None
+    return json.loads(read_regular(paths["scopes"], local.MAX_CANDIDATE), object_pairs_hook=local.unique)
+
+
+def native_context(args, native_path, project, root, record, profile, confirm):
+    """Load the native config and refuse an unusable installation or profile before any ledger exists."""
+    config = native_config.load(native_path, project=project, state=root)
+    facts = native_preflight.check(config, project)
+    given = external_paths(args, ("scopes", "openspec_package"), project, root)
+    scopes = load_scopes(given)
     # The approved plan, its derived scopes and the profile are only known here; the throwaway object reads nothing
     # else from the workers, so the real controller is built later exactly as for the legacy runtime.
     probe = Implementation(SimpleNamespace(repo=Repository(project, profile)), None, record, scopes, TOOLKIT, confirm,
@@ -265,17 +276,9 @@ def run(args, *, runtime_factory=OpenCode, remote_factory=GitHub, confirm=attend
             if probe.returncode == 0:
                 raise Blocked("the feature branch exists in this checkout; delete the local branch (it stays on "
                               "origin) and approve again")
-        paths = {}
-        for name in ("sandbox", "model_config", "scopes", "openspec_package", "pr_template_notes"):
-            value = getattr(args, name)
-            if value is not None:
-                path = value.resolve(strict=True)
-                if path.is_relative_to(project) or path.is_relative_to(root):
-                    raise Blocked(f"{name} must be provided outside the project and controller state")
-                paths[name] = path
-        scopes = early if native else (
-            json.loads(read_regular(paths["scopes"], local.MAX_CANDIDATE), object_pairs_hook=local.unique)
-            if "scopes" in paths else None)
+        paths = external_paths(args, ("sandbox", "model_config", "scopes", "openspec_package", "pr_template_notes"),
+                               project, root)
+        scopes = early if native else load_scopes(paths)
         notes = template_notes(repo, binding["base"], paths.get("pr_template_notes"))
         # Read-only preflight makes the GitHub identity and destination failures
         # visible before starting workers. All remote writes happen in publish.

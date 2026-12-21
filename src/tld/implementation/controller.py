@@ -395,7 +395,8 @@ class Implementation:
             ended = next((later for later in journal[index + 1:]
                           if later["event"] == "turn.end" and later["task"] == record["task"]
                           and later["attempt"] == record["attempt"]), None)
-            if (ended is not None and ended.get("outcome") == "completed") or any(
+            # a turn that ended failed or rejected left no running session; only cancel, timeout and stall can
+            if (ended is not None and ended.get("outcome") not in ("cancelled", "timed_out", "stalled")) or any(
                     row["session"] == record["session"] for row in data["orphan_sessions"]):
                 continue
             data["orphan_sessions"].append({"phase": None, "attempt": record["attempt"], "label": record["task"],

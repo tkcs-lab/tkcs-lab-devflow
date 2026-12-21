@@ -173,6 +173,8 @@ def load(path, *, project, state):
     dir_flag = data.get("dir_flag", False)
     if not isinstance(dir_flag, bool):
         raise _invalid("dir_flag")
+    if dir_flag and data["opencode_version"] == "2.6.4":
+        raise Blocked("native config: dir_flag is not supported by OpenCode 2.6.4 (it has no --dir)")
     return NativeConfig(1, server, paths["executable"], data["opencode_version"], dict(models), tuple(local),
                         dict(agents), paths["worktree_root"], paths["assets_dir"], verify_path,
                         seconds["deadline_seconds"], seconds["stall_seconds"], seconds["verify_seconds"],
