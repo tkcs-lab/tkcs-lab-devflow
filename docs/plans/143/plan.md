@@ -10,7 +10,7 @@
 
 **Security:** The native route runs the worker and every verification command as the controller's own operating-system user: worktrees and scratch copies are engineering separation, not a sandbox, and network access is not blocked. The new implementer agent allows edits and shell commands and denies obvious Git writes by pattern, which is best-effort and bypassable, not a boundary; the controller builds the proposal from files it reads itself, never from the worker's Git index or commits. Only models the operator lists as local can run; there is no cloud fallback.
 
-**Review focus:** the implementer permission template and the lint exception it needs (section 3.8), the proposal extraction and shared-state checks (section 3.6), the resume cases and attempt budget (section 3.10), the evidence per attempt class (section 3.9), and the evidence-driven event decoder that is not final until probe pack A is committed (sections 3.2 and 3.5).
+**Review focus:** the implementer permission template and the lint exception it needs (section 3.8), the proposal extraction and shared-state checks (section 3.6), the resume cases and attempt budget (section 3.10), the evidence per attempt class (section 3.9), and the event decoder and session check built from the committed probe pack A evidence (sections 3.2 and 3.5).
 
 ## 1. Goal
 
@@ -245,11 +245,13 @@ None: this repository has no ADR directory.
 
 **Contexts.** Every command block says where it runs. **[host]** is `tkcs-linux-1`, in `/srv/tkcs/code`, as the `admin` user that runs the deployment, using the `./personal` wrapper of that deployment. **[container]** is the `opencode` service as `coder` (UID/GID 10001), reached from the host through the wrapper; this plan has no source for the wrapper's own subcommand syntax, so each pack sets one variable `X` once (pack A step 1) and every container command is written `$X <command>`. `X` must run one command inside the `opencode` service as `coder`, with standard input not a terminal: the form the R4.2 install guide shows as `docker compose exec -T -u coder opencode`, expressed the way `./personal` expresses it. Pack A step 1 saves the wrapper's usage text, so the operator guide written by phase p9 can use the literal form. Every inference line uses `--model bifrost/local-coder` and `--server`; no step uses a cloud alias and none is authorized. Reference values are those of [the install guide](https://github.com/tkcs-lab/tkcs-lab-devflow/blob/feature/native-opencode-execution/docs/guides/opencode-native-install.md).
 
-### 5.1 mb1-pack-a-evidence (before implementation, about 20 minutes, local inference, disposable repository only)
+### 5.1 Probe pack A (done on 2026-12-21; no manual step is left)
+
+Pack A was run by the owner before approval and its evidence is committed under `docs/plans/143/evidence/` (answers in `summary.txt`). The text below is kept as the reference for pack B (5.2 step 4) and for the operator guide; nothing in it is asked of you again.
 
 **What this pack is not.** It is not read-only. It does these things, and only these: (1) local inference with `bifrost/local-coder` for five short turns (model load and GPU time on the local host); (2) server-side tool execution: in steps 4, 6 and 7 the model is asked to run `git rev-parse HEAD` or `pwd`, and the OpenCode **server** runs such a tool as `coder` with whatever the default agent is permitted to do, which this pack is partly meant to reveal; (3) persisted sessions on the server, every title starting `tld-probe-`, listed in `sessions.txt`; (4) a disposable directory under `/workspace` created in step 3 and deleted in step 9. It touches no real repository, uses no remote, no cloud alias and no network beyond the local server, and every client call is bounded by `timeout`. It needs the running persistent server and the local model, not the R4.2 assets, so it does not wait for the R4.2 deployment acceptance. It settles the event grammar and flags that phase p5 builds on.
 
-**Before implementation**
+**The pack as it was run**
 
 1. **[host]** Set the variables, the evidence directory and the wrapper form (nothing leaves the host yet). Pack A was run as scripts with `X` set as below and with standard input closed (`exec < /dev/null` after `sudo -n true`, which fails fast when `sudo -v` was not run); its results are in `docs/plans/143/evidence/summary.txt`. For pack B use the same form and run it from a script file, never pasted into an interactive shell (a guard that ends with `exit 1` would close the SSH session):
    ```bash
@@ -308,11 +310,11 @@ None: this repository has no ADR directory.
    ```bash
    case "$PROBE" in /workspace/tld-probe-*) $X rm -rf "$PROBE";; esac
    ```
-10. Optional **[host]** check: the Bifrost request log shows only `local-coder` requests for these sessions, no cloud request (the same check as 5.3 4a). Skim all files for anything you do not want in a repository (they hold only the probe prompts, the model's answers and `./personal`'s first 60 lines), then paste into this session, one fenced block per file: `personal-usage.txt`, `identity.txt`, `opencode-version.txt`, `opencode-run-help.txt`, `opencode-session-help.txt`, `opencode-session-export-help.txt`, the first 40 lines of `opencode-run-events.jsonl`, `session-export.json` (or its first 80 lines), `sessions.txt`, the output of steps 5 to 9 and the results you recorded. The planner commits them under `docs/plans/143/evidence/` before you approve the plan.
+10. Optional **[host]** check: the Bifrost request log shows only `local-coder` requests for these sessions, no cloud request (the same check as 5.3 4a). Skim all files for anything you do not want in a repository (they hold only the probe prompts, the model's answers and `./personal`'s first 60 lines), then paste into this session, one fenced block per file: `personal-usage.txt`, `identity.txt`, `opencode-version.txt`, `opencode-run-help.txt`, `opencode-session-help.txt`, `opencode-session-export-help.txt`, the first 40 lines of `opencode-run-events.jsonl`, `session-export.json` (or its first 80 lines), `sessions.txt`, the output of steps 5 to 9 and the results you recorded. The planner committed them under `docs/plans/143/evidence/` before the plan was approved.
 
-done_when: the files `personal-usage.txt`, `identity.txt`, `opencode-version.txt`, `opencode-run-help.txt`, `opencode-session-help.txt`, `opencode-session-export-help.txt`, `opencode-run-events.jsonl` and `session-export.json` exist under `docs/plans/143/evidence/` in the plan commit that the owner approves (the planner commits the pasted evidence and the owner approves that commit), and a file `summary.txt` there records the answers of steps 5 to 9 and the list of probe sessions with their final state.
+Done when: the files `personal-usage.txt`, `identity.txt`, `opencode-version.txt`, `opencode-run-help.txt`, `opencode-session-help.txt`, `opencode-session-export-help.txt`, `opencode-run-events.jsonl` and `session-export.json` exist under `docs/plans/143/evidence/` in the plan commit that the owner approves (the planner commits the pasted evidence and the owner approves that commit), and a file `summary.txt` there records the answers of steps 5 to 9 and the list of probe sessions with their final state.
 
-If a flag in the section 3.5 shape is not in the help output, or the stream holds no session identifier, tell the planner: the design changes before approval, not during implementation.
+Result: every flag of the section 3.5 shape that the plan uses is in the help output (`--dir` is not, so `dir_flag` is false) and the stream holds the session identifier; the design is unchanged.
 
 ### 5.2 ma1-sync-gate-and-pack-b (after the last merge, before any live native run; host and container, about 60 minutes, owner approval for every infrastructure step)
 
@@ -408,11 +410,7 @@ feature_branch: feature/native-opencode-execution
 tracking_issue: 143
 spec_change: native-opencode-execution
 max_parallel: 2
-manual_before:
-  - id: mb1-pack-a-evidence
-    title: Run probe pack A on the OpenCode server and send the output to the planner
-    why: Phase p5 builds the OpenCode command line, the event decoder and the session check only from this captured evidence; without it p5 stops blocked.
-    done_when: The files named in section 5.1 exist under docs/plans/143/evidence/ in the plan commit the owner approves.
+manual_before: []
 manual_after:
   - id: ma1-sync-gate-and-pack-b
     title: Release, apply the assets, pass the synchronization gate and probe pack B
