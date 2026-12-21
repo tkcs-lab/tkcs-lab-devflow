@@ -52,6 +52,11 @@ def test_native_config_loads(dirs):
     assert load(write(dirs[2] / "d.json", short), dirs).output_bytes == 16777216
 
 
+def test_native_config_accepts_localhost(dirs):
+    config = load(write(dirs[2] / "c.json", case(server="http://localhost:4096")), dirs)
+    assert config.server == "http://localhost:4096"
+
+
 def test_native_config_refuses_unlisted_model(dirs):
     data = copy.deepcopy(EXAMPLE)
     data["models"]["standard"] = "cloud/big"
@@ -77,6 +82,12 @@ CASES = {
     "no_port": (case(server="http://127.0.0.1"), "native config: the server must be an http loopback address"),
     "server_path": (case(server="http://localhost:4096/x"), "native config: the server must be an http loopback address"),
     "https": (case(server="https://127.0.0.1:4096"), "native config: the server must be an http loopback address"),
+    "host_suffix": (case(server="http://127.0.0.1.evil.example:4096"), "native config: the server must be an http loopback address"),
+    "userinfo_host": (case(server="http://127.0.0.1:4096@evil.example"), "native config: the server must be an http loopback address"),
+    "userinfo_pass": (case(server="http://u:p@127.0.0.1:4096"), "native config: the server must be an http loopback address"),
+    "ipv6_loopback": (case(server="http://[::1]:4096"), "native config: the server must be an http loopback address"),
+    "upper_host": (case(server="http://LOCALHOST:4096"), "native config: the server must be an http loopback address"),
+    "trailing_slash": (case(server="http://127.0.0.1:4096/"), "native config: the server must be an http loopback address"),
     "ancestor": (case(worktree_root="/"), PATH_MSG.format("worktree_root")),
     "verify_in_project": (case(verify_path="@project/bin:/usr/bin"), "native config: verify_path is missing or invalid"),
     "port_zero": (case(server="http://127.0.0.1:0"), "native config: the server must be an http loopback address"),
