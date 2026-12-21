@@ -32,18 +32,23 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 ## p6-native-controller
 
 - worker: Fixed beyond the brief: refs.txt is written with O_NOFOLLOW and mode 0600 in a 0700 evidence directory. Open points for later phases/guide: the real session title carries a sequence suffix that Result does not expose (find orphans by the tld-<run>-<label>- prefix, or add a title to Result in p7); native verification limits only seconds and log_bytes, so a setsid descendant can outlive a timeout (add to the accepted risks); a completed process with malformed output gives session_invalid, which th
+- worker: (continued) The plan leaves open that a completed process with malformed output gives session_invalid.
 
 ## p7-resume-evidence
 
 - worker: The resume deviation entry uses tag retry (text "Resume: ...") because resume is not an allowed tag in deviations.py. Journal resume events carry the inventory one line per worktree (class in phase) since the journal schema has no inventory key. execute refuses a second non-resume start of a native run before its try block. Hardening from the security review beyond the brief: unconfirmed human[] rows refuse resume; the remaining-findings check runs in the pure refusal step; no-gate integration a
+- worker: (continued) No-gate integration adoption requires parents == [head, result]; orphan matching also requires the same attempt. Not done by the worker: tests for those hardenings (tampered integration commit with same paths, unconfirmed human row, orphan attempt mismatch) and a re-run of the security review after them.
+- worker: Also open: the ledger title is tld-<approval id>-<label> while NativeController names real sessions tld-<run>-<task>-<seq>; no CHANGELOG entry, resume is not reachable from the CLI until p8.
 
 ## p8-entry-preflight
 
 - worker: Ctrl-C tests send a real SIGINT to the main thread once the fake opencode has started its turn, because confirm is never called while a turn runs. Five extra tests beyond the brief (redirects not followed, refused approval runs nothing, resume refuses another approval ledger, bounded OpenCode version string, resume with a different scope file) and a scopes-differ-on-resume check. The roles preflight builds a throwaway Implementation with the approved record, derived scopes and profile. Open: a n
+- worker: (continued) Open: a non-HTTP listener on the server port raises an uncaught http.client.HTTPException in the preflight (still refuses, with a traceback instead of a Blocked message); the scopes-differ-on-resume check has no test; no CHANGELOG line (not in the phase edit list; p9 adds it).
 
 ## p9-docs-retire
 
 - worker: Before archiving, the delta specs were edited to match the build (verification limits only seconds and output bytes; session title starts with tld-<run id>-<label>); requirements over 500 characters fail spec validate, so those points sit in scenarios. The guide gained two residual-risk items beyond the brief (keep secrets out of commands; the publication credential is readable by every turn, owner chooses handling at gate line 7). Security review ran three times; the last fix commit (four non-b
+- worker: (continued) The last fix commit (four non-blocking doc fixes) was not reviewed again. Plan text lines 276 and 311 still carry the looser rm -rf guards of pack A step 10 and cleanup; the guide has the stricter ones (the plan directory belongs to the orchestrator and was not edited).
 
 ## Final review
 
