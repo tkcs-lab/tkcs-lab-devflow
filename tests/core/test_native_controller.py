@@ -1,4 +1,5 @@
 """NativeController behind the Controller interface, against a real Git repository and a fake `opencode`."""
+import fnmatch
 import json
 import os
 import signal
@@ -12,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import ROOT
+from tld.install import assets
 from tld.workers import native_config, opencode_run
 from tld.workers.local import Job, Kind, Role
 from tld.workers.native import NativeController
@@ -502,3 +504,21 @@ def test_native_turn_stream_over_one_mib_completes(env):
     result = run_one(env, "big", env.review())
     assert result.outcome == "completed" and result.session == SESSION
     assert len(result.exit.stdout) > 2 * 1024 * 1024
+
+
+DENIED = ["git commit -am x", "git push origin HEAD", "git stash pop", "git checkout main", "git config core.x y",
+          "git worktree add ../x", "git update-ref refs/heads/x HEAD"]
+# Documented residual risk 1: the deny list matches command text only, so these still pass it. A change that stops
+# one of them is an improvement; update this list and the guide together.
+BYPASSES = ["command git commit -am x", "/usr/bin/git commit -am x", "env git commit -am x",
+            "sh -c 'git commit -am x'", "git -C /other branch x", "GIT_DIR=/other/.git git update-ref refs/heads/x HEAD",
+            "git -c alias.x='!git commit -am x' x", "python3 -c \"import subprocess\"", "sh t.sh"]
+
+
+def _denied(command):
+    return any(fnmatch.fnmatchcase(command, pattern) for pattern in assets.IMPLEMENT_DENY)
+
+
+def test_implement_deny_list_stops_only_the_literal_commands():
+    assert all(_denied(command) for command in DENIED)
+    assert not any(_denied(command) for command in BYPASSES)
