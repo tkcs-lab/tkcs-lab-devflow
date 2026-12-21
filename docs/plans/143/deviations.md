@@ -11,7 +11,8 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p2-worktree
 
-- pending
+- worker: hardened the shared-state snapshot and the proposal beyond the brief after two blocking security findings: also digests commondir and gitdir of the worktree, requires the provisioned real directory with unchanged git dirs, ignores submodules in both status calls, reads never follow links, run directory owner and mode checked, 4 extra tests
+- review: full suite was not re-run by the worker after its last two hardening commits; the orchestrator ran it on the merged branch (green)
 
 ## p3-stall
 
