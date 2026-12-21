@@ -87,7 +87,7 @@ def test_environment_allowlist(monkeypatch):
 
 def test_decode_fixture_session():
     decoded = opencode_run.decode(STREAM.read_bytes())
-    assert decoded == opencode_run.Decoded(SESSION, "done")
+    assert decoded == opencode_run.Decoded(SESSION, "done", True)
 
 
 def test_decode_conflicting_missing_malformed():
