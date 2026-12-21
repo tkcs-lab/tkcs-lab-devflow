@@ -474,6 +474,40 @@ def s_gate_adopt(env, mp):
     crash_advance(mp, nth=3, after=True)
 
 
+def wrong_parents(env, *, gate=False, double=False):
+    """Put a ref-equals-integration commit of the right tree but the wrong parents on the ref and in the ledger."""
+    data = env.ledger()
+    attempt = next(a for row in data["phases"].values() for a in row["attempts"] if a["state"] == "integrating")
+    old = attempt["integration"]
+    tree = env.repo.git("rev-parse", f"{old}^{{tree}}").decode().strip()
+    head = data["head"]
+    parents = ["-p", head]
+    if gate:  # outer commit with one parent that is not `[head, result]`
+        outer = env.repo.git("rev-list", "--parents", "-n", "1", old).decode().split()[1]
+        if double:
+            parents = ["-p", outer, "-p", head]
+        else:
+            parents = ["-p", head]
+    fake = env.repo.git("commit-tree", tree, *parents, "-m", "wrong parents").decode().strip()
+    env.repo.git("update-ref", REF, fake, old)
+    attempt["integration"] = fake
+    env.ledger_file.write_text(json.dumps(data, indent=2))
+
+
+def a_wrong_parents(env):
+    wrong_parents(env)
+
+
+def a_wrong_gate_parents(env):
+    wrong_parents(env, gate=True)
+
+
+def a_double_outer(env):
+    wrong_parents(env, gate=True, double=True)
+
+
+MOVED = "the feature ref moved since the interrupted run"
+
 ROWS = {
     "preparation": (arrange(s_prep), dict(old="example-1", inventory="absent", new="example-2", attempts=2,
                                           orphan=("example-1", None))),
@@ -488,6 +522,11 @@ ROWS = {
                                                 new="parallel-1")),
     "integration-other-ref": (arrange(s_integration_head, after=move_ref),
                               dict(refusal="the feature ref moved since the interrupted run")),
+    "integration-ref-equals-integration-wrong-parents": (arrange(s_integration_adopt, after=a_wrong_parents),
+                                                         dict(refusal=MOVED)),
+    "gate-integration-wrong-inner-parents": (arrange(s_gate_adopt, after=a_wrong_gate_parents),
+                                             dict(refusal=MOVED)),
+    "gate-integration-outer-has-two-parents": (arrange(s_gate_adopt, after=a_double_outer), dict(refusal=MOVED)),
     "final-verification": (arrange(s_final_verify), dict(final_interrupted=True)),
     "final-review": (arrange(s_final_review), dict(final_interrupted=True, orphan=("review", "ses-review-1"))),
     "after-review-with-findings": (arrange(s_findings), dict(repair=True, reviews=2, new="example-2", attempts=2)),
@@ -704,6 +743,41 @@ def test_resume_refuses_unstarted_or_human_stop(env, stop):
     with pytest.raises(Blocked) as caught:
         env.run(resume=True)
     assert str(caught.value) == REFUSED_STOP and env.snapshot() == before
+
+
+@pytest.mark.parametrize("state", ["implementing", "interrupted"])
+def test_resume_refuses_unconfirmed_human_row(env, state):
+    env.workers.script["example"] = ["kill"]
+    env.interrupted()
+    data = env.ledger()
+    if state == "implementing":
+        data["state"] = "implementing"
+        data.pop("interrupted", None)
+    assert data["state"] == "blocked" if state == "interrupted" else True
+    data.setdefault("human", []).append({"gate": "protected change", "evidence": {}, "confirmed": False})
+    env.ledger_file.write_text(json.dumps(data, indent=2))
+    before = env.snapshot()
+    with pytest.raises(Blocked) as caught:
+        env.run(resume=True)
+    assert str(caught.value) == REFUSED_STOP and env.snapshot() == before
+    assert not [row for row in env.journal() if row["event"] == "resume"]
+
+
+@pytest.mark.parametrize("state", ["implementing", "interrupted"])
+def test_resume_refuses_two_final_entries_with_findings(env, state):
+    env.workers.script["example"] = ["kill"]
+    env.interrupted()
+    data = env.ledger()
+    if state == "implementing":
+        data["state"] = "implementing"
+        data.pop("interrupted", None)
+    data["final"] = [{"findings": [FINDING]}, {"findings": [FINDING]}]
+    env.ledger_file.write_text(json.dumps(data, indent=2))
+    before = env.snapshot()
+    with pytest.raises(Blocked) as caught:
+        env.run(resume=True)
+    assert str(caught.value) == "findings remain after the single scoped final review repair"
+    assert env.snapshot() == before and not [row for row in env.journal() if row["event"] == "resume"]
 
 
 def test_resume_after_interrupt_during_integration(env, monkeypatch):
