@@ -37,10 +37,21 @@ def _digest(data):
 
 
 def _read(path):
+    """Digest of a regular file's bytes; a link or special file is a distinct value, never followed."""
     try:
-        return _digest(Path(path).read_bytes())
+        info = os.lstat(path)
     except (FileNotFoundError, NotADirectoryError):
         return ABSENT
+    if not stat.S_ISREG(info.st_mode):
+        return "link" if stat.S_ISLNK(info.st_mode) else "special"
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return ABSENT
+    except OSError:
+        return "special"
+    with os.fdopen(fd, "rb") as stream:
+        return _digest(stream.read())
 
 
 def _under(path, prefix):
@@ -180,7 +191,8 @@ class Workspace:
             index = Path(tmp) / "index"
             tree.git("read-tree", base, index=index)
             out = tree.git(f"--attr-source={base}", "-c", "core.attributesFile=/dev/null", "-c", "core.autocrlf=false",
-                           "-c", "core.excludesFile=/dev/null", "--no-optional-locks", "status", "--porcelain=v2",
+                           "-c", "core.excludesFile=/dev/null", "-c", "submodule.recurse=false",
+                           "--no-optional-locks", "status", "--ignore-submodules=all", "--porcelain=v2",
                            "-z", "--no-renames", "--ignored=traditional", "--untracked-files=normal", index=index)
         # Step 6: classify.
         root = Path(path)
@@ -310,13 +322,19 @@ class Workspace:
             for title, args in (
                 ("ls-files -s", ("--no-optional-locks", "ls-files", "-s", "-z")),
                 ("diff --cached --raw", ("--no-optional-locks", "diff", "--cached", "--raw", "-z", "--no-renames", base)),
-                ("status --porcelain=v2", ("--no-optional-locks", "status", "--porcelain=v2", "-z")),
+                ("status --porcelain=v2", ("-c", "core.attributesFile=/dev/null", "-c", "core.autocrlf=false",
+                                          "-c", "submodule.recurse=false", "--no-optional-locks", "status",
+                                          "--ignore-submodules=all", "--porcelain=v2", "-z")),
             ):
                 sections.append(f"## {title}\n" + tree.git(*args).decode(errors="replace").replace("\0", "\n"))
         except Blocked as error:
             sections.append(f"evidence_error: {error}")
         try:
             evidence.mkdir(parents=True, exist_ok=True)
-            (evidence / "worker-index.txt").write_text("\n".join(sections) + "\n", errors="replace")
+            if evidence.is_symlink():
+                return
+            fd = os.open(evidence / "worker-index.txt", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "w", errors="replace") as stream:
+                stream.write("\n".join(sections) + "\n")
         except OSError:
             pass

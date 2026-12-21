@@ -387,3 +387,31 @@ def test_proposal_attributes_conversion_does_not_hide_change(env):
     with pytest.raises(Blocked) as error:
         propose(env)
     assert str(error.value) == OUTSIDE
+
+
+def test_proposal_nested_repo_filter_never_runs(env):
+    marker = env.tmp / "MARK"
+    sub = env.path / "sub"
+    git(env.path, "init", "-q", "sub")
+    git(sub, "config", "user.name", "W")
+    git(sub, "config", "user.email", "w@example.invalid")
+    (sub / "f.txt").write_text("one\n")
+    git(sub, "add", "f.txt")
+    git(sub, "commit", "-qm", "sub")
+    git(sub, "config", "filter.evil.clean", f"touch {marker}; cat")
+    (sub / ".git" / "info" / "attributes").write_text("* filter=evil\n")
+    git(env.path, "update-index", "--add", "--cacheinfo", f"160000,{git(sub, 'rev-parse', 'HEAD')},sub")
+    (sub / "f.txt").write_text("two\n")
+    result = propose(env, evidence=env.tmp / "evidence")
+    assert not marker.exists()
+    assert result.changes == ()
+
+
+def test_shared_state_symlinked_config_is_not_followed(env):
+    config = env.project / ".git" / "config"
+    copy = env.tmp / "copy"
+    copy.write_bytes(config.read_bytes())
+    before = env.ws.shared_state(env.path)
+    config.unlink()
+    config.symlink_to(copy)
+    assert env.ws.compare(before, env.ws.shared_state(env.path)) == ["native invariants: config changed"]
