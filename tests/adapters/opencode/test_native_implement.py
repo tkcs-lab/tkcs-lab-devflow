@@ -483,11 +483,9 @@ def wrong_parents(env, *, gate=False, double=False):
     head = data["head"]
     parents = ["-p", head]
     if gate:  # outer commit with one parent that is not `[head, result]`
-        outer = env.repo.git("rev-list", "--parents", "-n", "1", old).decode().split()[1]
         if double:
-            parents = ["-p", outer, "-p", head]
-        else:
-            parents = ["-p", head]
+            inner = env.repo.git("rev-list", "--parents", "-n", "1", old).decode().split()[1]
+            parents = ["-p", inner, "-p", head]
     fake = env.repo.git("commit-tree", tree, *parents, "-m", "wrong parents").decode().strip()
     env.repo.git("update-ref", REF, fake, old)
     attempt["integration"] = fake
