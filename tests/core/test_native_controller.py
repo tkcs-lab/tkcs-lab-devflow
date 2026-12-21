@@ -247,6 +247,16 @@ def test_native_evidence_completed_attempt(env):
     assert (evidence / "worker-index.txt").is_file() and (evidence / "refs.txt").is_file()
 
 
+def test_native_evidence_symlinked_directory_is_refused(env):
+    target = env.state.parent / "elsewhere"
+    target.mkdir()
+    (env.state / "evidence").mkdir(parents=True)
+    (env.state / "evidence" / "p1-1").symlink_to(target)
+    result = run_one(env, "edit", env.job("p1-1"))
+    assert result.outcome == "failed" and result.commit is None
+    assert "symlink" in result.exit.reason and list(target.iterdir()) == []
+
+
 def test_native_evidence_failed_attempt_without_session(env):
     result = run_one(env, "fail0", env.job("p1-1"))
     assert result.outcome == "failed" and result.session is None and result.commit is None and result.report == ""

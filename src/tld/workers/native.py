@@ -221,6 +221,8 @@ class NativeController(Controller):
                 raise Blocked(f"{INVARIANTS} {names}")
             evidence = self.state / "evidence" / job.label
             evidence.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if evidence.is_symlink() or evidence.parent.is_symlink():
+                raise OSError("native evidence: directory is a symlink")
             fd = os.open(evidence / "refs.txt", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
             with os.fdopen(fd, "w") as handle:
                 handle.write(workspace.refs_diff(refs_before, workspace.refs()))
