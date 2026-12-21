@@ -97,7 +97,9 @@ credential and any other credential in that user's reach, and can read or rewrit
 approval key, Git state, the controller checkout and the configuration. The controller's checks (parent and delta,
 re-verification, the shared-state comparison, a content digest of config, exclude, attributes and hooks that records symlinks without following them) and your manual release-commit and sha256 checks before each run and
 resume (residual risk 6) catch accidents and model mistakes; none of them is an authority boundary. Authority sits in GitHub rulesets that cover every branch pattern, the
-scope and expiry of the token, and your pull request review. Terminal confirmations gate only a controller nobody
+scope and expiry of the token, and your pull request review. The accepted limits are the same user, an open shell, an open network and any credential in that user's reach; one option
+to narrow the publication credential without new infrastructure is to publish in a separate `--resume-publication` step
+from a shell that alone holds the write token. Terminal confirmations gate only a controller nobody
 has tampered with; they are detective like the other checks. See the residual risks in
 [the native run guide](docs/guides/opencode-native-run.md#worktree-versus-sandbox-and-residual-risks) and W8 in
 [the architecture](docs/architecture/opencode-native.md).
