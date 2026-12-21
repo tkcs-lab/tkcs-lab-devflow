@@ -276,7 +276,8 @@ class Implementation:
         state = data.get("state")
         if state in ("verified", "pr_open"):
             raise Blocked("this run is complete: use --resume-publication or --resume-ci")
-        if state != "implementing" and not (state == "blocked" and data.get("interrupted") is True):
+        if (state != "implementing" and not (state == "blocked" and data.get("interrupted") is True)
+                or any(row["confirmed"] is not True for row in data.get("human", []))):
             raise Blocked("this run stopped for a human decision: it is not resumed")
         if self.native != data.get("native"):
             raise Blocked("the installation changed since the interrupted run")
@@ -284,6 +285,8 @@ class Implementation:
         if any(cmd not in confirmed for cmd in self.after["unknown"]) and not any(
                 row["gate"] == "post-integration commands" and row["confirmed"] is True for row in gates):
             raise Blocked(unstarted)
+        if sum(1 for entry in data["final"] if entry.get("findings")) >= 2:
+            raise Blocked("findings remain after the single scoped final review repair")
         inventory = self._inventory()
         ref = self.repo.git("rev-parse", "--verify", self.ref).decode().strip()
         head, moved = data["head"], "the feature ref moved since the interrupted run"
@@ -319,7 +322,7 @@ class Implementation:
             outer = parents(integration)
             ok = len(outer) == 1 and parents(outer[0]) == [head, result]
         else:
-            ok = parents(integration)[:1] == [head]
+            ok = parents(integration) == [head, result]
         return ok and self.repo.changed(head, integration) == self.repo.changed(attempt["base"], result)
 
     def _inventory(self):
@@ -390,7 +393,8 @@ class Implementation:
             if record["event"] != "session" or not record.get("session"):
                 continue
             ended = next((later for later in journal[index + 1:]
-                          if later["event"] == "turn.end" and later["task"] == record["task"]), None)
+                          if later["event"] == "turn.end" and later["task"] == record["task"]
+                          and later["attempt"] == record["attempt"]), None)
             if (ended is not None and ended.get("outcome") == "completed") or any(
                     row["session"] == record["session"] for row in data["orphan_sessions"]):
                 continue
@@ -415,8 +419,6 @@ class Implementation:
         for row in data["worktrees"]:
             self._journal("resume", task=row.get("label") or "unrecorded", attempt=row.get("attempt", 0),
                           phase=row["inventory"])
-        if len(reviewed) >= 2:
-            raise Blocked("findings remain after the single scoped final review repair")
         start, previous = len(reviewed), (reviewed[-1]["findings"] if reviewed else [])
         repair = bool(final) and bool(final[-1].get("findings")) and not any(
             attempt.get("repair") for row in data["phases"].values() for attempt in row["attempts"])
