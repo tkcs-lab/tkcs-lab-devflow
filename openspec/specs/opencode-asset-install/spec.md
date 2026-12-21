@@ -160,6 +160,13 @@ Check SHALL never write and SHALL work on a read-only target. Apply and remove S
 - **WHEN** the target directory given to apply or remove is a symbolic link
 - **THEN** it refuses, writes nothing and exits 1
 
+### Requirement: Writer ownership for apply and remove only
+Apply and remove SHALL require writer ownership: every directory they write through is owned by the running user and not writable by group or others. Check SHALL NOT require ownership: it SHALL accept a directory owned by another user, such as an administrator, when it is not writable by group or others, and SHALL still report a symbolic link, a non-directory or a directory writable by group or others below the target.
+
+#### Scenario: Check of an administrator-owned tree by another user
+- **WHEN** check runs as an unprivileged user on an installation whose directories belong to the administrator and are not writable by group or others
+- **THEN** it reports no ownership problem and exits 0 when the files match the manifest, while apply and remove run by that user refuse and write nothing
+
 ### Requirement: Agents carry fixed permissions
 Every installed role agent SHALL carry a fixed permission list: review roles deny editing, shell and network access except an exact list of read-only shell commands; roles that edit or run commands ask before each edit or command. No installed agent SHALL name a model, so each runs on the configuration's default model; the installer SHALL make no claim about which model that is.
 

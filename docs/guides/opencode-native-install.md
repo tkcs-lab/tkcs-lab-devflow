@@ -37,7 +37,7 @@ Apply, remove, upgrade and rollback change files that a running OpenCode server 
 | `/etc/opencode` in the container | read-only policy file | nobody |
 | `/home/coder`, `/workspace` | read-write (`agent-home` volume) | `coder` (the container tld lives here) |
 
-`apply` and `remove` run as the owner of `$CONFIG_DIR`, never with sudo for another owner. `$CONFIG_DIR` must be owned by the installing user and writable by it. Every existing directory the command writes through (`skills/`, `agents/`, `commands/` and the `tld-` skill folders) must be owned by the installing user and not writable by group or others; otherwise apply is refused and nothing is written. `check` needs only read access, so it works as `coder` on the read-only mount. In the container the tests `test_install_check_read_only_mount` and `test_install_cli_apply_real_read_only` skip when run as root.
+`apply` and `remove` run as the owner of `$CONFIG_DIR`, never with sudo for another owner. `$CONFIG_DIR` must be owned by the installing user and writable by it. Every existing directory the command writes through (`skills/`, `agents/`, `commands/` and the `tld-` skill folders) must be owned by the installing user and not writable by group or others; otherwise apply is refused and nothing is written. `check` needs only read access and does not require ownership: it works as `coder` (UID/GID 10001) on the read-only, administrator-owned mount, and still reports a folder below the target that is a link, not a directory or writable by group or others (`folder writable by group or others`); it does not inspect the mode of `$CONFIG_DIR` itself. In the container the tests `test_install_check_read_only_mount` and `test_install_cli_apply_real_read_only` skip when run as root.
 
 ## Install tld (host and container)
 
@@ -144,7 +144,7 @@ test -f "${BACKUP:?}/tld-assets.json" && {
 | `foreign file`, `modified since install` | a file at an owned path is not ours or was edited. Move it away or restore it, then rerun. |
 | `unlisted tld- entry`, `tld entry in a singular folder`, `skill name tld-... is reserved` | something with a `tld-` name that no release lists. It is never deleted; rename or move it. |
 | `symbolic link`, `not a regular file`, `unexpected temporary file` | a link, device or stray `.tld-tmp` file in the namespace. Remove it by hand after reading it. |
-| `not owned by the running user or writable by others` | a directory under the target. Fix owner and mode (`chmod go-w`), run as the owner. |
+| `not owned by the running user or writable by others`; from `check`: `folder writable by group or others` | a directory under the target. Fix owner and mode (`chmod go-w`), run as the owner; `check` needs no ownership. |
 | `installed X is newer than Y: use --allow-downgrade`, `pending apply of X ...` | an older tld: see Rollback; for a pending apply install the version named, then see Interrupted apply and stale lock. |
 | `target is not writable`, `locked`, `stale lock` | run as the owner of the directory on the host (`check` works anywhere); for a lock see Interrupted apply and stale lock. |
 | `check`: `version: running tld is A, installed assets are B` | host or container tld differs from the assets; install the matching tld. |

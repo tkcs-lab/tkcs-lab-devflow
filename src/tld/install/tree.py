@@ -15,6 +15,7 @@ _UNEXPECTED_TEMP = "unexpected temporary file"
 _replace = os.replace
 _unlink = os.unlink
 UNSAFE_DIR = "not owned by the running user or writable by others"
+UNSAFE_DIR_READER = "writable by group or others"
 _changes = 0
 
 
@@ -129,7 +130,8 @@ def ancestors(rel: str) -> list[str]:
     return ["/".join(parts[:i]) for i in range(1, len(parts) + 1)]
 
 
-def _dir_state(target: Path, d: str, cache: dict) -> str:
+def _dir_state(target: Path, d: str, cache: dict, reader: bool = False) -> str:
+    """Writer mode needs the running user as owner; reader mode (check) drops only that ownership rule."""
     if d not in cache:
         try:
             st = os.lstat(target / d)
@@ -140,16 +142,19 @@ def _dir_state(target: Path, d: str, cache: dict) -> str:
                 cache[d] = "symbolic link"
             elif not stat.S_ISDIR(st.st_mode):
                 cache[d] = "not a directory"
-            elif st.st_uid != os.geteuid() or st.st_mode & 0o022:
+            elif st.st_mode & 0o022:
+                cache[d] = UNSAFE_DIR_READER if reader else UNSAFE_DIR
+            elif not reader and st.st_uid != os.geteuid():
                 cache[d] = UNSAFE_DIR
             else:
                 cache[d] = "ok"
     return cache[d]
 
 
-def parent_problem(target: Path, rel: str, cache: dict):
+def parent_problem(target: Path, rel: str, cache: dict, *, reader: bool = False):
+    """The first unsafe ancestor of `rel` as (dir, reason), else None; a cache must not mix reader and writer modes."""
     for d in ancestors(rel):
-        state = _dir_state(target, d, cache)
+        state = _dir_state(target, d, cache, reader)
         if state == "absent":
             return None
         if state != "ok":
