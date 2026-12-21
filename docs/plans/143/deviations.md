@@ -39,7 +39,7 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p8-entry-preflight
 
-- pending
+- worker: Ctrl-C tests send a real SIGINT to the main thread once the fake opencode has started its turn, because confirm is never called while a turn runs. Five extra tests beyond the brief (redirects not followed, refused approval runs nothing, resume refuses another approval ledger, bounded OpenCode version string, resume with a different scope file) and a scopes-differ-on-resume check. The roles preflight builds a throwaway Implementation with the approved record, derived scopes and profile. Open: a n
 
 ## p9-docs-retire
 
