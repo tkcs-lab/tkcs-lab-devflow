@@ -5,7 +5,7 @@ Read the [install guide](opencode-native-install.md) first (assets, versions) an
 
 ## Who runs what and where
 
-- **Host** (`tkcs-linux-1`, `/srv/tkcs/code`, user `admin`): releases, `tld install opencode apply`, the `./personal` wrapper, gateway logs.
+- **Host** (`<host>`, `/srv/tkcs/code`, user `<deploy user>`): releases, `tld install opencode apply`, the `./personal` wrapper, gateway logs.
 - **Container** (`opencode` service, user `coder`): the toolkit checkout at the release tag (`/home/coder/tld-src`, `git clone --depth 1 --branch "v$TLD_VERSION"`) and `/opt/tkcs-python/bin/python3` run `plan.py` and `implement.py`. The native configuration, the state directory, the worktree root and the repository are all in the container.
 - `adapters/opencode/*.py` is not in the installed wheel; the controller always runs from the checkout.
 - Command shape (attended terminal, `-it`):
