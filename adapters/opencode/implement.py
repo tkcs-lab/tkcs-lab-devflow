@@ -289,6 +289,10 @@ def run(args, *, runtime_factory=OpenCode, remote_factory=GitHub, confirm=attend
                                 feature=binding["branch"]) as workers:
                 controller = Implementation(workers, ledger, record, scopes, TOOLKIT, confirm,
                                             package=paths.get("openspec_package"), native=facts)
+                if resume and any(sorted(phase.edits) != ledger.data["phases"].get(phase.id, {}).get("edit")
+                                  or sorted(phase.reads) != ledger.data["phases"][phase.id].get("read")
+                                  for phase in controller.phases):
+                    raise Blocked("the scopes differ from the interrupted run")
                 controller.execute(effective, resume=resume)
                 body = pr_body(controller, notes)
         else:

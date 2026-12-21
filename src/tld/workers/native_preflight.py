@@ -23,10 +23,12 @@ def _opencode(config):
     try:
         done = subprocess.run([str(config.executable), "--version"], stdin=subprocess.DEVNULL, capture_output=True,
                               timeout=30)
-        actual = done.stdout.decode("utf-8", "replace").strip() if done.returncode == 0 else ""
+        actual = done.stdout[:256].decode("utf-8", "replace").strip() if done.returncode == 0 else ""
     except (OSError, subprocess.SubprocessError):
         actual = ""
     if actual != config.opencode_version:
+        if not actual.isprintable() or "\n" in actual:
+            actual = repr(actual[:64])
         raise Blocked(f"native preflight: OpenCode {actual} differs from the configured {config.opencode_version}")
     return actual
 

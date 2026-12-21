@@ -390,6 +390,27 @@ def test_resume_refuses_a_ledger_of_another_approval(nat):
         nat.run(resume=True)
 
 
+def test_opencode_version_output_is_bounded_and_printable(nat):
+    nat.exe.write_text(nat.exe.read_text().replace("print(VERSION)", "print('\\x1b[31m' + 'x' * 5000)"))
+    with pytest.raises(Blocked) as error:
+        native_preflight.check(nat.config(), nat.project)
+    assert "\x1b" not in str(error.value) and len(str(error.value)) < 400
+
+
+def test_resume_refuses_a_different_scope_file(nat, tmp_path):
+    nat.mode("sleep")
+    interrupt_when_ready(nat.tmp / "ready")
+    with pytest.raises(KeyboardInterrupt):
+        nat.run()
+    scopes = tmp_path.parent / f"{tmp_path.name}-scopes.json"
+    scopes.write_text(json.dumps({"example": {"edit": ["hello.txt"], "read": ["guide.md"]},
+                                  "parallel": {"edit": ["independent.txt"], "read": []},
+                                  "retire": {"edit": ["guide.md"], "read": ["hello.txt", "independent.txt"]}}))
+    nat.mode("ok")
+    with pytest.raises(Blocked, match="the scope file differs from the derived scopes"):
+        nat.run(resume=True, scopes=scopes)
+
+
 def phase(*edits):
     return SimpleNamespace(edits=frozenset(edits))
 
