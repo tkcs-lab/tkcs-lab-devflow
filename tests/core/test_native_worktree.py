@@ -370,3 +370,20 @@ def test_shared_state_reverted_change_is_not_detected(env):
     config.write_bytes(original + b"[core]\n\texample = changed\n")
     config.write_bytes(original)
     assert env.ws.compare(before, env.ws.shared_state(env.path)) == []
+
+
+def test_shared_state_commondir_redirect_changes_snapshot_and_proposal_rejects(env):
+    before = env.ws.shared_state(env.path)
+    gitdir = env.ws._dirs[str(env.path)][1]
+    (gitdir / "commondir").write_text("../../elsewhere\n")
+    assert env.ws.compare(before, env.ws.shared_state(env.path)) == ["native invariants: commondir changed"]
+    with pytest.raises(Blocked):
+        propose(env)
+
+
+def test_proposal_attributes_conversion_does_not_hide_change(env):
+    (env.path / ".gitattributes").write_text("outside.txt text eol=crlf\n")
+    (env.path / "outside.txt").write_bytes(b"before\r\n")
+    with pytest.raises(Blocked) as error:
+        propose(env)
+    assert str(error.value) == OUTSIDE

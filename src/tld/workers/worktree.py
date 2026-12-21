@@ -70,6 +70,9 @@ class Workspace:
         run_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         if not existed:
             run_dir.chmod(0o700)
+        info = os.lstat(run_dir)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise Blocked("native worktree: unsafe run directory")
         target = run_dir / label
         if os.path.lexists(target):
             raise Blocked("native worktree: path exists")
@@ -99,6 +102,8 @@ class Workspace:
             "info/attributes": _read(common / "info" / "attributes"),
             "HEAD": _read(gitdir / "HEAD"),
             "config.worktree": _read(gitdir / "config.worktree"),
+            "commondir": _read(gitdir / "commondir"),
+            "gitdir": _read(gitdir / "gitdir"),
             "gitfile": _read(Path(path) / ".git"),
         }
         lines = []
@@ -146,7 +151,17 @@ class Workspace:
     def proposal(self, path, base, scope, profile=None, evidence=None) -> Proposal:
         profile = profile or self.repo.profile
         scope = set(scope)
+        try:
+            common, gitdir = self._dirs[self._key(path)]
+        except KeyError:
+            raise Blocked("native worktree: not provisioned here") from None
+        if not stat.S_ISDIR(os.lstat(path).st_mode):
+            raise Blocked("native invariants: the worktree root is not a directory")
         tree = Repository(Path(path), profile)
+        if (Path(tree.git("rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip()) != common
+                or Path(tree.git("rev-parse", "--path-format=absolute", "--absolute-git-dir").decode().strip())
+                != gitdir):
+            raise Blocked("native invariants: the git directory moved")
         # Step 2: HEAD must be the detached base commit.
         head = tree.git("rev-parse", "HEAD").decode().strip()
         try:
@@ -164,7 +179,8 @@ class Workspace:
         with tempfile.TemporaryDirectory() as tmp:
             index = Path(tmp) / "index"
             tree.git("read-tree", base, index=index)
-            out = tree.git("-c", "core.excludesFile=/dev/null", "--no-optional-locks", "status", "--porcelain=v2",
+            out = tree.git(f"--attr-source={base}", "-c", "core.attributesFile=/dev/null", "-c", "core.autocrlf=false",
+                           "-c", "core.excludesFile=/dev/null", "--no-optional-locks", "status", "--porcelain=v2",
                            "-z", "--no-renames", "--ignored=traditional", "--untracked-files=normal", index=index)
         # Step 6: classify.
         root = Path(path)
