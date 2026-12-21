@@ -396,6 +396,7 @@ Chosen task: one real, reasonably small change, selected by the repository's **r
 - **R12, shared-state comparison limits.** Before/after snapshots see only net differences and are blind to a change reverted between the two looks (3.6); they are not the safety mechanism. Unrelated ref changes are deliberately not failures.
 - **R13, evidence is partial by nature.** A killed controller leaves `turn.start` without `turn.end`, and the session identifier is known only after the process exits, so an interrupted attempt may have none; the title `tld-<run_id>-<label>` is how it is found (3.9).
 - **R14, shared Git state touched by a worker outside the compared set** (refs, objects, other worktrees) is not rejected; it is recorded in `refs.txt` and covered only by the accepted residual risk (3.13).
+- **R15, test gaps the test-architect noted at plan time (non-blocking, not applied).** (a) p1: the loopback check of `server` has no cases for look-alike hosts (`127.0.0.1.evil.example`), userinfo (`127.0.0.1:4096@evil.example`), `https`, a missing port, a path or `[::1]`; the final reviewer checks that `test_native_config_rejects_paths_and_keys` covers them. (b) p2: `test_shared_state_config_hooks_exclude_rejected` does not change `info/attributes`, `config.worktree` or the worktree `HEAD`, so dropping them from the snapshot breaks no test. (c) p5: the rule that every argv flag appears in `opencode-run-help.txt` is checked by hand only, and a session-id assertion is circular if its expected value comes from `decode`; workers write the expected id as a literal. (d) p4 "twelve agents, eleven role cards" and p9 "seven gate lines and the 3.7b table" are judgement items; `tests/core/test_install_assets.py` asserts the p4 counts. (e) The `verify_after_merge` pytest `-k` entry is put to the owner at start (not a trusted prefix) and adds little over `verify.fast`, which runs `pytest tests -q` after every merge.
 - **Stop conditions** are in each brief. A worker that sees a symbol, signature or flag that differs from this plan stops with `status=blocked`.
 
 ## Implementation manifest
@@ -708,7 +709,7 @@ phases:
       - tests/adapters/opencode/plan_contract_support.py
       - tests/fixtures/opencode-native/run-events.jsonl
     verify:
-      - run: .venv/bin/python -m pytest tests/adapters/opencode/test_native_entry.py tests/adapters/opencode/test_implement.py -q
+      - run: .venv/bin/python -m pytest tests/adapters/opencode/test_native_entry.py tests/adapters/opencode/test_implement.py tests/adapters/opencode/test_plan_contract_approval.py tests/adapters/opencode/test_plan_contract_controller.py tests/adapters/opencode/test_plan_contract_publish.py -q
     brief: |
       Read first: docs/plans/143/plan.md (sections 3.7b and 3.11), src/tld/roles/dispatch.py (`required`, `EDIT_ROLES`), adapters/opencode/implement.py, src/tld/install/state.py, tests/adapters/opencode/test_implement.py
       1. Create src/tld/workers/native_preflight.py with `check(config, project) -> dict` that raises `Blocked` with the four exact messages of section 3.11 and returns `{"server": config.server, "opencode_version": <actual>, "tld_version": tld.__version__, "assets_version": <manifest version>, "worktree_root": str(config.worktree_root)}`. Assets: `tld.install.state.check(config.assets_dir)`; a non-empty `problems` list or a missing manifest gives the first message with its first problem. Compare `tld.__version__` with the manifest version. OpenCode version: run `[str(config.executable), "--version"]` with `stdin=subprocess.DEVNULL`, capture, timeout 30, stdout stripped; compare with `config.opencode_version` by equality. Server: `urllib.request.build_opener(urllib.request.ProxyHandler({})).open(config.server, timeout=5)`; an `HTTPError` counts as answering, `URLError`, `OSError` or timeout is the server message. Add `roles(profile, phases, plan_path, deviations_path) -> None` (section 3.7b): for `implement_phase` call `tld.roles.dispatch.required(profile, point, changed)` once per phase with `changed` that phase's edit paths; for `implement_final` and `dod` call it with `changed = sorted(union of every phase's edit paths | {plan_path, deviations_path})`; an item is unsupported when its role is in `tld.workers.local.UNAVAILABLE_ROLES`, or when it is in `required['disabled']`, or when its `mode` is `edit`; collect every unsupported item and raise one `Blocked("native roles: unsupported at <point>: <role> (<mode>)")` per the first and join the rest with `; `. It never edits the profile.
@@ -718,7 +719,7 @@ phases:
       5. Run the verify command. Edit no other file.
       Stop: if `implement.py` has no `run(args, *, runtime_factory=..., remote_factory=..., confirm=...)` shaped as in the file you read, stop with status=blocked.
     acceptance:
-      - "tests/adapters/opencode/test_native_entry.py::test_default_runtime_is_legacy passes and tests/adapters/opencode/test_implement.py passes unchanged (scenario: The default runtime is unchanged)"
+      - "tests/adapters/opencode/test_native_entry.py::test_default_runtime_is_legacy passes and tests/adapters/opencode/test_implement.py, test_plan_contract_approval.py, test_plan_contract_controller.py and test_plan_contract_publish.py pass unchanged (scenario: The default runtime is unchanged)"
       - "tests/adapters/opencode/test_native_entry.py::test_preflight_version_mismatch passes (scenario: A mismatched installation is refused)"
       - "tests/adapters/opencode/test_native_entry.py::test_preflight_server_down passes (scenario: An unavailable server is refused)"
       - "tests/adapters/opencode/test_native_entry.py::test_preflight_roles_unsupported passes (scenario: A profile that needs an unsupported role is refused)"
@@ -735,7 +736,6 @@ phases:
       - docs/architecture/opencode-native.md
       - docs/README.md
       - CHANGELOG.md
-      - tests/core/test_install_runbook.py
       - openspec/**
     edit:
       - docs/guides/opencode-native-run.md
@@ -761,7 +761,7 @@ phases:
       5. docs/README.md: one row for docs/guides/opencode-native-run.md in the Guides section in the row format of that file (title, what it answers, read when).
       6. CHANGELOG.md: under `## [Unreleased]` add one entry: the native OpenCode runtime for `implement.py` (`--runtime native`, `--resume`), the `tld-implementer` agent asset and the operator guide; mention issue 143 only.
       7. Spec retirement, in this order: (1) reconcile openspec/changes/native-opencode-execution/ with docs/plans/143/deviations.md so the deltas describe what was built; (2) `git diff --quiet $(git merge-base HEAD origin/main) origin/main -- openspec/specs` must exit 0, else stop with status=blocked; (3) `.venv/bin/python cli/tld ops spec archive --profile .tld/toolkit.yaml native-opencode-execution`; (4) `.venv/bin/python cli/tld ops spec validate --profile .tld/toolkit.yaml` exits 0; (5) `grep -rn "TBD" openspec/specs` prints nothing; (6) commit the moved change and the updated specs.
-      8. Run `.venv/bin/python cli/tld ops docs-index check --profile .tld/toolkit.yaml` until it exits 0. If tests/core/test_install_runbook.py fails on the changed install guide text, update that test's expected text only.
+      8. Run `.venv/bin/python cli/tld ops docs-index check --profile .tld/toolkit.yaml` until it exits 0. If tests/core/test_install_runbook.py fails on the changed install guide text, do not edit it (it is read-only in this phase): stop with status=blocked and name the failing assertion.
       Stop: if the archive step reports a conflict with openspec/specs, stop with status=blocked and name the capability.
     acceptance:
       - "docs/guides/opencode-native-run.md exists and has at most 400 lines"
