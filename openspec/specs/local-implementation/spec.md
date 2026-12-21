@@ -165,7 +165,7 @@ The implement entry SHALL run the native runtime only when asked with `--runtime
 - **THEN** the entry stops before it creates a ledger or a worktree
 
 ### Requirement: Recovery of an interrupted native run
-The implement entry SHALL accept `--resume` for a native run whose controller stopped. It SHALL re-verify the approval, the binding and that the feature ref equals the recorded head, mark every attempt left running as abandoned, record its session as an orphan, keep its worktree, and continue every phase that is not integrated with a fresh worktree and a fresh session from the recorded head. A phase SHALL need a human decision after its fourth attempt.
+The implement entry SHALL accept `--resume` for a native run whose controller stopped. It SHALL re-verify the approval, the binding and the feature ref (the recorded head, or the verified integration commit of an attempt interrupted during integration, which is adopted), mark each running attempt abandoned, record its session as an orphan, keep its worktree, and continue each unintegrated phase in a fresh worktree and session. A phase SHALL need a human decision after its fourth attempt.
 
 #### Scenario: An interrupted run resumes without reusing a worktree
 - **WHEN** a native run was interrupted during a phase and is resumed
@@ -174,6 +174,10 @@ The implement entry SHALL accept `--resume` for a native run whose controller st
 #### Scenario: A resume refuses a moved feature ref
 - **WHEN** the feature ref differs from the recorded head
 - **THEN** the resume stops without starting a worker
+
+#### Scenario: An integration that advanced the ref is adopted
+- **WHEN** the controller was killed after the feature ref advanced to an attempt's integration commit and before the head was saved, and that commit has the expected parents and the same changed paths
+- **THEN** the resume adopts the commit as the head, marks the attempt integrated and starts no new attempt for that phase
 
 #### Scenario: The attempt budget is exhausted
 - **WHEN** a phase has used four attempts, counting every recorded attempt including one interrupted during preparation
