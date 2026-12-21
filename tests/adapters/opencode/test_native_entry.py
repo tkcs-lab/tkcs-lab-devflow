@@ -269,6 +269,19 @@ def test_default_runtime_is_legacy(execution, monkeypatch):
         implement.run(legacy, runtime_factory=runtime, native_factory=boom)
 
 
+def test_main_native_resume_without_pull_request_reports_verified_run(monkeypatch, capsys):
+    seen = []
+    monkeypatch.setattr(implement, "run", lambda args, **kw: seen.append(args) or None)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    base = ["--project", "p", "--state-dir", "s", "--approval", "a" * 32, "--branch", BRANCH]
+    assert implement.main([*base, "--runtime", "native", "--resume"]) == 0
+    out = capsys.readouterr()
+    assert out.out == "Run verified. Publish with --resume-publication.\n"
+    assert out.err == ""
+    assert (seen[0].runtime, seen[0].resume) == ("native", True)
+
+
 def test_native_refuses_legacy_options(nat):
     for option in ("sandbox", "model_config"):
         with pytest.raises(Blocked, match="--sandbox and --model-config belong to the legacy runtime"):
