@@ -95,8 +95,8 @@ Under `--runtime native` none of the guarantees above hold. The controller and e
 operating-system user, with no sandbox and an open network. A worker can read and send out the publication
 credential and any other credential in that user's reach, and can read or rewrite the ledger, the journal, the
 approval key, Git state, the controller checkout and the configuration. The controller's checks (parent and delta,
-re-verification, the shared-state comparison, the release-commit and sha256 checks) catch accidents and model
-mistakes; they are not an authority boundary. Authority sits in GitHub rulesets, a fine-grained short-lived
+re-verification, the shared-state comparison) and your manual release-commit and sha256 checks before each run and
+resume (residual risk 6) catch accidents and model mistakes; none of them is an authority boundary. Authority sits in GitHub rulesets, a fine-grained short-lived
 token, your terminal confirmations and your pull request review. See the residual risks in
 [the native run guide](docs/guides/opencode-native-run.md#worktree-versus-sandbox-and-residual-risks) and W8 in
 [the architecture](docs/architecture/opencode-native.md).
