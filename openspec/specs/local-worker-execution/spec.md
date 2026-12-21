@@ -132,11 +132,15 @@ The controller SHALL propose only regular text files inside the phase's literal 
 - **THEN** they are listed in the attempt record, a cache directory counts as one entry, they are never proposed and are never deleted
 
 ### Requirement: Native shared-state comparison
-The controller SHALL reject an attempt when the worktree is not the detached base commit or when the shared repository configuration, exclude or attributes file, or hooks changed, SHALL NOT reject it for an unrelated branch, remote-tracking ref or tag, and SHALL NOT claim to detect a change reverted between two checks.
+The controller SHALL reject an attempt when the worktree is not the detached base commit or when the shared repository configuration, exclude or attributes file, or hooks changed (judged by content digests of regular files, with a symlink recorded by its target and never followed; a detective consistency check, not isolation), SHALL NOT reject it for an unrelated branch, remote-tracking ref or tag, and SHALL NOT claim to detect a change reverted between two checks.
 
 #### Scenario: A moved commit or changed shared Git state is rejected
 - **WHEN** a worker commits, switches branch, or changes the shared Git configuration, the exclude or attributes file or a hook
 - **THEN** the attempt is rejected with an invariants reason and the worktree is kept
+
+#### Scenario: A same-size content change of a hook is rejected
+- **WHEN** a worker rewrites a hook with different bytes of the same size
+- **THEN** the attempt is rejected with an invariants reason
 
 #### Scenario: An unrelated ref change is not a failure
 - **WHEN** an unrelated local branch, remote-tracking ref or tag changes during a turn

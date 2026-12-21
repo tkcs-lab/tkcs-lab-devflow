@@ -95,7 +95,7 @@ Under `--runtime native` none of the controller-side guarantees above hold (GitH
 operating-system user, with no sandbox and an open network. A worker can read and send out the publication
 credential and any other credential in that user's reach, and can read or rewrite the ledger, the journal, the
 approval key, Git state, the controller checkout and the configuration. The controller's checks (parent and delta,
-re-verification, the shared-state comparison) and your manual release-commit and sha256 checks before each run and
+re-verification, the shared-state comparison, a content digest of config, exclude, attributes and hooks that records symlinks without following them) and your manual release-commit and sha256 checks before each run and
 resume (residual risk 6) catch accidents and model mistakes; none of them is an authority boundary. Authority sits in GitHub rulesets that cover every branch pattern, the
 scope and expiry of the token, and your pull request review. Terminal confirmations gate only a controller nobody
 has tampered with; they are detective like the other checks. See the residual risks in

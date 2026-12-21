@@ -36,22 +36,44 @@ def _digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+MAX_STATE_BYTES = 8 * 1024 * 1024  # bytes hashed per shared-state file; a larger file is marked by its size
+MAX_HOOKS = 256
+
+
 def _read(path):
-    """Digest of a regular file's bytes; a link or special file is a distinct value, never followed."""
+    """Content digest of a regular file, read in bounded chunks without following links.
+
+    A symlink is recorded as `link:<target>` and never read through; a special file is `special`. This is a detective
+    consistency check of shared Git state, not an isolation boundary: the worker runs as the same user."""
     try:
         info = os.lstat(path)
     except (FileNotFoundError, NotADirectoryError):
         return ABSENT
+    if stat.S_ISLNK(info.st_mode):
+        try:
+            return "link:" + os.readlink(path)
+        except OSError:
+            return "link"
     if not stat.S_ISREG(info.st_mode):
-        return "link" if stat.S_ISLNK(info.st_mode) else "special"
+        return "special"
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
         return ABSENT
     except OSError:
-        return "special"
+        return "link"  # O_NOFOLLOW refused: the path became a link after the lstat
+    digest, seen = hashlib.sha256(), 0
     with os.fdopen(fd, "rb") as stream:
-        return _digest(stream.read())
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            return "special"
+        while seen < MAX_STATE_BYTES:
+            chunk = stream.read(min(65536, MAX_STATE_BYTES - seen))
+            if not chunk:
+                return digest.hexdigest()
+            digest.update(chunk)
+            seen += len(chunk)
+        extra = stream.read(1)
+    return digest.hexdigest() if not extra else f"oversize:{info.st_size}:{digest.hexdigest()}"
 
 
 def _under(path, prefix):
@@ -120,9 +142,14 @@ class Workspace:
         lines = []
         try:
             with os.scandir(common / "hooks") as entries:
-                lines = sorted(f"{entry.name}:{entry.stat(follow_symlinks=False).st_size}" for entry in entries)
+                names = sorted(entry.name for entry in entries)
         except (FileNotFoundError, NotADirectoryError):
-            pass
+            names = []
+        if len(names) > MAX_HOOKS:
+            lines.append(f"too-many:{len(names)}")
+            names = names[:MAX_HOOKS]
+        for name in names:  # content, not size: a same-size rewrite of a hook changes the digest
+            lines.append(f"{name}:{_read(common / 'hooks' / name)}")
         state["hooks"] = _digest("\n".join(lines).encode())
         return state
 
