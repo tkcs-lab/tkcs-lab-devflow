@@ -2,6 +2,7 @@
 import hashlib
 import os
 import re
+import shutil
 import subprocess
 from types import SimpleNamespace
 
@@ -399,10 +400,8 @@ def test_shared_state_hooks_directory_symlink_is_not_followed(env):
     hooks = env.project / ".git" / "hooks"
     (hooks / "pre-commit").write_text("#!/bin/sh\n")
     copy = env.tmp / "hooks-copy"
-    copy.mkdir()
-    (copy / "pre-commit").write_text("#!/bin/sh\n")
+    shutil.copytree(hooks, copy)
     before = env.ws.shared_state(env.path)
-    import shutil
     shutil.rmtree(hooks)
     hooks.symlink_to(copy)  # same listing and bytes behind a link
     assert env.ws.compare(before, env.ws.shared_state(env.path)) == ["native invariants: hooks changed"]
