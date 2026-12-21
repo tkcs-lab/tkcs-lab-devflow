@@ -415,3 +415,13 @@ def test_shared_state_symlinked_config_is_not_followed(env):
     config.unlink()
     config.symlink_to(copy)
     assert env.ws.compare(before, env.ws.shared_state(env.path)) == ["native invariants: config changed"]
+
+
+def test_shared_state_config_worktree_and_head_changes_rejected(env):
+    gitdir = env.ws._dirs[str(env.path)][1]
+    before = env.ws.shared_state(env.path)
+    (gitdir / "config.worktree").write_text("[core]\n\thooksPath = /tmp/x\n")
+    assert env.ws.compare(before, env.ws.shared_state(env.path)) == ["native invariants: config.worktree changed"]
+    before = env.ws.shared_state(env.path)
+    git(env.path, "-c", "user.name=W", "-c", "user.email=w@example.invalid", "commit", "-q", "--allow-empty", "-m", "moved")
+    assert env.ws.compare(before, env.ws.shared_state(env.path)) == ["native invariants: HEAD changed"]
