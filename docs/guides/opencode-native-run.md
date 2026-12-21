@@ -16,7 +16,7 @@ python3 /home/coder/tld-src/adapters/opencode/implement.py --runtime native \
   --branch feature/<name> --native-config /home/coder/tld-native.json --title "<title>"
 ```
 
-`--sandbox` and `--model-config` are refused with `--runtime native`; `--native-config` and `--title` are required. `--runtime` defaults to `legacy`, which is unchanged. Effective parallelism is the smaller of `--parallelism` and `max_parallel` (cap 2; one worker is the validated mode).
+`--sandbox` and `--model-config` are refused with `--runtime native`; `--native-config` and `--title` are required, and so is `--scopes` (a file outside the checkout and the state directory) for any approval that is not a plan-file approval. `--runtime` defaults to `legacy`, which is unchanged. Effective parallelism is the smaller of `--parallelism` and `max_parallel` (cap 2; one worker is the validated mode).
 
 ## The synchronization gate
 
