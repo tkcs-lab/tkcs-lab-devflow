@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import ROOT
-from tld.workers import native_config
+from tld.workers import native_config, opencode_run
 from tld.workers.local import Job, Kind, Role
 from tld.workers.native import NativeController
 from tld.workers.native_config import NativeConfig
@@ -58,7 +58,8 @@ if sys.argv[1] == "session":
 
 with open(os.path.join(HERE, "calls.jsonl"), "a") as handle:
     handle.write(json.dumps({"argv": sys.argv[1:], "cwd": os.path.realpath(os.getcwd()), "pid": os.getpid(),
-                             "dot_git": os.path.exists(".git")}) + "\n")
+                             "dot_git": os.path.exists(".git"),
+                             "env": dict(os.environ)}) + "\n")
 if "edit" in flags:
     open("a.txt", "w").write("after\n")
 if "edit_out" in flags:
@@ -255,6 +256,17 @@ def test_native_evidence_symlinked_directory_is_refused(env):
     result = run_one(env, "edit", env.job("p1-1"))
     assert result.outcome == "failed" and result.commit is None
     assert "symlink" in result.exit.reason and list(target.iterdir()) == []
+
+
+def test_native_worker_receives_only_the_allowlisted_environment(env, monkeypatch):
+    for name in ("TLD_BOARD_TOKEN", "GH_TOKEN", "ANTHROPIC_API_KEY", "SSH_AUTH_SOCK"):
+        monkeypatch.setenv(name, "secret")
+    monkeypatch.setenv("HOME", "/home/controller")
+    run_one(env, "edit", env.job("p1-1"))
+    received = env.calls()[0]["env"]
+    assert received["HOME"] == "/home/controller" and (received["TERM"], received["CI"]) == ("dumb", "1")
+    assert not {"TLD_BOARD_TOKEN", "GH_TOKEN", "ANTHROPIC_API_KEY", "SSH_AUTH_SOCK"} & set(received)
+    assert set(received) <= set(opencode_run.ENVIRONMENT) | {"TERM", "NO_COLOR", "CI", "PWD", "SHLVL", "_", "LC_CTYPE"}
 
 
 def test_native_evidence_failed_attempt_without_session(env):
