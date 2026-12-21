@@ -295,6 +295,11 @@ def run(args, *, runtime_factory=OpenCode, remote_factory=GitHub, confirm=attend
                     raise Blocked("the scopes differ from the interrupted run")
                 controller.execute(effective, resume=resume)
                 body = pr_body(controller, notes)
+                if resume:
+                    # A resume stops at `verified`; publication stays the existing --resume-publication.
+                    ledger.data["publication"].update(title=args.title, body=body)
+                    ledger.save(publication_profile=profile)
+                    return None
         else:
             runtime = runtime_factory(project, paths["model_config"], executable=args.opencode)
             with Controller(repo, runtime, paths["sandbox"], parallelism=args.parallelism) as workers:
@@ -334,7 +339,11 @@ def main(argv=None):
     try:
         if not (sys.stdin.isatty() and sys.stdout.isatty()):
             raise Blocked("implementation requires an attended operator terminal")
-        pull, ci = run(args)
+        result = run(args)
+        if result is None:
+            print("Run verified. Publish with --resume-publication.")
+            return 0
+        pull, ci = result
         print(f"Pull request {pull.url}\nCI for {pull.head}: {ci}\nAwaiting human approval.")
         return 0 if ci == "observed_complete" else 1
     except (KeyboardInterrupt, EOFError):

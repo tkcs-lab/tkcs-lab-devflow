@@ -213,6 +213,14 @@ class Native:
             self.run(**over)
         return self.ledger()
 
+    def resumed(self, **over):
+        """A resume ends at `verified`: no publication gate, no remote write; publication is --resume-publication."""
+        before = len(self.gates)
+        assert self.run(resume=True, **over) is None
+        assert "publication" not in self.gates[before:]
+        assert self.github.branch == self.github.start
+        return self.ledger()
+
     def ledger(self):
         return json.loads(self.ledger_file.read_bytes())
 
@@ -411,6 +419,30 @@ def test_resume_refuses_a_different_scope_file(nat, tmp_path):
         nat.run(resume=True, scopes=scopes)
 
 
+def test_resume_refuses_scopes_that_differ_from_the_interrupted_run(nat, execution):
+    """A scope-file (manual route) approval: the scopes differ from the ones the run was interrupted with."""
+    args = execution[0]
+    nat.args = SimpleNamespace(**{**vars(nat.args), "approval": args.approval, "scopes": args.scopes})
+    nat.ident, nat.dir = args.approval, execution[1].parent
+    nat.ledger_file = execution[1]
+    nat.github.branch = None  # the manual route starts from no remote branch
+    nat.mode("sleep")
+    interrupt_when_ready(nat.tmp / "ready")
+    with pytest.raises(KeyboardInterrupt):
+        nat.run()
+    before = len((nat.tmp / "calls.jsonl").read_text().splitlines()) if (nat.tmp / "calls.jsonl").exists() else 0
+    different = args.scopes.with_name("other-scopes.json")
+    different.write_text(json.dumps({"example": {"edit": ["hello.txt"], "read": ["guide.md"]},
+                                     "parallel": {"edit": ["independent.txt"], "read": []},
+                                     "retire": {"edit": ["guide.md"], "read": ["hello.txt", "independent.txt"]}}))
+    nat.mode("ok")
+    with pytest.raises(Blocked, match="the scopes differ from the interrupted run"):
+        nat.run(resume=True, scopes=different)
+    after = len((nat.tmp / "calls.jsonl").read_text().splitlines()) if (nat.tmp / "calls.jsonl").exists() else 0
+    assert after == before  # no worker started
+    assert nat.ledger()["state"] == "blocked"
+
+
 def phase(*edits):
     return SimpleNamespace(edits=frozenset(edits))
 
@@ -595,9 +627,11 @@ def test_ctrl_c_with_native_controller_journals_cancelled(nat):
     assert [row["event"] for row in mine] == ["worktree", "turn.start", "turn.end"]
     assert mine[-1]["outcome"] == "cancelled"
     nat.mode("ok")
-    nat.declined(resume=True)
-    ledger = nat.ledger()
+    ledger = nat.resumed()
     assert ledger["state"] == "verified" and ledger["resumes"] == 1
+    assert ledger["publication"]["title"] == nat.args.title and ledger["publication"]["body"]
+    with pytest.raises(Blocked, match="did not authorize publication"):  # publication stays --resume-publication
+        nat.run(resume=False, resume_publication=True)
     old = next(row for row in ledger["worktrees"] if row["label"] == "example-1")
     assert old["inventory"] == "ended"
     assert ledger["phases"]["example"]["attempts"][0]["state"] == "abandoned"
@@ -612,8 +646,7 @@ def test_resume_records_orphan_from_journal(nat):
     old_path = nat.wt / nat.ident / "example-1"
     before = digest(old_path)
     nat.mode("ok")
-    nat.declined(resume=True)
-    ledger = nat.ledger()
+    ledger = nat.resumed()
     assert [row["session"] for row in ledger["orphan_sessions"]] == [SESSION]
     orphan = ledger["orphan_sessions"][0]
     assert (orphan["phase"], orphan["label"], orphan["title"]) == ("example", "example-1", f"tld-{nat.ident}-example-1")
