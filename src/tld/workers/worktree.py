@@ -140,11 +140,16 @@ class Workspace:
             "gitfile": _read(Path(path) / ".git"),
         }
         lines = []
-        try:
-            with os.scandir(common / "hooks") as entries:
-                names = sorted(entry.name for entry in entries)
-        except (FileNotFoundError, NotADirectoryError):
+        hooks = common / "hooks"
+        if os.path.islink(hooks):  # the directory itself is never read through a link
             names = []
+            lines.append(f"dir:{_read(hooks)}")
+        else:
+            try:
+                with os.scandir(hooks) as entries:
+                    names = sorted(entry.name for entry in entries)
+            except (FileNotFoundError, NotADirectoryError):
+                names = []
         if len(names) > MAX_HOOKS:
             lines.append(f"too-many:{len(names)}")
             names = names[:MAX_HOOKS]
