@@ -35,7 +35,7 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p7-resume-evidence
 
-- pending
+- worker: The resume deviation entry uses tag retry (text "Resume: ...") because resume is not an allowed tag in deviations.py. Journal resume events carry the inventory one line per worktree (class in phase) since the journal schema has no inventory key. execute refuses a second non-resume start of a native run before its try block. Hardening from the security review beyond the brief: unconfirmed human[] rows refuse resume; the remaining-findings check runs in the pure refusal step; no-gate integration a
 
 ## p8-entry-preflight
 
