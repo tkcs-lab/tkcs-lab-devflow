@@ -667,6 +667,17 @@ def test_resume_orphans_from_journal(env, with_session):
     assert env.ledger()["state"] == "verified"
 
 
+@pytest.mark.parametrize("outcome", ["failed", "rejected_scope"])
+def test_resume_does_not_orphan_ended_failed_turns(env, outcome):
+    env.workers.script["example"] = ["kill"]
+    env.interrupted()
+    base = env.attempts("example")[0]["base"]
+    for event, fields in (("session", {}), ("turn.end", {"outcome": outcome})):
+        env.workers.log(event, "side-1", 1, base, session="ses-side", **fields)
+    env.run(resume=True)
+    assert [row for row in env.ledger()["orphan_sessions"] if row["session"] == "ses-side"] == []
+
+
 def test_resume_refuses_moved_ref(env):
     env.workers.script["parallel"] = ["kill"]
     env.interrupted()
