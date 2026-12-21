@@ -118,6 +118,17 @@ flowchart LR
 - Server URL and model alias come from the operator's configuration outside the checkout. The HTTP API (`interrupt`, `wait`, events) replaces the subprocess only after probe P5 passes (and P4 for abort behaviour), behind the same protocol.
 - Limits for native turns: attempt deadline 3600 s, stall limit 1800 s without a JSON event (one long generation lasted about 21 min in R3 history), kill by process group, reusing `src/tld/workers/process.py:26-66`.
 
+**Built (#143).** R4.3a is built as the modules `native_config.py` (configuration and journal), `worktree.py` (linked worktrees, shared-state comparison, proposal), `opencode_run.py` (command line, events, session check), `native.py` (`NativeController`, a subclass of `Controller`) and `native_preflight.py` under `src/tld/workers/`, with `Implementation.execute(resume=...)`, `implement.py --runtime native` and the `tld-implementer` asset; the operator guide is [opencode-native-run.md](../guides/opencode-native-run.md). Departures from the text above, recorded in `docs/plans/143/deviations.md`:
+
+- The `SessionRuntime` switch is the subclass `NativeController`, and the journal is `native-journal.jsonl`, not `telemetry.jsonl`.
+- `--dir` does not exist on OpenCode 2.6.4, so the process working directory is the worktree (`dir_flag` stays false).
+- The real session title is `tld-<run>-<task>-<seq>` while the ledger title is `tld-<approval id>-<label>`; orphans are found by the prefix `tld-<run_id>-<label>`.
+- Native verification limits only seconds and log bytes, so a `setsid` descendant can outlive a timeout (an accepted risk).
+- A resume records its deviation entry with the tag `retry` (text `Resume: ...`), and journal resume events list the inventory one line per worktree.
+- The permission probe P6 moved to pack B after the implementer release, and `git worktree list` is not an invariant.
+
+Review binding, correction rounds, concurrency acceptance, cloud review and telemetry export are R4.3b (issue 144).
+
 ## 6. Worktree safety model
 
 - W1: the controller, not the model, runs `git worktree add --detach <worktree root>/<run>/<phase>-<attempt> <base sha>` from the trusted checkout. The worktree root lies outside the canonical checkout. Every worktree is recorded in the ledger (`worktrees[]`: path, base, attempt); only recorded worktrees are ever removed. Never `prune`, `reset`, `clean` or `stash` anything else (the owner's checkout held dirty worktrees of unknown provenance, R3 baseline, agent-reported).

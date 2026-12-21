@@ -49,6 +49,10 @@ For every native attempt the controller SHALL record in the ledger the attempt n
 - **WHEN** a native attempt fails, times out or is rejected
 - **THEN** the ledger and the journal hold its session when one was observed, its worktree, base and outcome, and the worktree still exists
 
+#### Scenario: An orphan is found by its title
+- **WHEN** a session identifier was never recorded for an attempt
+- **THEN** the session title on the server starts with `tld-<run id>-<label>`, so the operator finds it by that prefix
+
 ### Requirement: Worktree provenance at provisioning time
 The controller SHALL record each attempt's worktree label, deterministic path and base in the ledger before the worker is started, so that an attempt interrupted during preparation, execution, integration, final verification, final review or repair still has its record, and the resume SHALL continue automatically only for the cases the plan lists and SHALL require a human decision for every other case.
 

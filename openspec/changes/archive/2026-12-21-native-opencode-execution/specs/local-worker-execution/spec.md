@@ -77,6 +77,10 @@ Under the native runtime the controller SHALL run each approved verification com
 - **WHEN** a verification command exits with a status other than the expected one, times out, or changes its inputs
 - **THEN** the check fails and the phase is not integrated
 
+#### Scenario: Verification limits are seconds and output only
+- **WHEN** a verification command starts a descendant that detaches with `setsid`
+- **THEN** the descendant can outlive the timeout, because only seconds and output bytes are limited, and the network is not blocked
+
 ### Requirement: Native evidence by attempt class
 The controller SHALL record evidence for completed, failed and interrupted attempts separately and SHALL NOT assert that an interrupted or failed-at-start attempt has a session identifier.
 
