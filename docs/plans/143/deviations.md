@@ -60,6 +60,7 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 - final: 6: R15(a) loopback look-alike, userinfo and [::1] cases missing in test_native_config (p1) - fix-3.
 - final: 7: the spec scenario "Verification limits are seconds and output only" has no test or acceptance item (p9) - fix-3.
 - final: 8: deviation text was cut at 500 characters for p6 to p9 (orchestrator) - fixed by the orchestrator: the text was re-added as further entries.
+- final: Fix round: fix-1 (p7 tests), fix-2 (p8 resume stops at verified; scopes test) and fix-3 (p1 loopback cases, SECURITY.md native paragraph, verification-limits scenario moved to the guide risks) were merged. Full suite after merges: 9496 and 9503 passed. One full-suite run after the fix-2 merge showed 1 failure (test name not captured) and passed on rerun; one worker run showed 2 failures and passed on rerun: suspected flake, unresolved.
 
 ## Finishing
 
