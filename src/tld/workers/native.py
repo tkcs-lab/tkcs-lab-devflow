@@ -5,6 +5,7 @@ inherited. The process runs as the controller's own user: worktrees and scratch 
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import tempfile
@@ -219,8 +220,10 @@ class NativeController(Controller):
                 names = ", ".join(row.removeprefix(INVARIANTS).strip() for row in problems)
                 raise Blocked(f"{INVARIANTS} {names}")
             evidence = self.state / "evidence" / job.label
-            evidence.mkdir(parents=True, exist_ok=True)
-            (evidence / "refs.txt").write_text(workspace.refs_diff(refs_before, workspace.refs()))
+            evidence.mkdir(mode=0o700, parents=True, exist_ok=True)
+            fd = os.open(evidence / "refs.txt", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "w") as handle:
+                handle.write(workspace.refs_diff(refs_before, workspace.refs()))
             proposal = workspace.proposal(path, job.base, job.paths, evidence=evidence)
         except Blocked as error:
             at.typed = "rejected_invariants" if str(error).startswith(INVARIANTS) else "rejected_scope"
