@@ -762,7 +762,8 @@ def test_resume_refuses_unconfirmed_human_row(env, state):
     if state == "implementing":
         data["state"] = "implementing"
         data.pop("interrupted", None)
-    assert data["state"] == "blocked" if state == "interrupted" else True
+    if state == "interrupted":
+        assert data["state"] == "blocked"
     data.setdefault("human", []).append({"gate": "protected change", "evidence": {}, "confirmed": False})
     env.ledger_file.write_text(json.dumps(data, indent=2))
     before = env.snapshot()
