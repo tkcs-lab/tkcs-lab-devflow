@@ -3,10 +3,11 @@ import json
 import os
 import re
 import subprocess
+import threading
 from dataclasses import dataclass
 
 from tld.workers import process
-from tld.workers.process import Exit, Limits
+from tld.workers.process import Exit, Limits, State
 from tld.workers.repository import Blocked
 
 ENVIRONMENT = ("HOME", "PATH", "LANG", "LC_ALL", "TMPDIR",
@@ -83,12 +84,12 @@ def decode(stdout: bytes) -> Decoded:
 def confirm(config, session, *, cwd, env):
     invalid = SessionInvalid("the server did not confirm the session")
     try:
-        done = subprocess.run([str(config.executable), "session", "export", session, "--server", config.server],
-                              stdin=subprocess.DEVNULL, capture_output=True, timeout=EXPORT_SECONDS,
-                              cwd=cwd, env=env)
-    except (OSError, subprocess.SubprocessError):
+        done = process.run([str(config.executable), "session", "export", session, "--server", config.server],
+                           cwd, env, Limits(seconds=EXPORT_SECONDS, log_bytes=config.output_bytes),
+                           threading.Event(), lambda: None)
+    except (OSError, subprocess.SubprocessError, ValueError):
         raise invalid from None
-    if done.returncode != 0:
+    if done.state != State.COMPLETED or done.code != 0:
         raise invalid
     try:
         data = json.loads(done.stdout)

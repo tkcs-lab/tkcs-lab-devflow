@@ -126,6 +126,12 @@ def test_confirm_accepts_confirmed_session(tmp_path):
     opencode_run.confirm(config, SESSION, cwd=str(link), env={**env, "FAKE_DIR": str(tmp_path)})
 
 
+def test_confirm_caps_export_output(tmp_path):
+    config = fake(tmp_path, output_bytes=64)
+    with pytest.raises(opencode_run.SessionInvalid, match="the server did not confirm the session"):
+        opencode_run.confirm(config, SESSION, cwd=str(tmp_path), env=opencode_run.environment(config))
+
+
 def test_confirm_refuses_unknown_session_or_failed_export(tmp_path):
     config = fake(tmp_path)
     env = opencode_run.environment(config)
