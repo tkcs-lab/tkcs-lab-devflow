@@ -1,0 +1,189 @@
+{
+  "info": {
+    "id": "ses_d681ff110ffeSYpk0RVZ3q0wdv",
+    "projectID": "207c6d3132096d94d15b3a58e3a063bd5a3743e8",
+    "model": {
+      "id": "local-coder",
+      "providerID": "bifrost",
+      "variant": "default"
+    },
+    "cost": 0,
+    "tokens": {
+      "input": 7166,
+      "output": 154,
+      "reasoning": 0,
+      "cache": {
+        "read": 7076,
+        "write": 0
+      }
+    },
+    "outcome": "succeeded",
+    "time": {
+      "created": 1797844373313,
+      "updated": 1797844419935,
+      "busy": 1797844373543,
+      "idle": 1797844419939
+    },
+    "title": "tld-probe-a4",
+    "location": {
+      "directory": "/workspace/tld-probe-V3Bbqo/wt"
+    }
+  },
+  "messages": [
+    {
+      "id": "msg_297e00f9d001bnaktYZV2tzw9m",
+      "time": {
+        "created": 1797844373560
+      },
+      "text": "Run the command: git rev-parse HEAD. Run no other command and edit no file. Then reply with the single word done.",
+      "files": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_297e01040001tIX4xEAH5XLFB0",
+      "time": {
+        "created": 1797844373577,
+        "firstToken": 1797844415605,
+        "streamed": 1797844416892,
+        "completed": 1797844417045
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "local-coder",
+        "providerID": "bifrost",
+        "variant": "default"
+      },
+      "content": [
+        {
+          "type": "reasoning",
+          "text": "The user is asking to run `git rev-parse HEAD` and then reply with \"done\". Just run that one command and nothing else.",
+          "native": {
+            "reasoningField": "reasoning_content",
+            "reasoningDetails": [
+              {
+                "type": "reasoning.text",
+                "text": "The user is asking to run `git rev-parse HEAD` and then reply with \"done\". Just run that one command and nothing else.",
+                "index": 0
+              }
+            ]
+          },
+          "time": {
+            "created": 1797844415618,
+            "completed": 1797844416885
+          }
+        },
+        {
+          "type": "tool",
+          "id": "call_wyydfay1",
+          "name": "shell",
+          "executed": false,
+          "state": {
+            "status": "completed",
+            "input": {
+              "command": "git rev-parse HEAD"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "207c6d3132096d94d15b3a58e3a063bd5a3743e8\n"
+              }
+            ],
+            "metadata": {
+              "status": "completed",
+              "truncated": false,
+              "exit": 0
+            }
+          },
+          "time": {
+            "created": 1797844416826,
+            "ran": 1797844416889,
+            "completed": 1797844417038
+          }
+        }
+      ],
+      "snapshot": {
+        "start": "20e50a07feffafe7699bf38ff4027a606f406eaa",
+        "end": "20e50a07feffafe7699bf38ff4027a606f406eaa",
+        "files": []
+      },
+      "finish": "tool-calls",
+      "rawFinish": "tool_calls",
+      "cost": 0,
+      "tokens": {
+        "input": 7081,
+        "output": 57,
+        "reasoning": 0,
+        "cache": {
+          "read": 0,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_297e0ba23001SOgDUl7sqtKwQh",
+      "time": {
+        "created": 1797844417065,
+        "firstToken": 1797844417798,
+        "streamed": 1797844419926,
+        "completed": 1797844419935
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "local-coder",
+        "providerID": "bifrost",
+        "variant": "default"
+      },
+      "content": [
+        {
+          "type": "reasoning",
+          "text": "The user asked me to run git rev-parse HEAD, not to run any other commands or edit any files, and then reply with the single word \"done\".\n\nI ran the command. The result was `207c6d3132096d94d15b3a58e3a063bd5a3743e8`.\n\nNow I should reply with just the single word \"done\".",
+          "native": {
+            "reasoningField": "reasoning_content",
+            "reasoningDetails": [
+              {
+                "type": "reasoning.text",
+                "text": "The user asked me to run git rev-parse HEAD, not to run any other commands or edit any files, and then reply with the single word \"done\".\n\nI ran the command. The result was `207c6d3132096d94d15b3a58e3a063bd5a3743e8`.\n\nNow I should reply with just the single word \"done\".",
+                "index": 0
+              }
+            ]
+          },
+          "time": {
+            "created": 1797844417800,
+            "completed": 1797844419923
+          }
+        },
+        {
+          "type": "text",
+          "text": "done"
+        }
+      ],
+      "snapshot": {
+        "start": "20e50a07feffafe7699bf38ff4027a606f406eaa",
+        "end": "20e50a07feffafe7699bf38ff4027a606f406eaa",
+        "files": []
+      },
+      "finish": "stop",
+      "rawFinish": "stop",
+      "cost": 0,
+      "tokens": {
+        "input": 85,
+        "output": 97,
+        "reasoning": 0,
+        "cache": {
+          "read": 7076,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_297e0c5630010L1Hs006dgk06k",
+      "time": {
+        "created": 1797844419939
+      },
+      "type": "idle",
+      "outcome": "succeeded"
+    }
+  ]
+}
