@@ -52,7 +52,14 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## Final review
 
-- pending
+- final: Review 1 (changes, 8 blocking). 1: SECURITY.md local OpenCode workers section still promises controller-only credentials and ledger under the native runtime (p9) - fix-3.
+- final: 2: no negative tests for the adoption parent checks in _adoptable (p7) - fix-1.
+- final: 3: refusals for an unconfirmed human[] row and for two final[] entries with findings are untested (p7) - fix-1.
+- final: 4: the scopes-differ-on-resume check is never reached by its test (p8) - fix-2.
+- final: 5: after execute(resume=True) the native path goes on to publish(); plan 3.10, the guide and the spec say a resume stops at verified (p8) - fix-2.
+- final: 6: R15(a) loopback look-alike, userinfo and [::1] cases missing in test_native_config (p1) - fix-3.
+- final: 7: the spec scenario "Verification limits are seconds and output only" has no test or acceptance item (p9) - fix-3.
+- final: 8: deviation text was cut at 500 characters for p6 to p9 (orchestrator) - fixed by the orchestrator: the text was re-added as further entries.
 
 ## Finishing
 
