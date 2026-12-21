@@ -67,7 +67,7 @@ The controller SHALL bound each native turn by a deadline and by a stall limit w
 - **THEN** the process group is stopped, the attempt is recorded as cancelled, and the session is listed as possibly still active on the server
 
 ### Requirement: Native verification in a scratch copy
-Under the native runtime the controller SHALL run each approved verification command exactly as listed, in a fresh scratch copy of the exact commit, in the approved directory, with a scrubbed environment, a deadline and an output limit, and SHALL accept it only when the command itself exits with the expected status. It SHALL limit only seconds and output bytes, so a descendant process that detaches with `setsid` can outlive a timeout, and it SHALL document that this is not an operating-system sandbox and does not block the network.
+Under the native runtime the controller SHALL run each approved verification command exactly as listed, in a fresh scratch copy of the exact commit, in the approved directory, with a scrubbed environment, a deadline and an output limit, and SHALL accept it only when the command itself exits with the expected status. It SHALL document that this is not an operating-system sandbox.
 
 #### Scenario: A verification command runs against the exact commit
 - **WHEN** the controller verifies a phase commit natively
@@ -76,6 +76,10 @@ Under the native runtime the controller SHALL run each approved verification com
 #### Scenario: A failed verification is never accepted
 - **WHEN** a verification command exits with a status other than the expected one, times out, or changes its inputs
 - **THEN** the check fails and the phase is not integrated
+
+#### Scenario: Verification limits are seconds and output only
+- **WHEN** a verification command starts a descendant that detaches with `setsid`
+- **THEN** the descendant can outlive the timeout, because only seconds and output bytes are limited, and the network is not blocked
 
 ### Requirement: Native evidence by attempt class
 The controller SHALL record evidence for completed, failed and interrupted attempts separately and SHALL NOT assert that an interrupted or failed-at-start attempt has a session identifier.

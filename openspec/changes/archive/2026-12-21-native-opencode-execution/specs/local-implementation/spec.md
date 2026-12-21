@@ -43,11 +43,15 @@ The implement entry SHALL accept `--resume` for a native run whose controller st
 - **THEN** the resume refuses and names the reason
 
 ### Requirement: Native execution evidence
-For every native attempt the controller SHALL record in the ledger the attempt number, the base commit, the worktree path, the session identifier when one was observed, a typed outcome, the unexpected files and the orphaned sessions, and SHALL append the same correlation facts to an append-only journal beside the ledger before each state change. It SHALL never remove a failed, stale or abandoned worktree. The session title on the server SHALL start with `tld-<run id>-<label>` so an orphaned session can be found by that prefix even when its identifier was never recorded.
+For every native attempt the controller SHALL record in the ledger the attempt number, the base commit, the worktree path, the session identifier when one was observed, a typed outcome, the unexpected files and the orphaned sessions, and SHALL append the same correlation facts to an append-only journal beside the ledger before each state change. It SHALL never remove a failed, stale or abandoned worktree.
 
 #### Scenario: Evidence survives a failed attempt
 - **WHEN** a native attempt fails, times out or is rejected
 - **THEN** the ledger and the journal hold its session when one was observed, its worktree, base and outcome, and the worktree still exists
+
+#### Scenario: An orphan is found by its title
+- **WHEN** a session identifier was never recorded for an attempt
+- **THEN** the session title on the server starts with `tld-<run id>-<label>`, so the operator finds it by that prefix
 
 ### Requirement: Worktree provenance at provisioning time
 The controller SHALL record each attempt's worktree label, deterministic path and base in the ledger before the worker is started, so that an attempt interrupted during preparation, execution, integration, final verification, final review or repair still has its record, and the resume SHALL continue automatically only for the cases the plan lists and SHALL require a human decision for every other case.

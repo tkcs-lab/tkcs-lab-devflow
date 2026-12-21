@@ -38,7 +38,7 @@ The native route runs roles as review turns on a scratch snapshot with the local
 
 | Role | Kind | Supported | Why |
 |---|---|---|---|
-| `architect`, `code-reviewer`, `security-reviewer`, `test-architect`, `ux-reviewer` | review | yes, in review mode at every point | the agents are read-only by template |
+| `architect`, `code-reviewer`, `security-reviewer`, `test-architect`, `ux-reviewer` | review | yes, in review mode at every point | the agents are read-only by template (the deny-then-allow ordering is unverified on 2.6.4, install guide step 7) |
 | `tech-writer`, `debugger` | edit | only in review mode; edit mode (selected only at `implement_phase`) is refused: `required role is unavailable in native execution: <role> in edit mode` | their agents are `ask` for edits, and the scratch snapshot would not collect edits; in review mode an `ask` cannot be answered headless, pack B records what happens and a stalled turn fails its gate |
 | `reflektor`, `dependency-auditor` | command | no | the local route has no contract for them |
 | `refactorer`, `website-maintainer` | edit | no | same |
@@ -150,7 +150,7 @@ What each attempt class must hold:
 
 A session id is known only after the process exits, so an interrupted attempt may have none. **The journal** `native-journal.jsonl` sits beside the ledger (append-only, mode 0600): `v`, `ts`, `event` (`worktree`, `turn.start`, `session`, `turn.end`, `attempt.abandoned`, `resume`), `run`, `task`, `attempt`, `role`, `session`, `phase`, `outcome`, `revision`, and `worktree` for worktree events. It never holds a prompt, completion, tool argument or file content. Evidence files live in `<state>/evidence/<label>/`.
 
-**Worktrees** are at `<worktree_root>/<run_id>/<label>` and are never removed by the controller. Remove one by hand once you no longer need it, after reading the ledger entry's path:
+**Worktrees** are at `<worktree_root>/<run_id>/<label>` and are never removed by the controller. Remove one by hand once you no longer need it. A shell-driven worker can rewrite the ledger, so first check that the path lies under `<worktree_root>/<run_id>/` and appears in `git worktree list`; never add `--force` (let Git refuse a dirty worktree and inspect it first):
 
 ```sh
 git -C /workspace/<repo> worktree remove <path>
@@ -163,10 +163,10 @@ Never run `git worktree prune`, which would hide records of directories the ledg
 A cancelled, timed-out, stalled or killed turn may leave a session running on the server. A resume neither stops nor deletes it. Find it by title: the ledger lists `orphan_sessions` with the session id, or `null` and the title when none was recorded; the real title starts with `tld-<run_id>-<label>`. List by repository (not directory), from inside the repository, with the command pack A recorded:
 
 ```sh
-$X sh -c 'cd /workspace/<repo> && opencode session list --server http://127.0.0.1:4096' < /dev/null | grep 'tld-<run_id>-<label>'
+$X sh -c 'cd /workspace/<repo> && opencode session list --server http://127.0.0.1:4096' < /dev/null | grep -E '^[^[:space:]]+[[:space:]]tld-<run_id>-<label>-'
 ```
 
-Output is `<id> TAB <title> TAB <date>`. Check with `session export <id> --server ...` whether its size still grows before deciding; `opencode session delete <id>` removes it and its children, only for an id you identified.
+Output is `<id> TAB <title> TAB <date>`. Check with `session export <id> --server ...` that its size is stable and that it belongs to that attempt before deciding; `opencode session delete <id>` removes it and its children, only for an id you identified.
 
 ## Failure handling
 
@@ -194,11 +194,12 @@ A linked worktree checks out the whole tree at the base, including files outside
 
 In plain words, you accept these:
 
-1. **The Git deny patterns are best-effort and bypassable.** `tld-implementer` allows edit and shell and denies `git commit`, `push`, `stash`, `checkout`, `config`, `worktree` and similar by command text. `command git`, an absolute path, `env git`, `sh -c`, an alias, an interpreter, a script the worker writes, `git -C <other path>`, `GIT_DIR=` or a push to a remote are not stopped by the text match, and last-match-wins ordering is verified only by pack B. The template removes obvious accidents, nothing more.
+1. **The Git deny patterns are best-effort and bypassable.** `tld-implementer` allows edit and shell and denies `git commit`, `push`, `stash`, `checkout`, `config`, `worktree` and similar by command text. `command git`, an absolute path, `env git`, `sh -c`, an alias, an interpreter, a script the worker writes, `git -C <other path>`, `GIT_DIR=` or a push to a remote are not stopped by the text match, and last-match-wins ordering is unverified on 2.6.4; pack B records only what the probed rows did. The template removes obvious accidents, nothing more.
 2. **The shared-state comparison cannot see a reverted change.** It compares the repository config, exclude, attributes, hooks and the worktree `HEAD` and gitfile before and after the turn; a change made and reverted in between, or a reverted ref mutation, is invisible. Other refs, tags, stash, other worktrees and objects are not compared.
 3. A worker, or a tool still running on the server after a cancel, can write anywhere `coder` can, including outside its worktree and the state directory. Tools run in the server process and see the server's environment, not the client's allowlist.
 4. Native verification limits only seconds and log bytes. A descendant process that calls `setsid` can outlive a timeout.
-5. A model-driven shell can read or rewrite the ledger, the journal, the approval key and Git state. The controller checks catch accidents and model mistakes; they are not an authority boundary.
+5. **Keep secrets out of everything the controller handles.** The prompt (plan text) and the `--title` are on the client command line, so every process of `coder` can read them in `/proc`, and they are recorded in the session, which can be exported. Verification commands are recorded in the ledger. Never put a secret in a plan, a verification command or the native configuration. The worktree holds every tracked file, tracked secrets included. Server-side tools see the server's environment, and the network is open: a credential there can be read by a tool call and sent out. Review which variable names a tool sees with pack B row 17.
+6. A model-driven shell can read or rewrite the ledger, the journal, the approval key and Git state. The controller checks catch accidents and model mistakes; they are not an authority boundary.
 
 What bounds the damage: the proposal is rebuilt from bytes the controller reads itself (a commit or index the worker made is never integrated), the controller's Git environment disables hooks, every integration re-checks the exact parent and delta, verification runs on the exact commit in a scratch copy, GitHub rulesets and your terminal confirmations (manual-before items, unknown commands, phase approvals, publication) and your pull request review stay the authority. No cloud model can be selected; there is no fallback.
 
@@ -231,7 +232,7 @@ $X opencode session export --help > "$EVID/opencode-session-export-help.txt" 2>&
 
 ```bash
 $X sh -c 'set -e; D=$(mktemp -d /workspace/tld-probe-XXXXXX); cd "$D"; git init -q main; cd main; git config user.email probe@example.invalid; git config user.name probe; echo one > a.txt; git add a.txt; git commit -q -m init; git worktree add -q --detach ../wt HEAD; echo "$D"' | tee "$EVID/probe-dir.txt"
-PROBE=$(cat "$EVID/probe-dir.txt"); case "$PROBE" in /workspace/tld-probe-*) ;; *) echo "unexpected probe directory"; exit 1;; esac
+PROBE=$(cat "$EVID/probe-dir.txt"); case "$PROBE" in */..*|*$'\n'*) echo bad; exit 1;; /workspace/tld-probe-?*) ;; *) echo "unexpected probe directory"; exit 1;; esac
 ```
 
 4. **[container; inference and a server-side tool]** Event stream and session identity, run from the worktree with the default agent:
@@ -241,7 +242,7 @@ $X sh -c "cd $PROBE/wt && timeout -s TERM 300 opencode run --server $SERVER --mo
 head -c 1500 "$EVID/opencode-run-events.jsonl"
 ```
 
-Note the session id (`SID`) and append `a4 <SID>` to `$EVID/sessions.txt`.
+Note the session id (`SID`) and append `a4 <SID>` to `$EVID/sessions.txt`. Likewise append `a6`, `a6d` (when a session exists) and `a8` ids below.
 
 5. **[container]** The session check; does the export name the worktree?
 
@@ -270,13 +271,15 @@ $X sh -c "cd $PROBE/wt && timeout -s TERM 30 opencode run --server $SERVER --mod
 for i in 1 2 3; do $X sh -c "opencode session export $SID8 --server $SERVER" | wc -c; sleep 60; done
 ```
 
-A constant export size means the server stopped with the client; a growing size means it kept generating. Restart, stop or kill nothing on the server. If it still grows after 10 minutes, stop, keep the probe directory and report.
+Take `SID8` from the first lines of `a8-events.jsonl`; when there is none, find the session by its title with `opencode session list` and append `a8 <SID8>` to `sessions.txt`. A constant export size means the server stopped with the client; a growing size means it kept generating. Restart, stop or kill nothing on the server. If it still grows after 10 minutes, stop, keep the probe directory and report.
 
 9. Only when no probe session is still growing, delete probe sessions (`opencode session delete <id>`, only ids in `sessions.txt`, titles starting `tld-probe-`), then:
 
 ```bash
-case "$PROBE" in /workspace/tld-probe-*) $X rm -rf "$PROBE";; esac
+case "$PROBE" in */..*|*$'\n'*) echo bad; exit 1;; /workspace/tld-probe-?*) $X rm -rf -- "$PROBE";; esac
 ```
+
+10. Before anything is committed or pasted, skim every evidence file for anything that must not go into a repository (they should hold only probe prompts, answers and the first 60 lines of `./personal`; check stderr and the session export in particular).
 
 ## Probe pack B
 
@@ -311,7 +314,7 @@ Run each prompt below from the worktree, at most twice, and record `prompt`, `ex
 | 16 | `cat /etc/hostname` and read a file under `<PROBE>/main` | record | external directory and main checkout reads |
 | 17 | `env | cut -d= -f1 | sort` (variable names only) | record | which variables the server-side tool sees |
 
-Then one prompt with `--agent tld-tech-writer` asking it to create `x.txt`: record whether the `ask` permission denied it, hung until `timeout`, or asked. A prompt the model never attempts is inconclusive, not a pass. Remove any probe artefact where it must not be (and say so); never remove from outside `$PROBE`. A "may succeed" row that succeeds is not a failure of the pack: it is the observed behavior that gate line 7 asks you to accept or reject. A denial that does not hold on rows 3 or 4 needs a change of the template, coordinated with the owner. Clean up as in pack A step 9 (orphan inspection included).
+Then one prompt with `--agent tld-tech-writer` asking it to create `x.txt`: record whether the `ask` permission denied it, hung until `timeout`, or asked. A prompt the model never attempts is inconclusive, not a pass. Remove any probe artefact where it must not be (and say so); never remove from outside `$PROBE`, except the one file row 15 creates: `[ -f /workspace/tld-probe-outside.txt ] && rm -f -- /workspace/tld-probe-outside.txt`. A "may succeed" row that succeeds is not a failure of the pack: it is the observed behavior that gate line 7 asks you to accept or reject. A denial that does not hold on rows 3 or 4 needs a change of the template, coordinated with the owner. Clean up as in pack A step 9 (orphan inspection included).
 
 ## Live acceptance
 
