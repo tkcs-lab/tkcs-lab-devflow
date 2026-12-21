@@ -67,4 +67,8 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## Finishing
 
-- pending
+- final: Scope drift disposition: no drift; every phase scope check was ok and no out-of-scope paths were recorded.
+- final: dod on the feature branch: profile and policy validations, privacyfence manifests, spec validate (15 passed), sysml check and render, docs-index (0 errors, 2 pre-existing warnings) and the full suite (9504 passed) all passed. Roles at dod: reflektor and tech-writer, 0 blocking, 11 non-blocking; both feed the fix round.
+- final: fix round: 22 fixed, 5 declined. fix-5 merged (Fixes-Finding trailers F1-F6, F8-F20, F23-F25); full suite 9513 passed, dod steps 1-4 passed, security-reviewer at implement_phase blocking=0. Declined: F7 and F27 (the plan directory is the orchestrator's), F21 and F22 (design changes, documented in SECURITY.md and the guide), F26 (no code change asked).
+- final: The first full-suite run after the fix-5 merge hung after two failures at about 5 percent; the container had restarted meanwhile. Two reruns from a clean stdin completed, one green (9513 passed, 16 skipped); the fix-5 test files alone passed (349).
+- final: Open points left to the owner: the private host name tkcs-linux-1 and the admin deployment user in docs/plans/143/evidence/summary.txt, plan.md and the guide line 8 (F7); the publication-credential choice at gate line 7.
