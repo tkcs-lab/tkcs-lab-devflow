@@ -2,12 +2,14 @@
 import hashlib
 import os
 import re
+import shutil
 import subprocess
 from types import SimpleNamespace
 
 import pytest
 
 from tld.workers import repository as repository_module
+from tld.workers import worktree
 from tld.workers.repository import Blocked, Repository
 from tld.workers.worktree import Proposal, Workspace
 
@@ -345,6 +347,64 @@ def test_shared_state_config_hooks_exclude_rejected(env):
     before = env.ws.shared_state(env.path)
     (env.project / ".git" / "info" / "attributes").write_text("* text\n")
     assert env.ws.compare(before, env.ws.shared_state(env.path)) == ["native invariants: info/attributes changed"]
+
+
+def test_shared_state_same_size_hook_and_config_content_change_rejected(env):
+    hook = env.project / ".git" / "hooks" / "post-checkout"
+    hook.write_text("#!/bin/sh\nexit 0\n")
+    before = env.ws.shared_state(env.path)
+    hook.write_text("#!/bin/sh\nexit 1\n")  # same size, different bytes
+    assert hook.stat().st_size == len("#!/bin/sh\nexit 0\n")
+    assert env.ws.compare(before, env.ws.shared_state(env.path)) == ["native invariants: hooks changed"]
+    exclude = env.project / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(exist_ok=True)
+    exclude.write_text("*.aaa\n")
+    before = env.ws.shared_state(env.path)
+    exclude.write_text("*.bbb\n")
+    assert env.ws.compare(before, env.ws.shared_state(env.path)) == ["native invariants: info/exclude changed"]
+
+
+def test_shared_state_hook_symlink_is_recorded_not_followed(env):
+    hooks = env.project / ".git" / "hooks"
+    target, other = env.tmp / "target-hook", env.tmp / "other-hook"
+    target.write_text("#!/bin/sh\nexit 0\n")
+    other.write_text("#!/bin/sh\nexit 0\n")
+    link = hooks / "pre-commit"
+    link.symlink_to(target)
+    before = env.ws.shared_state(env.path)
+    target.write_text("#!/bin/sh\nexit 9\n")  # the target's bytes are not read through the link
+    assert env.ws.compare(before, env.ws.shared_state(env.path)) == []
+    link.unlink()
+    link.symlink_to(other)  # a new target is a change, whatever the bytes
+    assert env.ws.compare(before, env.ws.shared_state(env.path)) == ["native invariants: hooks changed"]
+    before = env.ws.shared_state(env.path)
+    link.unlink()
+    link.write_bytes(other.read_bytes())  # a regular copy of the same bytes is not the link
+    assert env.ws.compare(before, env.ws.shared_state(env.path)) == ["native invariants: hooks changed"]
+
+
+def test_shared_state_special_hook_is_not_opened_and_large_files_are_bounded(env, monkeypatch):
+    hooks = env.project / ".git" / "hooks"
+    os.mkfifo(hooks / "pre-push")
+    assert env.ws.shared_state(env.path)["hooks"]  # returns: a FIFO is never opened for reading
+    monkeypatch.setattr(worktree, "MAX_STATE_BYTES", 16)
+    big = hooks / "post-merge"
+    big.write_bytes(b"x" * 64)
+    before = env.ws.shared_state(env.path)
+    big.write_bytes(b"x" * 65)
+    assert env.ws.compare(before, env.ws.shared_state(env.path)) == ["native invariants: hooks changed"]
+    assert worktree._read(big).startswith("oversize:65:")
+
+
+def test_shared_state_hooks_directory_symlink_is_not_followed(env):
+    hooks = env.project / ".git" / "hooks"
+    (hooks / "pre-commit").write_text("#!/bin/sh\n")
+    copy = env.tmp / "hooks-copy"
+    shutil.copytree(hooks, copy)
+    before = env.ws.shared_state(env.path)
+    shutil.rmtree(hooks)
+    hooks.symlink_to(copy)  # same listing and bytes behind a link
+    assert env.ws.compare(before, env.ws.shared_state(env.path)) == ["native invariants: hooks changed"]
 
 
 def test_shared_state_gitfile_rewrite_rejected(env):

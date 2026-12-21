@@ -127,7 +127,8 @@ class FakeWorkers:
             self.log("session", label, n, job.base, session=session)
             self.log("turn.end", label, n, job.base, session=session, outcome="cancelled")
             raise KeyboardInterrupt
-        failures = {"fail": (State.FAILED, "failed", session), "cancelled": (State.CANCELLED, "cancelled", session),
+        failures = {"output_limit": (State.FAILED, "output_limit", session),
+                    "fail": (State.FAILED, "failed", session), "cancelled": (State.CANCELLED, "cancelled", session),
                     "timeout": (State.TIMED_OUT, "timed_out", None), "stalled": (State.TIMED_OUT, "stalled", session)}
         if session and action != "timeout":
             self.log("session", label, n, job.base, session=session)
@@ -185,6 +186,8 @@ class FakeWorkers:
         session = f"ses-review-{n}"
         common = dict(role="review", phase="review")
         self.log("turn.start", "review", 1, job.base, **common)
+        if action == "kill-nosession":
+            raise KeyboardInterrupt
         self.log("session", "review", 1, job.base, session=session, **common)
         if action == "kill":
             raise KeyboardInterrupt
@@ -205,6 +208,7 @@ class Env:
         self.native = ({"server": "http://127.0.0.1:4096", "opencode_version": "2.6.4", "tld_version": "2.1.0",
                         "assets_version": "2.1.0", "worktree_root": str(self.wt)} if native else None)
         self.record_changes, self.gates, self.on_gate, self.impl = {}, [], None, None
+        self.evidence, self.deny = [], set()
         record = load_approved(self.project, self.root, self.ident, BRANCH)
         binding = record["binding"]
         _, profile = context(self.project, BRANCH, binding["spec"], binding["sysml"])
@@ -213,9 +217,10 @@ class Env:
 
     def confirm(self, gate, evidence):
         self.gates.append(gate)
+        self.evidence.append((gate, evidence))
         if self.on_gate:
             self.on_gate(gate)
-        return True
+        return gate not in self.deny
 
     def run(self, *, resume=False, native="same", parallelism=1):
         record = {**load_approved(self.project, self.root, self.ident, BRANCH), **self.record_changes}
@@ -364,6 +369,7 @@ def test_failed_attempt_keeps_evidence(env):
 
 @pytest.mark.parametrize("outcome, action, session", [("cancelled", "cancelled", "ses-example-1"),
                                                        ("timed_out", "timeout", None),
+                                                       ("output_limit", "output_limit", "ses-example-1"),
                                                        ("stalled", "stalled", "ses-example-1")])
 def test_cancelled_attempt_session_listed_as_orphan(env, outcome, action, session):
     env.workers.script["example"] = [action]
@@ -371,7 +377,8 @@ def test_cancelled_attempt_session_listed_as_orphan(env, outcome, action, sessio
     ledger = env.ledger()
     assert ledger["state"] == "verified"
     assert ledger["orphan_sessions"] == [{"phase": "example", "attempt": 1, "label": "example-1", "session": session,
-                                          "title": f"tld-{env.ident}-example-1", "reason": outcome}]
+                                          "title": f"tld-{env.ident}-example-1", "reason": outcome,
+                                          "outcome": outcome, "worktree": str(env.worktree("example-1"))}]
     assert ledger["phases"]["example"]["attempts"][0]["outcome"] == outcome
 
 
@@ -642,7 +649,8 @@ def test_resume_abandons_and_continues(env):
     assert second["worktree"] != first["worktree"] and second["title"] != first["title"]
     assert [row for row in ledger["orphan_sessions"] if row["label"] == "parallel-1"] == [
         {"phase": "parallel", "attempt": 1, "label": "parallel-1", "session": "ses-parallel-1",
-         "title": f"tld-{env.ident}-parallel-1", "reason": "abandoned"}]
+         "title": f"tld-{env.ident}-parallel-1", "reason": "abandoned", "outcome": "abandoned",
+         "worktree": str(env.worktree("parallel-1"))}]
     assert ledger["state"] == "verified" and ledger["resumes"] == 1 and tree_digest(old) == digest
     events = [(row["event"], row["task"]) for row in env.journal()]
     assert ("attempt.abandoned", "parallel-1") in events and ("resume", "resume") in events
@@ -661,11 +669,12 @@ def test_resume_orphans_from_journal(env, with_session):
     orphan = [row for row in env.ledger()["orphan_sessions"] if row["label"] == "example-1"]
     assert orphan == [{"phase": "example", "attempt": 1, "label": "example-1",
                        "session": "ses-example-1" if with_session else None,
-                       "title": f"tld-{env.ident}-example-1", "reason": "abandoned"}]
+                       "title": f"tld-{env.ident}-example-1", "reason": "abandoned", "outcome": "abandoned",
+                       "worktree": str(env.worktree("example-1"))}]
     assert env.ledger()["state"] == "verified"
 
 
-@pytest.mark.parametrize("outcome", ["failed", "rejected_scope"])
+@pytest.mark.parametrize("outcome", ["rejected_scope", "rejected_invariants", "completed"])
 def test_resume_does_not_orphan_ended_failed_turns(env, outcome):
     env.workers.script["example"] = ["kill"]
     env.interrupted()
@@ -827,3 +836,88 @@ def test_attempt_budget_needs_human(env):
         with pytest.raises(HumanRequired, match="phase example used 4 attempts"):
             controller._start(controller.phases[0], "task", ledger["head"])
     assert env.snapshot() == before and len(env.attempts("example")) == 4
+
+
+RECOVERY = "orphan session recovery"
+
+
+def test_resume_stops_at_recovery_gate_for_output_limit_turn(env):
+    """C2: a turn killed at the output cap may still run: resume names it and does not retry until a human confirms."""
+    env.workers.script["example"] = ["output_limit", "ok"]
+    env.workers.script["parallel"] = ["ctrlc"]
+    env.interrupted()
+    ledger = env.ledger()
+    assert [(row["label"], row["session"], row["outcome"], row["worktree"]) for row in ledger["orphan_sessions"]] == [
+        ("example-1", "ses-example-1", "output_limit", str(env.worktree("example-1")))]
+    assert [row["outcome"] for row in env.journal() if row["event"] == "turn.end"] == ["output_limit", "completed",
+                                                                                         "cancelled"]
+    env.deny = {RECOVERY}
+    before = env.snapshot()
+    with pytest.raises(HumanRequired) as caught:
+        env.run(resume=True)
+    message = str(caught.value)
+    for name in ("example-1", "ses-example-1", str(env.worktree("example-1")), "output_limit", "parallel-1",
+                 "cancelled", str(env.worktree("parallel-1"))):
+        assert name in message
+    assert env.snapshot() == before and not [row for row in env.journal() if row["event"] == "resume"]
+    assert env.gates[-1] == RECOVERY
+    env.deny = set()
+    env.run(resume=True)
+    ledger = env.ledger()
+    assert ledger["state"] == "verified" and ledger["resumes"] == 1
+    assert len(ledger["acknowledged_turns"]) == 2
+    row = next(row for row in ledger["human"] if row["gate"] == RECOVERY)
+    assert row["confirmed"] is True and row["evidence"]["turns"][0]["session"] == "ses-example-1"
+    rows = {row["label"]: row for row in ledger["orphan_sessions"]}
+    assert rows["example-1"]["outcome"] == "output_limit" and rows["parallel-1"]["worktree"] == str(env.worktree("parallel-1"))
+
+
+def test_resume_recovery_gate_asks_only_about_new_turns(env):
+    env.workers.script["parallel"] = ["ctrlc", "ctrlc"]
+    env.interrupted()
+    with pytest.raises(KeyboardInterrupt):
+        env.run(resume=True)
+    asked = [evidence for gate, evidence in env.evidence if gate == RECOVERY]
+    assert [row["label"] for row in asked[0]["turns"]] == ["parallel-1"]
+    env.run(resume=True)
+    asked = [evidence for gate, evidence in env.evidence if gate == RECOVERY]
+    assert [row["label"] for row in asked[1]["turns"]] == ["parallel-2"]
+    assert env.ledger()["state"] == "verified"
+
+
+@pytest.mark.parametrize("action, outcome", [("timeout", "timed_out"), ("stalled", "stalled"),
+                                              ("cancelled", "cancelled")])
+def test_resume_does_not_retry_unacknowledged_killed_turn(env, action, outcome):
+    env.workers.script["example"] = [action]
+    env.workers.script["parallel"] = ["ctrlc"]
+    env.interrupted()
+    env.deny = {RECOVERY}
+    before = env.snapshot()
+    with pytest.raises(HumanRequired, match=outcome):
+        env.run(resume=True)
+    assert env.snapshot() == before
+
+
+def test_resume_gate_lists_killed_review_without_a_session(env):
+    env.workers.reviews = ["kill-nosession"]
+    env.interrupted()
+    env.deny = {RECOVERY}
+    with pytest.raises(HumanRequired, match="review session unknown worktree none outcome interrupted"):
+        env.run(resume=True)
+    env.deny = set()
+    env.run(resume=True)
+    rows = [row for row in env.ledger()["orphan_sessions"] if row["label"] == "review"]
+    assert [(row["session"], row["outcome"], row["reason"]) for row in rows] == [(None, "interrupted", "interrupted")]
+
+
+@pytest.mark.parametrize("outcome", ["failed", "session_missing"])
+def test_resume_gates_a_turn_whose_client_died_or_gave_no_session(env, outcome):
+    """C2 review: a dead client or a missing session id says nothing about the server's turn."""
+    env.workers.script["example"] = ["kill"]
+    env.interrupted()
+    base = env.attempts("example")[0]["base"]
+    env.workers.log("session", "example-1", 1, base, session="ses-side")
+    env.workers.log("turn.end", "example-1", 1, base, session="ses-side", outcome=outcome)
+    env.deny = {RECOVERY}
+    with pytest.raises(HumanRequired, match=f"ses-side .* outcome {outcome}"):
+        env.run(resume=True)

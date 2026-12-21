@@ -25,6 +25,9 @@ LABEL = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 START_GATES = ("manual-before", "post-integration commands")
 
 
+RECOVERY_GATE = "orphan session recovery"
+
+
 class HumanRequired(Blocked):
     """Continue only after a human has resolved a policy gate."""
 
@@ -307,7 +310,53 @@ class Implementation:
                and (adopt is None or attempt is not adopt[1])
                for row in data["phases"].values() for attempt in row["attempts"]):
             raise Blocked("an interrupted final repair needs a human decision")
-        return {"inventory": inventory, "adopt": adopt}
+        recovery = self._possibly_active(native_config.read(self._journal_path()))
+        if recovery:
+            evidence = {"approval": self.record["digest"], "turns": [
+                {key: row[key] for key in ("label", "session", "worktree", "outcome", "title")} for row in recovery]}
+            if self.confirm(RECOVERY_GATE, evidence) is not True:
+                named = "; ".join(f"{row['label']} session {row['session'] or 'unknown'} "
+                                  f"worktree {row['worktree'] or 'none'} outcome {row['outcome']}" for row in recovery)
+                raise HumanRequired(f"a previous turn may still be active on the OpenCode server ({named}): find it "
+                                    "by title, stop or accept it as the guide says, then resume and confirm "
+                                    f"{RECOVERY_GATE}")
+        return {"inventory": inventory, "adopt": adopt, "recovery": recovery}
+
+    @staticmethod
+    def _turns(journal):
+        """Every native turn of the journal in order: its key, session, closing outcome (`None` while open)."""
+        turns, open_ = [], {}
+        for index, record in enumerate(journal):
+            key = (record["task"], record["attempt"])
+            if record["event"] == "turn.start":
+                open_[key] = {"index": index, "label": record["task"], "attempt": record["attempt"],
+                              "session": None, "outcome": None, "ended": False}
+                turns.append(open_[key])
+            elif record["event"] in ("session", "turn.end") and key in open_:
+                turn = open_[key]
+                turn["session"] = record.get("session") or turn["session"]
+                if record["event"] == "turn.end":
+                    turn.update(outcome=record.get("outcome"), ended=True)
+                    del open_[key]
+        return turns
+
+    def _possibly_active(self, journal):
+        """Turns that were killed, lost or unconfirmed and are not yet acknowledged by a human."""
+        data = self.ledger.data
+        acknowledged = set(data.get("acknowledged_turns", ()))
+        attempts = {attempt.get("label"): (pid, attempt) for pid, row in data["phases"].items()
+                    for attempt in row["attempts"] if attempt.get("label")}
+        rows = []
+        for turn in self._turns(journal):
+            if turn["ended"] and turn["outcome"] not in native_config.POSSIBLY_ACTIVE:
+                continue  # a rejected or completed turn had finished: nothing is running
+            if turn["index"] in acknowledged:
+                continue
+            pid, attempt = attempts.get(turn["label"], (None, {}))
+            rows.append({"turn": turn["index"], "phase": pid, "attempt": turn["attempt"], "label": turn["label"],
+                         "session": turn["session"], "title": attempt.get("title"),
+                         "worktree": attempt.get("worktree"), "outcome": turn["outcome"] or "interrupted"})
+        return rows
 
     def _adoptable(self, pid, attempt, integration, head):
         result = attempt.get("result")
@@ -367,6 +416,13 @@ class Implementation:
             adopted.update(state="integrated", adopted_integration=adopted["integration"])
             data["phases"][pid].update(state="integrated", integration=adopted["integration"])
             data["head"] = adopted["integration"]
+        data["acknowledged_turns"] = sorted({*data.get("acknowledged_turns", ()),
+                                             *(row["turn"] for row in plan["recovery"])})
+        if plan["recovery"]:
+            data.setdefault("human", []).append(
+                {"gate": RECOVERY_GATE, "confirmed": True,
+                 "evidence": {"turns": [{key: row[key] for key in ("label", "session", "worktree", "outcome")}
+                                        for row in plan["recovery"]]}})
         abandoned = []
         for pid, row in data["phases"].items():
             for attempt in row["attempts"]:
@@ -386,7 +442,8 @@ class Implementation:
                 if running and label and not any(row["label"] == label for row in data["orphan_sessions"]):
                     data["orphan_sessions"].append({"phase": pid, "attempt": number, "label": label,
                                                     "session": session, "title": attempt.get("title"),
-                                                    "reason": "abandoned"})
+                                                    "reason": "abandoned", "outcome": "abandoned",
+                                                    "worktree": attempt.get("worktree")})
                 if label:
                     abandoned.append((label, number, session, attempt["base"]))
         for index, record in enumerate(journal):
@@ -395,12 +452,19 @@ class Implementation:
             ended = next((later for later in journal[index + 1:]
                           if later["event"] == "turn.end" and later["task"] == record["task"]
                           and later["attempt"] == record["attempt"]), None)
-            # a turn that ended failed or rejected left no running session; only cancel, timeout and stall can
-            if (ended is not None and ended.get("outcome") not in ("cancelled", "timed_out", "stalled")) or any(
+            # a turn that ended rejected or completed left no running session; a killed, lost or unconfirmed one may have
+            if (ended is not None and ended.get("outcome") not in native_config.POSSIBLY_ACTIVE) or any(
                     row["session"] == record["session"] for row in data["orphan_sessions"]):
                 continue
             data["orphan_sessions"].append({"phase": None, "attempt": record["attempt"], "label": record["task"],
-                                            "session": record["session"], "title": None, "reason": "interrupted"})
+                                            "session": record["session"], "title": None, "reason": "interrupted",
+                                            "outcome": ended["outcome"] if ended else "interrupted", "worktree": None})
+        for row in plan["recovery"]:  # a gated turn with no session id is still listed, to be found by its title
+            if not any(entry["label"] == row["label"] and entry["attempt"] == row["attempt"]
+                       for entry in data["orphan_sessions"]):
+                data["orphan_sessions"].append({key: row[key] for key in ("phase", "attempt", "label", "session",
+                                                                          "title", "outcome", "worktree")}
+                                               | {"reason": "interrupted"})
         done = {pid for pid, row in data["phases"].items()
                 if row.get("integration") or any(attempt["state"] == "integrated" for attempt in row["attempts"])}
         for pid, row in data["phases"].items():
@@ -487,10 +551,11 @@ class Implementation:
             for row in self.ledger.data["worktrees"]:
                 if row.get("phase") == phase.id and row.get("attempt") == attempt["number"]:
                     row["state"] = "used"
-            if result.outcome in ("cancelled", "timed_out", "stalled"):
+            if result.outcome in native_config.POSSIBLY_ACTIVE:
                 self.ledger.data["orphan_sessions"].append(
                     {"phase": phase.id, "attempt": attempt["number"], "label": attempt["label"],
-                     "session": result.session, "title": attempt["title"], "reason": result.outcome})
+                     "session": result.session, "title": attempt["title"], "reason": result.outcome,
+                     "outcome": result.outcome, "worktree": result.workspace})
         attempt["deviations"] = [line.partition(":")[2].strip() for line in result.report.splitlines()
                                  if line.startswith("Deviations:") and line.partition(":")[2].strip().lower()
                                  not in ("", "none", "none.")]

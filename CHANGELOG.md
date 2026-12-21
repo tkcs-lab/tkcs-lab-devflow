@@ -5,6 +5,14 @@ entry of the released version at the top of the GitHub release, above the list o
 
 ## [Unreleased]
 
+### Fixed
+
+- A native OpenCode turn is accepted only when the process exits 0, the output ends with `step_finish` of reason `stop` and the server export reports `succeeded`; an unfinished or truncated turn is `incomplete` and yields no proposal.
+
+- A native turn killed at the output cap (or left incomplete or unconfirmed) is recorded as a possibly active session with its session, worktree and outcome, and `--resume` stops at the `orphan session recovery` gate instead of retrying silently.
+
+- The native shared-state comparison hashes the contents of the Git config, exclude, attributes and hooks instead of hook names and sizes, and never reads through a symlink; it remains a detective consistency check, not isolation.
+
 ### Added
 
 - A native OpenCode runtime for `implement.py` (`--runtime native`, `--native-config`, `--resume`): linked worktrees, the persistent server with the local model, recorded and confirmed sessions, scratch-copy verification and recovery of an interrupted run; the `tld-implementer` agent asset; and the operator guide `docs/guides/opencode-native-run.md` (issue 143).

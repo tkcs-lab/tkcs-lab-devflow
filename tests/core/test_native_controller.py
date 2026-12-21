@@ -55,6 +55,8 @@ if sys.argv[1] == "session":
         sys.stderr.write("Session not found\n")
         sys.exit(1)
     export["info"]["location"]["directory"] = os.getcwd()
+    if "noexportoutcome" in flags:
+        del export["info"]["outcome"]
     json.dump(export, sys.stdout)
     sys.exit(0)
 
@@ -83,6 +85,21 @@ def ready():
 
 if "fail0" in flags:
     sys.exit(1)
+if "exit3" in flags:
+    out("".join(lines))
+    sys.exit(3)
+if "started" in flags:  # the shape of the captured cancelled run: one step_start, then the client exits 0
+    out(lines[0])
+    sys.exit(0)
+if "toolcalls" in flags:  # an intermediate step finished (`tool-calls`), the stream stops there
+    out("".join(lines[:3]))
+    sys.exit(0)
+if "truncated" in flags:  # the final `step_finish` line is missing
+    out("".join(lines[:-1]))
+    sys.exit(0)
+if "partialline" in flags:  # the last line is cut in the middle
+    out("".join(lines[:-1]) + lines[-1][:40])
+    sys.exit(0)
 if "first_sleep" in flags:
     out(lines[0])
     ready()
@@ -105,6 +122,7 @@ if "report" in flags:
     out(lines[0])
     out(json.dumps({"type": "text", "sessionID": SID, "part": {"type": "text", "sessionID": SID, "text": text}})
         + "\n")
+    out(lines[-1])
     sys.exit(0)
 out("".join(lines))
 '''
@@ -321,6 +339,7 @@ def test_native_cancel_marks_orphan(env):
 
 def test_native_missing_session(env):
     result = run_one(env, "edit+nosession", env.job("p1-1"))
+    assert {"session_missing", "failed"} <= set(native_config.POSSIBLY_ACTIVE)
     assert result.outcome == "session_missing" and result.session is None and result.commit is None
     assert result.exit.reason == "no session identifier in the run output"
     assert Path(result.workspace).is_dir()
@@ -333,6 +352,46 @@ def test_native_unconfirmed_session(env):
     assert result.exit.reason == "the server did not confirm the session"
     assert Path(result.workspace).is_dir()
     assert env.events() == ["worktree", "turn.start", "session", "turn.end"]
+
+
+# C1: an unsuccessful or incomplete turn never becomes a proposal, even with exit 0, a session and changed files.
+# Only event shapes of the captured OpenCode 2.6.4 streams are used (docs/plans/143/evidence): the stream of a
+# finished turn ends with `step_finish`/`stop`; the cancelled run ended after one `step_start`.
+@pytest.mark.parametrize("mode", ["edit+started", "edit+toolcalls", "edit+truncated", "edit+partialline"])
+def test_native_incomplete_turn_is_not_a_proposal(env, mode):
+    result = run_one(env, mode, env.job("p1-1"))
+    typed = "session_invalid" if mode.endswith("partialline") else "incomplete"  # a cut line is malformed output
+    assert result.outcome == typed and result.session == SESSION
+    assert result.commit is None and result.changes == () and result.report == ""
+    assert result.exit.state == State.FAILED
+    assert result.exit.reason == ("malformed OpenCode run output" if typed == "session_invalid"
+                                  else "the turn did not end with a stop step")
+    assert Path(result.workspace).is_dir() and not (env.state / "evidence").exists()
+    assert env.journal()[-1]["outcome"] == typed and env.journal()[-1]["session"] == SESSION
+
+
+def test_native_incomplete_review_turn_has_no_report(env):
+    result = run_one(env, "toolcalls", env.review())
+    assert result.outcome == "incomplete" and result.report == "" and result.exit.state == State.FAILED
+
+
+def test_native_nonzero_exit_after_a_full_stream_is_not_a_proposal(env):
+    result = run_one(env, "edit+exit3", env.job("p1-1"))
+    assert result.outcome == "failed" and result.commit is None and result.exit.code == 3
+    assert result.exit.state == State.FAILED
+
+
+def test_native_export_without_a_succeeded_outcome_is_not_confirmed(env):
+    result = run_one(env, "edit+noexportoutcome", env.job("p1-1"))
+    assert result.outcome == "session_invalid" and result.commit is None
+    assert result.exit.reason == "the server did not confirm the session"
+
+
+def test_decode_marks_only_a_stop_step_as_complete():
+    lines = FIXTURE.read_text().splitlines(True)
+    assert opencode_run.decode("".join(lines).encode()).complete
+    for cut in (1, 2, 3, 4, 5):
+        assert not opencode_run.decode("".join(lines[:cut]).encode()).complete
 
 
 def test_native_cancel_keeps_partial_session(env):
@@ -381,6 +440,8 @@ def test_native_ctrl_c_journals_cancelled(env):
     ("edit_out+first_fail", {}, "failed"),
     ("edit_out+nosession", {}, "session_missing"),
     ("edit_out+exportfail", {}, "session_invalid"),
+    ("edit_out+toolcalls", {}, "incomplete"),
+    ("edit_out+exit3", {}, "failed"),
     ("edit_out+commit+stream", {}, "rejected_invariants"),
     ("edit_out+stream", {}, "rejected_scope"),
     ("edit+stream", {}, "completed"),
@@ -504,6 +565,16 @@ def test_native_turn_stream_over_one_mib_completes(env):
     result = run_one(env, "big", env.review())
     assert result.outcome == "completed" and result.session == SESSION
     assert len(result.exit.stdout) > 2 * 1024 * 1024
+
+
+def test_native_output_limit_is_an_orphan_candidate_with_its_session(env):
+    result = run_one(env, "edit+big", env.job("p1-1"), output_bytes=256 * 1024)
+    assert result.outcome == "output_limit" and result.commit is None and result.session == SESSION
+    assert result.exit.state == State.FAILED and result.exit.reason == "worker output exceeded its byte limit"
+    assert "output_limit" in native_config.POSSIBLY_ACTIVE and Path(result.workspace).is_dir()
+    rows = env.journal()
+    assert [row["event"] for row in rows] == ["worktree", "turn.start", "session", "turn.end"]
+    assert rows[-1]["outcome"] == "output_limit" and rows[-1]["session"] == SESSION
 
 
 DENIED = ["git commit -am x", "git push origin HEAD", "git stash pop", "git checkout main", "git config core.x y",

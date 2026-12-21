@@ -195,6 +195,10 @@ The implement entry SHALL accept `--resume` for a native run whose controller st
 - **WHEN** a run ended with a human-required stop, a failed gate or a bounded final-review stop
 - **THEN** the resume refuses and names the reason
 
+#### Scenario: A resume stops at a recovery gate for a turn that may still be active
+- **WHEN** a native run is resumed and an earlier turn ended cancelled, timed out, stalled, at the output cap, incomplete or unconfirmed, or has no recorded end
+- **THEN** the resume asks the operator to confirm the turn by session, worktree and outcome before it changes anything, refuses without that confirmation, and records the confirmation so that only newer turns are asked about later
+
 ### Requirement: Native execution evidence
 For every native attempt the controller SHALL record in the ledger the attempt number, the base commit, the worktree path, the session identifier when one was observed, a typed outcome, the unexpected files and the orphaned sessions, and SHALL append the same correlation facts to an append-only journal beside the ledger before each state change. It SHALL never remove a failed, stale or abandoned worktree.
 

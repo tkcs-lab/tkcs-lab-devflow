@@ -98,6 +98,17 @@ The controller SHALL take the session identifier of each native turn from the ru
 - **WHEN** a native turn ends without a session identifier, or the server does not confirm it
 - **THEN** the attempt fails, no proposal is created, and the worktree and any identifier seen are kept
 
+### Requirement: Native turn completion
+The controller SHALL treat a native turn as successful only when the process exited with code 0, the run output ends with a `step_finish` event whose reason is `stop`, and the server's export of the session reports the outcome `succeeded`. Any other turn (a non-zero exit, an output that stops earlier, a truncated stream, or an export without that outcome) SHALL fail the attempt, SHALL NOT yield a proposal or a report, and SHALL keep the worktree and any session identifier seen.
+
+#### Scenario: A stream that stops early is not a proposal
+- **WHEN** a native turn exits with code 0 and changed files but its output does not end with a `step_finish` event of reason `stop`
+- **THEN** the attempt fails with the outcome `incomplete` and no proposal is created
+
+#### Scenario: A session the server does not report as succeeded is not a proposal
+- **WHEN** the export of the session does not report the outcome `succeeded`
+- **THEN** the attempt fails with the outcome `session_invalid` and no proposal is created
+
 ### Requirement: Native proposal from files, not from the worker's index
 The controller SHALL build a native proposal only from files it reads itself in the worktree, using a controller-owned temporary index equal to the base tree, and SHALL NOT let the worker's own Git index decide which paths are proposed. It SHALL capture the worker's index view first, for evidence only.
 
@@ -121,11 +132,15 @@ The controller SHALL propose only regular text files inside the phase's literal 
 - **THEN** they are listed in the attempt record, a cache directory counts as one entry, they are never proposed and are never deleted
 
 ### Requirement: Native shared-state comparison
-The controller SHALL reject an attempt when the worktree is not the detached base commit or when the shared repository configuration, exclude or attributes file, or hooks changed, SHALL NOT reject it for an unrelated branch, remote-tracking ref or tag, and SHALL NOT claim to detect a change reverted between two checks.
+The controller SHALL reject an attempt when the worktree is not the detached base commit or when the shared repository configuration, exclude or attributes file, or hooks changed (judged by content digests of regular files, with a symlink recorded by its target and never followed; a detective consistency check, not isolation), SHALL NOT reject it for an unrelated branch, remote-tracking ref or tag, and SHALL NOT claim to detect a change reverted between two checks.
 
 #### Scenario: A moved commit or changed shared Git state is rejected
 - **WHEN** a worker commits, switches branch, or changes the shared Git configuration, the exclude or attributes file or a hook
 - **THEN** the attempt is rejected with an invariants reason and the worktree is kept
+
+#### Scenario: A same-size content change of a hook is rejected
+- **WHEN** a worker rewrites a hook with different bytes of the same size
+- **THEN** the attempt is rejected with an invariants reason
 
 #### Scenario: An unrelated ref change is not a failure
 - **WHEN** an unrelated local branch, remote-tracking ref or tag changes during a turn

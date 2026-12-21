@@ -28,6 +28,7 @@ class SessionInvalid(Blocked):
 class Decoded:
     session: str
     text: str
+    complete: bool = False
 
 
 def argv(config, *, model, agent, title, prompt, cwd, session=None) -> list[str]:
@@ -53,7 +54,7 @@ def decode(stdout: bytes) -> Decoded:
         lines = stdout.decode("utf-8").splitlines()
     except UnicodeDecodeError:
         raise _malformed() from None
-    session, text = None, []
+    session, text, last = None, [], None
     for line in lines:
         if not line.strip():
             continue
@@ -72,13 +73,24 @@ def decode(stdout: bytes) -> Decoded:
             if not isinstance(found, str) or not SESSION_ID.fullmatch(found) or (session is not None and found != session):
                 raise _malformed()
             session = found
+        last = event
         if event.get("type") == "text" and part is not None:
             if not isinstance(part.get("text"), str):
                 raise _malformed()
             text.append(part["text"])
     if session is None:
         raise SessionMissing("no session identifier in the run output")
-    return Decoded(session, "".join(text))
+    return Decoded(session, "".join(text), _finished(last))
+
+
+def _finished(last) -> bool:
+    """A turn is complete only when the stream ends with a `step_finish` whose reason is `stop`.
+
+    The captured OpenCode 2.6.4 streams (docs/plans/143/evidence) end a finished turn this way, and an intermediate
+    step ends with `tool-calls`. A cancelled client left `step_start` as its last line. No error event was captured, so
+    none is decoded here: a stream that does not end in `step_finish`/`stop` is incomplete, whatever it holds."""
+    part = last.get("part") if last else None
+    return bool(last) and last.get("type") == "step_finish" and isinstance(part, dict) and part.get("reason") == "stop"
 
 
 def confirm(config, session, *, cwd, env):
@@ -97,6 +109,8 @@ def confirm(config, session, *, cwd, env):
         raise invalid from None
     info = data.get("info") if isinstance(data, dict) else None
     if not isinstance(info, dict) or info.get("id") != session:
+        raise invalid
+    if info.get("outcome") != "succeeded":  # the captured export of a completed turn reads `succeeded`
         raise invalid
     location = info.get("location")
     directory = location.get("directory") if isinstance(location, dict) else None

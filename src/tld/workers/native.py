@@ -178,7 +178,8 @@ class NativeController(Controller):
             at.typed = "stalled" if outcome.reason == "no output for the stall limit" else "timed_out"
             return outcome
         if outcome.state != State.COMPLETED:
-            at.typed = "failed"
+            # the client was killed at the output cap: the server may still be running the turn
+            at.typed = "output_limit" if outcome.reason == process.OUTPUT_LIMIT else "failed"
             return outcome
         if run.cancel.is_set():
             return outcome
@@ -193,6 +194,10 @@ class NativeController(Controller):
         if at.session is None:
             at.session = decoded.session
             self._log(job, "session", session=at.session)
+        if not decoded.complete:
+            # exit 0 with no closing `step_finish`/`stop`: a truncated or unfinished turn is never a proposal
+            at.typed = "incomplete"
+            return replace(outcome, state=State.FAILED, reason="the turn did not end with a stop step")
         try:
             opencode_run.confirm(config, decoded.session, cwd=cwd, env=env)
         except (Blocked, subprocess.SubprocessError) as error:

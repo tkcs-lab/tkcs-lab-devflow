@@ -94,6 +94,7 @@ else:
     text = "The change is ready."
 out(lines[0])
 out(json.dumps({"type": "text", "sessionID": SID, "part": {"type": "text", "sessionID": SID, "text": text}}) + "\n")
+out(lines[-1])
 '''
 
 
