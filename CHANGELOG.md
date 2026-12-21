@@ -5,6 +5,8 @@ entry of the released version at the top of the GitHub release, above the list o
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-21
+
 ### Added
 
 - `tld install opencode apply|check|remove` installs namespaced tld skills, agents and commands in an OpenCode configuration directory, with a manifest, collision refusal, a writer lock, interrupted-apply recovery and a Docker deployment runbook; the wheel now ships the playbooks, role cards, checklists and stack guides; `check` accepts administrator-owned folders that are not writable by group or others, so `coder` can check a read-only mount, while `apply` and `remove` still require the running user to own them (#133).
