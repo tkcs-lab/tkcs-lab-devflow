@@ -15,7 +15,8 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p3-stall
 
-- pending
+- worker: none
+- review: none
 
 ## p4-implementer-agent
 
