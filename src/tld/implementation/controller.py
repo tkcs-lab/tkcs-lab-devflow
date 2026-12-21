@@ -349,7 +349,7 @@ class Implementation:
         rows = []
         for turn in self._turns(journal):
             if turn["ended"] and turn["outcome"] not in native_config.POSSIBLY_ACTIVE:
-                continue  # a turn that ended failed, rejected or completed left nothing running
+                continue  # a rejected or completed turn had finished: nothing is running
             if turn["index"] in acknowledged:
                 continue
             pid, attempt = attempts.get(turn["label"], (None, {}))
@@ -452,7 +452,7 @@ class Implementation:
             ended = next((later for later in journal[index + 1:]
                           if later["event"] == "turn.end" and later["task"] == record["task"]
                           and later["attempt"] == record["attempt"]), None)
-            # a turn that ended failed or rejected left no running session; a killed, lost or unconfirmed one may have
+            # a turn that ended rejected or completed left no running session; a killed, lost or unconfirmed one may have
             if (ended is not None and ended.get("outcome") not in native_config.POSSIBLY_ACTIVE) or any(
                     row["session"] == record["session"] for row in data["orphan_sessions"]):
                 continue

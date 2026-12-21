@@ -674,7 +674,7 @@ def test_resume_orphans_from_journal(env, with_session):
     assert env.ledger()["state"] == "verified"
 
 
-@pytest.mark.parametrize("outcome", ["failed", "rejected_scope"])
+@pytest.mark.parametrize("outcome", ["rejected_scope", "rejected_invariants", "completed"])
 def test_resume_does_not_orphan_ended_failed_turns(env, outcome):
     env.workers.script["example"] = ["kill"]
     env.interrupted()
@@ -908,3 +908,16 @@ def test_resume_gate_lists_killed_review_without_a_session(env):
     env.run(resume=True)
     rows = [row for row in env.ledger()["orphan_sessions"] if row["label"] == "review"]
     assert [(row["session"], row["outcome"], row["reason"]) for row in rows] == [(None, "interrupted", "interrupted")]
+
+
+@pytest.mark.parametrize("outcome", ["failed", "session_missing"])
+def test_resume_gates_a_turn_whose_client_died_or_gave_no_session(env, outcome):
+    """C2 review: a dead client or a missing session id says nothing about the server's turn."""
+    env.workers.script["example"] = ["kill"]
+    env.interrupted()
+    base = env.attempts("example")[0]["base"]
+    env.workers.log("session", "example-1", 1, base, session="ses-side")
+    env.workers.log("turn.end", "example-1", 1, base, session="ses-side", outcome=outcome)
+    env.deny = {RECOVERY}
+    with pytest.raises(HumanRequired, match=f"ses-side .* outcome {outcome}"):
+        env.run(resume=True)

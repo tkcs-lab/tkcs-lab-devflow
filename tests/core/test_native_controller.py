@@ -339,6 +339,7 @@ def test_native_cancel_marks_orphan(env):
 
 def test_native_missing_session(env):
     result = run_one(env, "edit+nosession", env.job("p1-1"))
+    assert {"session_missing", "failed"} <= set(native_config.POSSIBLY_ACTIVE)
     assert result.outcome == "session_missing" and result.session is None and result.commit is None
     assert result.exit.reason == "no session identifier in the run output"
     assert Path(result.workspace).is_dir()

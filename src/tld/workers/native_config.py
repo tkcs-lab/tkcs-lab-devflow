@@ -22,8 +22,10 @@ PATH_KEYS = ("executable", "worktree_root", "assets_dir")
 SECONDS_KEYS = ("deadline_seconds", "stall_seconds", "verify_seconds")
 
 # Typed turn outcomes after which the OpenCode server may still be running the turn: the controller killed or lost
-# the client (cancel, timeout, stall, output cap) or could not confirm what the turn did (incomplete, session_invalid).
-POSSIBLY_ACTIVE = ("cancelled", "timed_out", "stalled", "output_limit", "incomplete", "session_invalid")
+# the client (cancel, timeout, stall, output cap, a failed client exit) or could not confirm what the turn did
+# (incomplete, session_missing, session_invalid). A dead client says nothing about the server's turn.
+POSSIBLY_ACTIVE = ("cancelled", "timed_out", "stalled", "output_limit", "incomplete", "session_missing",
+                   "session_invalid", "failed")
 EVENTS = ("worktree", "turn.start", "session", "turn.end", "attempt.abandoned", "resume")
 ROLES = ("implement", "review", "role", "helper")
 JOURNAL_KEYS = ("v", "ts", "event", "run", "task", "attempt", "role", "session", "phase", "outcome",
