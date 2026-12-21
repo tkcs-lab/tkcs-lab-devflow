@@ -58,8 +58,10 @@ def test_install_assets_role_kinds_cover_roles():
 
 def test_install_assets_permissions_literal(built):
     agents = _agents(built)
-    assert len(agents) == 11
+    assert len(agents) == 12
     for role, (fm, _) in agents.items():
+        if role == "implementer":
+            continue
         perms = fm["permissions"]
         assert perms == LITERAL[assets.ROLE_KINDS[role]], role
         last_deny = max(i for i, p in enumerate(perms) if p["effect"] == "deny")
@@ -70,7 +72,7 @@ def test_install_assets_permissions_literal(built):
 
 def test_install_assets_review_agent_read_only(built):
     for role, (fm, _) in _agents(built).items():
-        if assets.ROLE_KINDS[role] != "review":
+        if role == "implementer" or assets.ROLE_KINDS[role] != "review":
             continue
         allows = [p for p in fm["permissions"] if p["effect"] == "allow"]
         assert len(allows) == len(assets.READ_ONLY_SHELL)
@@ -80,6 +82,8 @@ def test_install_assets_review_agent_read_only(built):
 
 def test_install_assets_edit_agent_asks(built):
     for role, (fm, _) in _agents(built).items():
+        if role == "implementer":
+            continue
         by = {p["action"]: p["effect"] for p in fm["permissions"] if p["resource"] == "*"}
         kind = assets.ROLE_KINDS[role]
         if kind == "edit":
@@ -90,6 +94,46 @@ def test_install_assets_edit_agent_asks(built):
             assert by["execute"] == "ask" and by["shell"] == "ask", role
         for a in ("subagent", "websearch", "webfetch"):
             assert by[a] == "deny", role
+
+
+IMPLEMENT_LITERAL = [
+    _p("edit", "allow"), _p("execute", "allow"), _p("shell", "allow"),
+    _p("subagent", "deny"), _p("websearch", "deny"), _p("webfetch", "deny"),
+] + [_p("shell", "deny", r) for r in (
+    "git commit *", "git push *", "git pull *", "git fetch *", "git stash *", "git checkout *",
+    "git switch *", "git reset *", "git clean *", "git rebase *", "git merge *", "git branch *",
+    "git tag *", "git config *", "git worktree *", "git restore *", "git remote *", "git update-ref *",
+)]
+
+
+def test_install_assets_implementer_template(built, tmp_path):
+    fm, body = _agents(built)["implementer"]
+    assert fm["permissions"] == IMPLEMENT_LITERAL
+    assert assets.permissions("implement") == IMPLEMENT_LITERAL
+    perms = fm["permissions"]
+    assert len([p for p in perms if p["effect"] == "deny" and p["resource"] != "*"]) == 18
+    last_allow = max(i for i, p in enumerate(perms) if p["effect"] == "allow")
+    assert all(i > last_allow for i, p in enumerate(perms) if p["resource"] != "*")
+    card = (ROOT / "adapters/opencode/assets/tld-implementer.agent.md").read_text()
+    lines = card.splitlines()
+    desc = next(x.strip() for x in lines[lines.index("# Role: implementer") + 1:] if x.strip())
+    assert fm["description"] == desc
+    assert body == card
+    assert assets.lint(built) == []
+    from tld.install import state, tree
+    target = tmp_path / "t"
+    target.mkdir()
+    tree.apply(target, built, "1.0.0")
+    assert state.check(target).problems == []
+    assert len([k for k in built if k.startswith("agents/")]) == 12
+
+
+def test_install_assets_implementer_lint_refuses_missing_deny(built):
+    text = built["agents/tld-implementer.md"].decode()
+    block = '  - action: shell\n    resource: "git tag *"\n    effect: deny\n'
+    assert block in text
+    probs = assets.lint({**built, "agents/tld-implementer.md": text.replace(block, "", 1).encode()})
+    assert any("permissions differ from the implement template" in p for p in probs)
 
 
 def test_install_assets_no_model_line(built):

@@ -57,6 +57,16 @@ def test_install_check_reports_problems(target):
     assert res.manifest["version"] == "1.0.0" and res.journal is None
 
 
+def test_install_check_reports_modified_implementer(tmp_path):
+    t = tmp_path / "t"
+    t.mkdir()
+    tree.apply(t, assets.build(), "1.0.0")
+    assert state.check(t).problems == []
+    path = t / "agents/tld-implementer.md"
+    path.write_text(path.read_text().replace("effect: allow", "effect: deny", 1))
+    assert ("agents/tld-implementer.md", "modified") in state.check(t).problems
+
+
 def test_install_check_leftover_and_unreadable(target):
     install(target)
     write_journal(target, journal_state(V1, "1.0.0"), journal_state(V2, "2.0.0"))
