@@ -43,7 +43,7 @@ The implement entry SHALL accept `--resume` for a native run whose controller st
 - **THEN** the resume refuses and names the reason
 
 ### Requirement: Native execution evidence
-For every native attempt the controller SHALL record in the ledger the attempt number, the base commit, the worktree path, the session identifier when one was observed, a typed outcome, the unexpected files and the orphaned sessions, and SHALL append the same correlation facts to an append-only journal beside the ledger before each state change. It SHALL never remove a failed, stale or abandoned worktree.
+For every native attempt the controller SHALL record in the ledger the attempt number, the base commit, the worktree path, the session identifier when one was observed, a typed outcome, the unexpected files and the orphaned sessions, and SHALL append the same correlation facts to an append-only journal beside the ledger before each state change. It SHALL never remove a failed, stale or abandoned worktree. The session title on the server SHALL start with `tld-<run id>-<label>` so an orphaned session can be found by that prefix even when its identifier was never recorded.
 
 #### Scenario: Evidence survives a failed attempt
 - **WHEN** a native attempt fails, times out or is rejected

@@ -22,6 +22,7 @@ Plans (`<n>/plan.md`) and `deviations.md` are kept history, transient and not li
 
 - [guides/opencode.md](guides/opencode.md) - install and verify the OpenCode foundation and run attended full planning with a local Bifrost route.
 - [guides/opencode-native-install.md](guides/opencode-native-install.md) - install, check, upgrade, roll back and remove the native tld assets in a Docker OpenCode deployment.
+- [guides/opencode-native-run.md](guides/opencode-native-run.md) - run an approved plan natively on the persistent OpenCode server (`--runtime native`): the synchronization gate, configuration, resume, evidence, orphan sessions, residual risks and probe packs A and B; read when running, resuming or accepting a native run.
 - [guides/opencode-quick.md](guides/opencode-quick.md) - run attended local quick with the trusted controller, sandbox contract and disposable-repository checks.
 - [guides/opencode-workers.md](guides/opencode-workers.md) - run bounded local workers, roles and verification with the pinned runtime and an administrator-provisioned sandbox.
 - [guides/opencode-implement.md](guides/opencode-implement.md) - execute an approved plan locally, inspect the ledger and recover publication or CI.

@@ -5,6 +5,10 @@ entry of the released version at the top of the GitHub release, above the list o
 
 ## [Unreleased]
 
+### Added
+
+- A native OpenCode runtime for `implement.py` (`--runtime native`, `--native-config`, `--resume`): linked worktrees, the persistent server with the local model, recorded and confirmed sessions, scratch-copy verification and recovery of an interrupted run; the `tld-implementer` agent asset; and the operator guide `docs/guides/opencode-native-run.md` (issue 143).
+
 ## [2.1.0] - 2026-12-21
 
 ### Added

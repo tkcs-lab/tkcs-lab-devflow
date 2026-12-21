@@ -67,7 +67,7 @@ The controller SHALL bound each native turn by a deadline and by a stall limit w
 - **THEN** the process group is stopped, the attempt is recorded as cancelled, and the session is listed as possibly still active on the server
 
 ### Requirement: Native verification in a scratch copy
-Under the native runtime the controller SHALL run each approved verification command exactly as listed, in a fresh scratch copy of the exact commit, in the approved directory, with a scrubbed environment, a deadline and an output limit, and SHALL accept it only when the command itself exits with the expected status. It SHALL document that this is not an operating-system sandbox.
+Under the native runtime the controller SHALL run each approved verification command exactly as listed, in a fresh scratch copy of the exact commit, in the approved directory, with a scrubbed environment, a deadline and an output limit, and SHALL accept it only when the command itself exits with the expected status. It SHALL limit only seconds and output bytes, so a descendant process that detaches with `setsid` can outlive a timeout, and it SHALL document that this is not an operating-system sandbox and does not block the network.
 
 #### Scenario: A verification command runs against the exact commit
 - **WHEN** the controller verifies a phase commit natively
