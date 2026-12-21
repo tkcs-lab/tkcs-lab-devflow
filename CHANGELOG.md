@@ -5,6 +5,10 @@ entry of the released version at the top of the GitHub release, above the list o
 
 ## [Unreleased]
 
+### Fixed
+
+- A native OpenCode turn is accepted only when the process exits 0, the output ends with `step_finish` of reason `stop` and the server export reports `succeeded`; an unfinished or truncated turn is `incomplete` and yields no proposal.
+
 ### Added
 
 - A native OpenCode runtime for `implement.py` (`--runtime native`, `--native-config`, `--resume`): linked worktrees, the persistent server with the local model, recorded and confirmed sessions, scratch-copy verification and recovery of an interrupted run; the `tld-implementer` agent asset; and the operator guide `docs/guides/opencode-native-run.md` (issue 143).

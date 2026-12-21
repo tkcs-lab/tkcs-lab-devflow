@@ -21,6 +21,9 @@ class State(StrEnum):
     TIMED_OUT = "timed_out"
 
 
+OUTPUT_LIMIT = "worker output exceeded its byte limit"
+
+
 @dataclass(frozen=True)
 class Limits:
     seconds: int = 300
@@ -103,7 +106,7 @@ def run(argv, home: Path, env, limits: Limits, cancel: Event, started, *, stall:
                         available = limits.log_bytes - sum(map(len, logs.values()))
                         logs[key.data].extend(chunk[:available])
                         if len(chunk) > available:
-                            state, reason = State.FAILED, "worker output exceeded its byte limit"
+                            state, reason = State.FAILED, OUTPUT_LIMIT
                             break
                     if state == State.FAILED:
                         break

@@ -137,7 +137,7 @@ A stale integration base is the existing `Conflict` and retry in a fresh worktre
 
 ## Evidence
 
-Ledger additions for a native run: `runtime: "native"`, `native` (server, OpenCode version, tld version, assets version, worktree root), `interrupted`, `resumes`, `orphan_sessions` (`{phase, attempt, label, session, title, reason}`; see the title table below for what `title` and `label` hold) and `worktrees[]` (`{phase, attempt, label, path, base, state, inventory}`, written at provisioning time before the worker starts). Each attempt carries `label`, `worktree`, `title`, `session` (`null` until known), `outcome`, `unexpected` (at most 100 `{path, size}`), `implementation` (the worker record: `worker`, `base`, `result` (the proposal commit or `null`), `exit`, `report`, `session`, `worktree`, `outcome`), `result` (the retained proposal commit, once there is one) and, after a resume, `abandoned`. There is no `evidence` or `commit` field on an attempt; evidence is the files under `<state>/evidence/`. Outcomes: `completed`, `failed`, `cancelled`, `timed_out`, `stalled`, `rejected_scope`, `rejected_invariants`, `session_missing`, `session_invalid`, `unavailable`.
+Ledger additions for a native run: `runtime: "native"`, `native` (server, OpenCode version, tld version, assets version, worktree root), `interrupted`, `resumes`, `orphan_sessions` (`{phase, attempt, label, session, title, reason}`; see the title table below for what `title` and `label` hold) and `worktrees[]` (`{phase, attempt, label, path, base, state, inventory}`, written at provisioning time before the worker starts). Each attempt carries `label`, `worktree`, `title`, `session` (`null` until known), `outcome`, `unexpected` (at most 100 `{path, size}`), `implementation` (the worker record: `worker`, `base`, `result` (the proposal commit or `null`), `exit`, `report`, `session`, `worktree`, `outcome`), `result` (the retained proposal commit, once there is one) and, after a resume, `abandoned`. There is no `evidence` or `commit` field on an attempt; evidence is the files under `<state>/evidence/`. Outcomes: `completed`, `failed`, `cancelled`, `timed_out`, `stalled`, `rejected_scope`, `rejected_invariants`, `session_missing`, `session_invalid`, `incomplete`, `output_limit`, `unavailable`.
 
 Session titles come in these forms (`<run>` is the approval id; `<seq>` counts every turn of the run from 1, so a title is never reused):
 
@@ -189,7 +189,8 @@ Output is `<id> TAB <title> TAB <date>`. Check with `session export <id> --serve
 | worker failure or non-zero exit | outcome `failed`, no proposal, worktree and session kept, one retry within the budget |
 | timeout or stall | process group killed, outcome `timed_out` or `stalled` |
 | cancellation, timeout, stall | session listed in `orphan_sessions` as possibly active |
-| missing or invalid session | outcome `session_missing` or `session_invalid`, no proposal |
+| missing or invalid session, or a session export that does not report `succeeded` | outcome `session_missing` or `session_invalid`, no proposal |
+| exit 0 but the output does not end with `step_finish` of reason `stop` (truncated, cancelled-looking or unfinished turn) | outcome `incomplete`, no proposal or report. A turn counts as finished only on that closing event, taken from the captured 2.6.4 streams; no `error` event was captured, so none is decoded |
 | unexpected termination of the controller | `--resume` (table above) |
 | out-of-scope change | `rejected_scope`, worktree kept |
 | moved commit, branch switch, or a change to the shared config, hooks, exclude or attributes file | `rejected_invariants`; an unrelated ref change is not a failure (recorded in `refs.txt`) |
