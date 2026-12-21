@@ -31,9 +31,14 @@ def _opencode(config):
     return actual
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # a redirect is an answer of the loopback server; it is never followed
+
+
 def _server(config):
     try:
-        urllib.request.build_opener(urllib.request.ProxyHandler({})).open(config.server, timeout=5).close()
+        urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect).open(config.server, timeout=5).close()
     except urllib.error.HTTPError:
         return  # any HTTP answer counts
     except (urllib.error.URLError, OSError, ValueError):

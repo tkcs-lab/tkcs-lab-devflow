@@ -144,18 +144,22 @@ def native_context(args, native_path, project, root, record, profile, confirm):
     """Load the native config and refuse an unusable installation or profile before any ledger exists."""
     config = native_config.load(native_path, project=project, state=root)
     facts = native_preflight.check(config, project)
-    scopes = None
-    if args.scopes is not None:
-        path = args.scopes.resolve(strict=True)
-        if path.is_relative_to(project) or path.is_relative_to(root):
-            raise Blocked("scopes must be provided outside the project and controller state")
-        scopes = json.loads(read_regular(path, local.MAX_CANDIDATE), object_pairs_hook=local.unique)
+    given = {}
+    for name in ("scopes", "openspec_package"):
+        value = getattr(args, name)
+        if value is not None:
+            path = value.resolve(strict=True)
+            if path.is_relative_to(project) or path.is_relative_to(root):
+                raise Blocked(f"{name} must be provided outside the project and controller state")
+            given[name] = path
+    scopes = (json.loads(read_regular(given["scopes"], local.MAX_CANDIDATE), object_pairs_hook=local.unique)
+              if "scopes" in given else None)
     # The approved plan, its derived scopes and the profile are only known here; the throwaway object reads nothing
     # else from the workers, so the real controller is built later exactly as for the legacy runtime.
     probe = Implementation(SimpleNamespace(repo=Repository(project, profile)), None, record, scopes, TOOLKIT, confirm,
-                           native=facts)
+                           package=given.get("openspec_package"), native=facts)
     native_preflight.roles(probe.profile, probe.phases, probe.plan_path, probe.deviations_path)
-    return config, facts
+    return config, facts, scopes
 
 
 def run(args, *, runtime_factory=OpenCode, remote_factory=GitHub, confirm=attended, native_factory=NativeController):
@@ -181,7 +185,7 @@ def run(args, *, runtime_factory=OpenCode, remote_factory=GitHub, confirm=attend
     def approved():
         return load_approved(project, root, args.approval, args.branch)
 
-    config = facts = None
+    config = facts = early = None
     if native and not (args.resume_ci or args.resume_publication):
         if not args.title:
             raise Blocked("execution requires --native-config and --title")
@@ -192,7 +196,7 @@ def run(args, *, runtime_factory=OpenCode, remote_factory=GitHub, confirm=attend
             raise Blocked("the approved plan no longer matches the trusted default")
         if resume and not (root / f"implement-{args.approval}" / "ledger.json").exists():
             raise Blocked("nothing to resume: no ledger for this approval")
-        config, facts = native_context(args, native_path, project, root, record, profile, confirm)
+        config, facts, early = native_context(args, native_path, project, root, record, profile, confirm)
     with Ledger.open(root, args.approval) as ledger:
         if args.resume_ci:
             # Once the PR is open, resuming may observe and request review of that
@@ -250,6 +254,8 @@ def run(args, *, runtime_factory=OpenCode, remote_factory=GitHub, confirm=attend
         if resume:
             if not ledger.data:
                 raise Blocked("nothing to resume: no ledger for this approval")
+            if ledger.data.get("approval", {}).get("digest") != record["digest"] or ledger.data.get("binding") != binding:
+                raise Blocked("the execution ledger does not match the approval")
         elif ledger.data:
             raise Blocked("this approval already has an execution ledger")
         if plan_file and not resume:
@@ -267,8 +273,9 @@ def run(args, *, runtime_factory=OpenCode, remote_factory=GitHub, confirm=attend
                 if path.is_relative_to(project) or path.is_relative_to(root):
                     raise Blocked(f"{name} must be provided outside the project and controller state")
                 paths[name] = path
-        scopes = (json.loads(read_regular(paths["scopes"], local.MAX_CANDIDATE), object_pairs_hook=local.unique)
-                  if "scopes" in paths else None)
+        scopes = early if native else (
+            json.loads(read_regular(paths["scopes"], local.MAX_CANDIDATE), object_pairs_hook=local.unique)
+            if "scopes" in paths else None)
         notes = template_notes(repo, binding["base"], paths.get("pr_template_notes"))
         # Read-only preflight makes the GitHub identity and destination failures
         # visible before starting workers. All remote writes happen in publish.

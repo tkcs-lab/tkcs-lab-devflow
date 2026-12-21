@@ -346,6 +346,50 @@ def test_preflight_server_down(nat, monkeypatch):
     nat.no_ledger()
 
 
+def test_preflight_does_not_follow_redirects(nat):
+    other = ThreadingHTTPServer(("127.0.0.1", 0), Quiet)
+    seen = []
+
+    class Redirect(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{other.server_address[1]}/")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    Quiet.do_GET, original = lambda self: seen.append(self.path) or self.send_error(200), Quiet.do_GET
+    try:
+        threading.Thread(target=other.serve_forever, daemon=True).start()
+        front = ThreadingHTTPServer(("127.0.0.1", 0), Redirect)
+        threading.Thread(target=front.serve_forever, daemon=True).start()
+        nat.write_config(server=f"http://127.0.0.1:{front.server_address[1]}")
+        native_preflight.check(nat.config(), nat.project)
+        assert seen == []
+    finally:
+        Quiet.do_GET = original
+        for server in (other, front):
+            server.shutdown()
+            server.server_close()
+
+
+def test_refused_approval_runs_nothing(nat):
+    reseal(nat.root, nat.ident, lambda record: record["candidate"].update(
+        plan=record["candidate"]["plan"].replace("Update the example", "Update a sample")))
+    with pytest.raises((local.Invalid, Blocked)):
+        nat.run()
+    assert not (nat.tmp / "calls.jsonl").exists()  # the fake executable never ran a turn
+    nat.no_ledger()
+
+
+def test_resume_refuses_a_ledger_of_another_approval(nat):
+    with Ledger.open(nat.root, nat.ident) as ledger:
+        ledger.save(state="blocked", approval={"digest": "x"}, binding={})
+    with pytest.raises(Blocked, match="the execution ledger does not match the approval"):
+        nat.run(resume=True)
+
+
 def phase(*edits):
     return SimpleNamespace(edits=frozenset(edits))
 
