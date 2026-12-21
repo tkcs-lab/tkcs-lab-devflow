@@ -14,7 +14,7 @@ Revision checked: main `17f1444` (the cited code is unchanged since `f79c5da`, w
 - D4: correction by a resumed session when eligible, otherwise a fresh worktree and session ([section 7](#7-execution-correction-and-resume-semantics)).
 - D5: review bound to the exact commit; each cloud call explicitly authorized by an authenticated, exact-gate human answer, no fallback ([section 8](#8-exact-revision-review-and-verification-binding)).
 - D6: plan contract v2 and a second approval source for Claude plans; manifest schema, approval record and installed tld versions are separate ([delivery 1](opencode-native-delivery.md#1-plan-contract-and-approval-binding-r41)).
-- D7: namespaced `tld-*` assets in a two-phase install ([delivery 2](opencode-native-delivery.md#2-installation-r42)).
+- D7: namespaced `tld-*` assets applied by `tld install opencode` with a manifest and a recovery journal ([delivery 2](opencode-native-delivery.md#2-installation-r42)).
 - D8: controller events written to a local journal; the already deployed `tkcs_workflow.py` helper stays the only exporter ([delivery 3](opencode-native-delivery.md#3-telemetry-contract)).
 - D9: Board per-item session link and best-effort status reporting, kept apart from authenticated gate authorization ([delivery 4](opencode-native-delivery.md#4-board-integration-r44)).
 - D10: freeze now, retire after R4.5 acceptance: the 1.19.6 adapter, quick and OpenCode planning. Hardware, model and context choices are frozen as the owner set them.
@@ -176,4 +176,4 @@ A worktree is not an operating-system security boundary, and neither is mode 070
 
 - All changes are additive: `--runtime native` is opt-in; the 1.19.6 path and its tests (`tests/adapters/opencode/test_worker.py:1`) stay green until R4.5 is accepted and the owner retires them.
 - New manifest keys are optional, approval records of version 1 stay valid, the Board field is optional, and each work package ships alone ([delivery 5](opencode-native-delivery.md#5-ordered-work-packages)).
-- Rollback of any package: do not pass `--runtime native`, or reinstate the previous versioned asset directory ([installation assumptions](opencode-native-delivery.md#2-installation-r42)).
+- Rollback of any package: do not pass `--runtime native`; rolling back the installed assets means applying the previous tld release with `tld install opencode apply --allow-downgrade`, or `remove` for the first release ([installation](opencode-native-delivery.md#2-installation-r42)).

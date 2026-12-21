@@ -82,6 +82,7 @@ COMMANDS: dict[tuple[str, str], tuple[str, tuple[str, ...], str]] = {
     ("ops", "docs-index"): ("tld.ops.docs_index", (), "check | inventory | move: the docs index"),
     ("ops", "spec"): ("tld.ops.spec", (), "init | new-change | list | validate | archive: the pinned OpenSpec CLI"),
     ("ops", "sysml"): ("tld.ops.sysml", (), "new-change | check | render | archive: the architecture model"),
+    ("install", "opencode"): ("tld.install.opencode", (), "apply | check | remove of the native OpenCode assets"),
     ("version", "show"): ("tld.cli", ("--version",), "print the running tld version"),
 }
 

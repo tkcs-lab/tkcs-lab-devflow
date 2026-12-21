@@ -1,6 +1,7 @@
 import importlib
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -152,6 +153,40 @@ def _isolated_git_config():
     mp.setenv("GIT_CONFIG_NOSYSTEM", "1")
     yield
     mp.undo()
+
+
+# The plugin's hook commands and MCP entry say `python3`; these tests run them as written, so they need one on PATH
+# (plan 133, section 3.9). Opt-in and narrow: every other test sees the real PATH.
+SHIM_TESTS = (
+    ("tests/adapters/claude/test_evals_hooks.py", "test_payload_follows_the_documented_shape"),
+    ("tests/adapters/claude/test_evals_hooks.py", "test_real_hooks"),
+    ("tests/adapters/claude/test_hooks_config.py", "test_every_hook_command_runs_as_written"),
+)
+
+
+def shim_applies(relpath: str, name: str) -> bool:
+    """True for the tests of SHIM_TESTS (`name` is the item's originalname, so every parameter case matches)."""
+    return (relpath, name) in SHIM_TESTS
+
+
+@pytest.fixture(scope="session")
+def python3_shim(tmp_path_factory) -> Path:
+    """The plugin's hook commands say python3; this directory holds a python3 that runs this interpreter (tests only, opt-in)."""
+    d = tmp_path_factory.mktemp("python3-shim")
+    script = d / "python3"
+    script.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n')
+    script.chmod(0o755)
+    return d
+
+
+@pytest.fixture(autouse=True)
+def _python3_on_path(request, monkeypatch):
+    """Put the python3 shim first on PATH for the tests of SHIM_TESTS only."""
+    relpath = Path(str(request.node.path)).resolve().relative_to(ROOT).as_posix()
+    if not shim_applies(relpath, request.node.originalname):
+        return
+    shim = request.getfixturevalue("python3_shim")
+    monkeypatch.setenv("PATH", f"{shim}{os.pathsep}{os.environ.get('PATH', '')}")
 
 
 @pytest.fixture(autouse=True)

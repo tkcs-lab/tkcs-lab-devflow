@@ -32,7 +32,7 @@ The lightweight route is unchanged: a small scope stays a single-session prompt 
 
 Existing facts: `deploy/install.sh` installs a checksum-verified wheel with an explicit `TLD_PYTHON`, a versioned venv and a `tld` symlink, keeps the previous version, has modes cli, board and uninstall only, and installs no OpenCode asset (`deploy/install.sh:7-14`, `deploy/install.sh:90-91`). The OpenCode adapter has its own installer run from a checkout (`adapters/opencode/install.py:21`). The accepted environment uses administrator-provisioned read-only configuration (R3 baseline, agent-reported). The namespaced `tkcs-orchestrate` skill is the precedent for coexisting without touching existing assets.
 
-Proposal:
+Proposal (superseded by "Built (#133)" below wherever they differ: `--stage DIR`, `--check`, the stage directory, versioned upgrade and the `TLD_PYTHON` wrapper were not built):
 
 - `tld install opencode --stage DIR` (proposed syntax, not an existing command) builds, from the installed wheel, a stage directory with namespaced `tld-*` assets only (skills, agents, commands, a policies fragment that never replaces configuration) and `tld-assets.json` `{version, files: path to sha256}`.
 - The administrator copies the stage into the read-only configuration tree with a collision check: an existing differing file stops the copy and is never overwritten.
@@ -40,7 +40,9 @@ Proposal:
 - Never touch `opencode.json`, providers, agents, policies, aliases, existing skills or permissions.
 - Atomicity and rollback assumptions (all unverified until gate G1): the administrator can write the read-only configuration tree and `tld` cannot; stage and target share one filesystem; assets live in versioned directories `tld-<version>/` selected by a `tld-current` symlink that is replaced by renaming a temporary symlink, atomic for that one name only (a directory rename over a non-empty directory is not atomic and is not used); OpenCode follows the symlink when it discovers assets (P1); whether a running server reloads assets or needs a restart is unknown (P1), and a restart is an infrastructure change needing separate approval. A multi-file copy is never atomic for a running server. Rollback repoints the symlink to the kept previous directory and runs `--check`; where the symlink route is unusable, rollback is a documented manual copy of the previous directory.
 - Interpreter: the wrapper `exec`s an explicit interpreter from `TLD_PYTHON`, so a restricted PATH works. The eleven baseline failures (agent-reported, cause unverified here) are handled by making those tests call `sys.executable` once the cause is confirmed.
-- Asset discovery paths in 2.5.1 are partly unverified: skills are proven by the existing orchestration skill; agents and commands paths are probe P1. No live infrastructure change without a separate approval.
+- Asset discovery paths in 2.5.1 are partly unverified: the existing orchestration skill is evidence for the skills path only; agents and commands paths are probe P1. Generated agent permissions, skill and command discovery and the read-only behaviour of review agents are not proven by static or unit tests; they must be verified on the deployed OpenCode runtime (live acceptance steps 6 and 7 and the `$ARGUMENTS` check in `docs/guides/opencode-native-install.md`) before R4.3 execution is authorized. No live infrastructure change without a separate approval.
+
+Built (#133): the command is `tld install opencode apply|check|remove` with a flat layout, a manifest, a journal and host apply by the administrator (no stage directory, no versioned folders); the tests use a `python3` shim instead of `sys.executable` (plan section 3.9); and the deployment runs OpenCode 2.6.4. The runbook is [the native install guide](../guides/opencode-native-install.md).
 
 ## 3. Telemetry contract
 
@@ -86,7 +88,7 @@ Migration (separately approved, not part of any package): inspect the present de
 | G3 | none | owner-run, read-only, just before the 3a driver | evidence note for P3 (resume with `-s` after a server restart) and P4 (abort and stall behaviour of `run`; whether `session export` shows a completed session after a hung CLI) | gates the 3a driver and resume |
 | G4 | none | owner-run, read-only, only if trace propagation is wanted | evidence note for P7: the gateway log carries the session id and a trace header is forwarded or not | gates trace propagation only, not 3b |
 | WP1 | #132 R4.1 | approval only | manifest v2, `tld plan scopes`, approval source, validator | tests pass for both runtimes and the small route; no runtime dependency, can start at approval |
-| WP2 | #133 R4.2 | G1 | stage, install, check, uninstall, wrapper interpreter, PATH test fix | the collision, check and uninstall cases pass; PATH tests call `sys.executable` |
+| WP2 | #133 R4.2 | G1 | apply, check, remove, wheel content, PATH test shim | the collision, check, recovery and remove cases pass; hook tests pass without python3 on PATH |
 | WP3 | #134 R4.3 | 3a: WP1 interface, WP2, G2, G3; 3b: 3a | 3a seam, worktree provisioning, native driver, invariants, execution, resume of interrupted runs; 3b correction rounds, exact-revision review and cloud authorization, telemetry emitter, exporter-outage tests | acceptance in [section 6](#134) |
 | WP4 | #135 R4.4 | 4a: none; 4b: 3a and the relocation | 4a inspection, backup and relocation runbook; 4b reporting, session link field, gate channels | 4a independent, can start at approval; 4b outage test and older board behaviour pass |
 | WP5 | #136 R4.5 | WP1 to WP4 | one real task chosen by the owner, with the ma1 reading-guide check, an evidence checklist (plan and approval revision, session ids, task outcomes, verification and review evidence, CI, owner decisions), a correlated timeline or named gaps, retirement criteria for the Lean Harness and `tkcs-orchestrate` | the owner accepts the evidence |
@@ -110,9 +112,9 @@ P5 (HTTP event stream, worktree routes and interrupt on 2.5.1) has no gate: it i
 
 - Findings: as [section 2](#2-installation-r42); nothing else is new.
 - Proposed revised scope:
-  - `tld install opencode` with `--stage`, `--check` and uninstall, namespaced `tld-*` assets and `tld-assets.json`;
-  - wrapper uses `TLD_PYTHON`; the PATH test fix.
-- Acceptance changes: added: gate G1 (P1) recorded before implementation; atomicity and rollback assumptions stated and tested as far as the platform allows; the eleven baseline failures (agent-reported) fixed through `sys.executable` once the cause is confirmed (an explicit item); collision stop and versioned upgrade tested. Removed: any edit of OpenCode configuration.
+  - `tld install opencode` with `--stage`, `--check` and uninstall, namespaced `tld-*` assets and `tld-assets.json` (superseded by "Built (#133)": built as `apply|check|remove`);
+  - wrapper uses `TLD_PYTHON`; the PATH test fix (superseded by "Built (#133)": the tests use a `python3` shim).
+- Acceptance changes: added: gate G1 (P1) recorded before live acceptance; collision stop, interrupted-apply recovery and upgrade tested; the PATH tests pass through a python3 shim (plan section 3.9). Removed: any edit of OpenCode configuration.
 - Dependencies: G1.
 
 ### #134

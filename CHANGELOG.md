@@ -7,6 +7,7 @@ entry of the released version at the top of the GitHub release, above the list o
 
 ### Added
 
+- `tld install opencode apply|check|remove` installs namespaced tld skills, agents and commands in an OpenCode configuration directory, with a manifest, collision refusal, a writer lock, interrupted-apply recovery and a Docker deployment runbook; the wheel now ships the playbooks, role cards, checklists and stack guides; `check` accepts administrator-owned folders that are not writable by group or others, so `coder` can check a read-only mount, while `apply` and `remove` still require the running user to own them (#133).
 - A deterministic local implementation controller for approved plans, with parallel phase workers, a private ledger, final review and DoD, and one attended pull request.
 - A reusable local worker controller for OpenCode 1.19.6 with scoped Git proposals, fresh read-only reviews and helpers, required-role checks, bounded execution and cancellation.
 - Attended OpenCode Plan sessions can submit, revise and approve full TLD plans in a local controller. Approval binds the exact plan and its change artifacts to the trusted base, profile, repository and feature branch.

@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=84.2.1"]
+requires = ["setuptools>=84.2.1,<85"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -9,7 +9,7 @@ description = "tkcs-lab-devflow: a project-independent plan, implement and revie
 readme = "README.md"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.11"
-dependencies = ["PyYAML"]
+dependencies = ["PyYAML>=6.0.5"]
 
 [project.urls]
 Homepage = "https://github.com/tkcs-lab/tkcs-lab-devflow"
@@ -17,11 +17,26 @@ Homepage = "https://github.com/tkcs-lab/tkcs-lab-devflow"
 [project.scripts]
 tld = "tld.cli:main"
 
-[tool.setuptools.packages.find]
-where = ["src"]
+[tool.setuptools]
+packages = ["tld", "tld.board", "tld.dod", "tld.guard", "tld.implementation", "tld.install", "tld.ops", "tld.plan", "tld.profile", "tld.roles", "tld.sysml", "tld.workers", "tld.content", "tld.content.roles", "tld.content.checklists", "tld.content.stacks", "tld.content.playbooks", "tld.content.playbooks.policies", "tld.content.opencode"]
+
+[tool.setuptools.package-dir]
+"" = "src"
+"tld.content.roles" = "roles"
+"tld.content.checklists" = "checklists"
+"tld.content.stacks" = "stacks"
+"tld.content.playbooks" = "playbooks"
+"tld.content.playbooks.policies" = "playbooks/policies"
+"tld.content.opencode" = "adapters/opencode/assets"
 
 [tool.setuptools.package-data]
 tld = ["schema/*.json", "templates/*", "board/web/*"]
+"tld.content.roles" = ["*.md"]
+"tld.content.checklists" = ["*.md"]
+"tld.content.stacks" = ["*.md"]
+"tld.content.playbooks" = ["*.md"]
+"tld.content.playbooks.policies" = ["*.md"]
+"tld.content.opencode" = ["*.md"]
 
 [tool.pytest.ini_options]
 addopts = "--strict-markers"
