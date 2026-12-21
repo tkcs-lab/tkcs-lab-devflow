@@ -126,7 +126,7 @@ Entry conditions (otherwise it refuses and changes nothing): ledger `runtime` is
 | after the turn, before integration | attempt `running`, worktree `ended` | automatic: attempt abandoned; the old worktree's output is never taken |
 | integration | attempt `integrating` | automatic when the feature ref equals `ledger.head`, or equals the attempt's `integration` with the expected parent and the same changed paths (the commit is adopted, `adopted_integration`); otherwise **human decision** `the feature ref moved since the interrupted run`. A kill between the ref advance and the head save is this adoption case: the ref equals the attempt's `integration`, so the commit is adopted and the head advances to it |
 | final verification or structural checks | all phases integrated, last `final` entry without `review` | automatic: entry marked `interrupted`, a new one starts; the one repair stays the bound |
-| final review | review absent or interrupted | automatic as above; the review session is an orphan entry |
+| final review | review absent or interrupted | automatic as above; a killed review leaves no orphan entry (its session id is unknown), so find it by title |
 | after a review with findings, before the repair | findings, no attempt with `repair: true` | automatic: the single repair runs now, then verification and review once more, no second repair |
 | the repair attempt | a `repair: true` attempt not integrated | **human decision**: whether an interrupted repair counts against the single repair is yours |
 | after the repair | repair integrated | automatic: verification and review again, no second repair |
@@ -137,7 +137,17 @@ A stale integration base is the existing `Conflict` and retry in a fresh worktre
 
 Ledger additions for a native run: `runtime: "native"`, `native` (server, OpenCode version, tld version, assets version, worktree root), `interrupted`, `resumes`, `orphan_sessions` (`{phase, attempt, label, session, title, reason}`) and `worktrees[]` (`{phase, attempt, label, path, base, state, inventory}`, written at provisioning time before the worker starts). Each attempt carries `label`, `worktree`, `title`, `session` (`null` until known), `outcome`, `unexpected` (at most 100 `{path, size}`), `evidence` and, after a resume, `abandoned`. Outcomes: `completed`, `failed`, `cancelled`, `timed_out`, `stalled`, `rejected_scope`, `rejected_invariants`, `session_missing`, `session_invalid`, `unavailable`.
 
-The ledger title of a native attempt is `tld-<approval id>-<label>`; the real session title on the server is `tld-<run>-<task>-<seq>`.
+Session titles come in these forms (`<run>` is the approval id; `<seq>` counts every turn of the run from 1, so a title is never reused):
+
+| Where | Form |
+|---|---|
+| ledger attempt `title` and `orphan_sessions[].title` of an abandoned, cancelled, timed-out or stalled attempt | `tld-<run>-<label>`, **only a prefix** of the server title |
+| server title of an implementation turn | `tld-<run>-<label>-<seq>` |
+| server title of a role review turn | `tld-<run>-<point>-<role>-<seq>` (for example `tld-<run>-implement_final-code-reviewer-3`) |
+| server title of any other review turn (final review, helpers) | `tld-<run>-review-<seq>` |
+| `orphan_sessions[]` entry made from the journal | `title: null`, `phase: null`, `reason: interrupted`, and `label` is the journal `task`: the attempt label, the role name, or `review` |
+
+A kill during a review leaves no orphan entry at all: the session id is known only after the process exits, so the journal has neither a `session` nor a `turn.end` record. Find such a session by listing titles.
 
 What each attempt class must hold:
 
@@ -162,10 +172,10 @@ Never run `git worktree prune`, which would hide records of directories the ledg
 
 ## Orphan sessions
 
-A cancelled, timed-out, stalled or killed turn may leave a session running on the server. A resume neither stops nor deletes it. Find it by title: the ledger lists `orphan_sessions` with the session id, or `null` and the title when none was recorded; the real title starts with `tld-<run_id>-<label>`. List by repository (not directory), from inside the repository, with the command pack A recorded:
+A cancelled, timed-out, stalled or killed turn may leave a session running on the server. A resume neither stops nor deletes it. Find it by title: the ledger lists `orphan_sessions` with the session id, or `null` and the title when none was recorded; the ledger title is only the prefix `tld-<run_id>-<label>` and the real title ends in `-<seq>` (all forms above). List by repository (not directory), from inside the repository, with the command pack A recorded:
 
 ```sh
-$X sh -c 'cd /workspace/<repo> && opencode session list --server http://127.0.0.1:4096' < /dev/null | grep -E '^[^[:space:]]+[[:space:]]tld-<run_id>-<label>-'
+$X sh -c 'cd /workspace/<repo> && opencode session list --server http://127.0.0.1:4096' < /dev/null | grep -E '^[^[:space:]]+[[:space:]]tld-<run_id>-<label>-[0-9]+[[:space:]]'
 ```
 
 Output is `<id> TAB <title> TAB <date>`. Check with `session export <id> --server ...` that its size is stable and that it belongs to that attempt before deciding; `opencode session delete <id>` removes it and its children, only for an id you identified.
