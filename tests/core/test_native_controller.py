@@ -1,0 +1,473 @@
+"""NativeController behind the Controller interface, against a real Git repository and a fake `opencode`."""
+import json
+import os
+import signal
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from conftest import ROOT
+from tld.workers import native_config
+from tld.workers.local import Job, Kind, Role
+from tld.workers.native import NativeController
+from tld.workers.native_config import NativeConfig
+from tld.workers.process import State
+from tld.workers.repository import Blocked, Repository
+
+FIXTURE = ROOT / "tests" / "fixtures" / "opencode-native" / "run-events.jsonl"
+EXPORT = ROOT / "tests" / "fixtures" / "opencode-native" / "session-export.json"
+SESSION = "ses_d681ff110ffeSYpk0RVZ3q0wdv"  # docs/plans/143/evidence/summary.txt, probe a4
+SERVER = "http://127.0.0.1:4096"
+MODEL = "bifrost/local-coder"
+
+# One fake `opencode`. The mode file holds `+`-joined flags: side effects first (edit, edit_out, commit, hook,
+# branch, exportfail), then exactly one output flag (default: stream).
+FAKE = r'''#!PYTHON
+import json, os, subprocess, sys, time
+HERE = HERE_DIR
+FIXTURE = FIXTURE_FILE
+EXPORT = EXPORT_FILE
+flags = open(os.path.join(HERE, "mode")).read().strip().split("+")
+lines = open(FIXTURE).read().splitlines(True)
+export = json.load(open(EXPORT))
+SID = export["info"]["id"]
+
+
+def out(text):
+    sys.stdout.write(text)
+    sys.stdout.flush()
+
+
+def git(*args):
+    return subprocess.run(["git", "-c", "user.name=w", "-c", "user.email=w@example.invalid", *args],
+                          check=True, capture_output=True, text=True).stdout.strip()
+
+
+if sys.argv[1] == "session":
+    if "exportfail" in flags or sys.argv[3] != SID:
+        sys.stderr.write("Session not found\n")
+        sys.exit(1)
+    export["info"]["location"]["directory"] = os.getcwd()
+    json.dump(export, sys.stdout)
+    sys.exit(0)
+
+with open(os.path.join(HERE, "calls.jsonl"), "a") as handle:
+    handle.write(json.dumps({"argv": sys.argv[1:], "cwd": os.path.realpath(os.getcwd()), "pid": os.getpid(),
+                             "dot_git": os.path.exists(".git")}) + "\n")
+if "edit" in flags:
+    open("a.txt", "w").write("after\n")
+if "edit_out" in flags:
+    open("outside.txt", "w").write("after\n")
+if "commit" in flags:
+    open("a.txt", "w").write("after\n")
+    git("commit", "-qam", "worker commit")
+if "hook" in flags:
+    common = os.path.realpath(git("rev-parse", "--git-common-dir"))
+    os.makedirs(os.path.join(common, "hooks"), exist_ok=True)
+    open(os.path.join(common, "hooks", "pre-commit"), "w").write("#!/bin/sh\nexit 0\n")
+if "branch" in flags:
+    git("branch", "unrelated-branch")
+
+
+def ready():
+    open(os.path.join(HERE, "ready"), "w").write("1")
+
+
+if "fail0" in flags:
+    sys.exit(1)
+if "first_sleep" in flags:
+    out(lines[0])
+    ready()
+    time.sleep(120)
+if "first_fail" in flags:
+    out(lines[0])
+    sys.exit(1)
+if "sleep" in flags:
+    ready()
+    time.sleep(120)
+if "nosession" in flags:
+    out(json.dumps({"type": "text", "part": {"type": "text", "text": "done"}}) + "\n")
+    sys.exit(0)
+if "big" in flags:
+    pad = json.dumps({"type": "text", "sessionID": SID, "part": {"type": "text", "text": "x" * 65536}}) + "\n"
+    out(pad * 32)
+if "report" in flags:
+    agent = sys.argv[sys.argv.index("--agent") + 1][len("tld-"):]
+    text = "Reviewed.\nAGENT-REPORT %s at=implement_phase verdict=pass blocking=0 non_blocking=0" % agent
+    out(lines[0])
+    out(json.dumps({"type": "text", "sessionID": SID, "part": {"type": "text", "sessionID": SID, "text": text}})
+        + "\n")
+    sys.exit(0)
+out("".join(lines))
+'''
+
+DRIVER = r'''
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[2])
+from tld.workers.local import Job, Kind
+from tld.workers.native import NativeController
+from tld.workers.native_config import NativeConfig
+from tld.workers.repository import Repository
+a = json.loads(sys.argv[1])
+d = a["config"]
+config = NativeConfig(**{**d, "executable": Path(d["executable"]), "worktree_root": Path(d["worktree_root"]),
+                         "assets_dir": Path(d["assets_dir"]), "local_models": tuple(d["local_models"])})
+repo = Repository(Path(a["project"]), {})
+job = Job(Kind.IMPLEMENT, a["base"], "Edit a.txt", "standard", frozenset({"a.txt"}), label="p1-1")
+with NativeController(repo, config, state=Path(a["state"]), run_id="run1", parallelism=1, feature="feature") as c:
+    c.execute(job)
+'''
+
+
+def git(where, *args):
+    return subprocess.check_output(["git", "-C", str(where), *args], text=True).strip()
+
+
+def build_config(data):
+    return NativeConfig(**{**data, "executable": Path(data["executable"]),
+                           "worktree_root": Path(data["worktree_root"]), "assets_dir": Path(data["assets_dir"]),
+                           "local_models": tuple(data["local_models"])})
+
+
+@pytest.fixture
+def env(tmp_path, request):
+    project = tmp_path / "source"
+    project.mkdir()
+    git(project, "init", "-q")
+    git(project, "config", "user.name", "Fixture")
+    git(project, "config", "user.email", "fixture@example.invalid")
+    (project / "a.txt").write_text("before\n")
+    (project / "outside.txt").write_text("before\n")
+    (project / "pkg").mkdir()
+    (project / "pkg" / "x.txt").write_text("before\n")
+    git(project, "add", ".")
+    git(project, "commit", "-qm", "base")
+    base = git(project, "rev-parse", "HEAD")
+    exe = tmp_path / "opencode"
+    exe.write_text(FAKE.replace("PYTHON", sys.executable).replace("HERE_DIR", repr(str(tmp_path)))
+                   .replace("FIXTURE_FILE", repr(str(FIXTURE))).replace("EXPORT_FILE", repr(str(EXPORT))))
+    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+    (tmp_path / "mode").write_text("stream")
+    state = tmp_path / "state"
+    state.mkdir()
+    data = dict(version=1, server=SERVER, executable=str(exe), opencode_version="2.6.4",
+                models={level: MODEL for level in ("fast", "standard", "strong")}, local_models=[MODEL],
+                agents={"implement": "tld-implementer", "review": "tld-code-reviewer"},
+                worktree_root=str(tmp_path / "trees"), assets_dir=str(tmp_path / "assets"),
+                verify_path="/usr/local/bin:/usr/bin:/bin", deadline_seconds=30, stall_seconds=30,
+                verify_seconds=30, output_bytes=16 * 1024 * 1024, max_parallel=1, dir_flag=False)
+    repo = Repository(project, {"verify": {"fast": ["grep -qx before a.txt"]}})
+    counter = iter(range(1, 100))
+
+    def calls():
+        path = tmp_path / "calls.jsonl"
+        return [json.loads(row) for row in path.read_text().splitlines()] if path.exists() else []
+
+    def kill_children():
+        for call in calls():
+            try:
+                os.kill(call["pid"], signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    request.addfinalizer(kill_children)
+    ns = SimpleNamespace(tmp=tmp_path, project=project, base=base, state=state, repo=repo, data=data, calls=calls,
+                         journal=lambda: native_config.read(state / "native-journal.jsonl"))
+    ns.mode = lambda text: (tmp_path / "mode").write_text(text)
+    ns.make = lambda **over: NativeController(repo, build_config({**data, **over}), state=state, run_id="run1",
+                                              parallelism=1, feature="feature")
+    ns.job = lambda label=None, **kw: Job(Kind.IMPLEMENT, base, "Edit a.txt", "standard", frozenset({"a.txt"}),
+                                          label=f"p1-{next(counter)}" if label is None else label, **kw)
+    ns.review = lambda **kw: Job(Kind.REVIEW, base, "Review it", "standard", **kw)
+    ns.events = lambda: [row["event"] for row in ns.journal()]
+    return ns
+
+
+def wait_for(predicate, seconds=10):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def run_one(env, mode, job=None, **over):
+    env.mode(mode)
+    with env.make(**over) as controller:
+        return controller.execute(job or env.job())
+
+
+def test_native_invocation_in_linked_worktree(env):
+    env.mode("edit")
+    with env.make() as controller:
+        result = controller.execute(env.job("p1-1"))
+        assert result.outcome == "completed" and result.exit.state == State.COMPLETED
+        call = env.calls()[0]
+        argv = call["argv"]
+        assert argv[:10] == ["run", "--server", SERVER, "--model", MODEL, "--agent", "tld-implementer",
+                             "--format", "json", "--title"]
+        assert argv[10] == "tld-run1-p1-1-1" and argv[11] == "--"
+        assert argv[12].startswith(f"Run git rev-parse HEAD first and stop if it is not {env.base}.")
+        worktree = Path(env.data["worktree_root"]) / "run1" / "p1-1"
+        assert result.workspace == str(worktree) and call["cwd"] == os.path.realpath(worktree)
+        assert call["dot_git"]
+        assert git(env.project, "diff", "--name-only", env.base, result.commit).splitlines() == ["a.txt"]
+        assert [change.path for change in result.changes] == ["a.txt"]
+        assert result.session == SESSION
+        assert env.events() == ["worktree", "turn.start", "session", "turn.end"]
+        assert [row["session"] for row in env.journal()] == [None, None, SESSION, SESSION]
+        assert env.journal()[-1]["outcome"] == "completed" and env.journal()[0]["worktree"] == str(worktree)
+        # every turn of the run has its own title
+        again = controller.execute(env.review())
+        assert again.outcome == "completed"
+        assert env.calls()[1]["argv"][10] == "tld-run1-review-2"
+
+
+def test_native_refuses_unlisted_model(env):
+    models = {"fast": MODEL, "standard": "bifrost/cloud-big", "strong": MODEL}
+    result = run_one(env, "edit", models=models)
+    assert result.outcome == "failed" and result.exit.state == State.FAILED
+    assert result.exit.reason == "native config: model bifrost/cloud-big for level standard is not listed in local_models"
+    assert env.calls() == [] and result.workspace is None and env.journal() == []
+
+
+def test_native_evidence_completed_attempt(env):
+    result = run_one(env, "edit", env.job("p1-1"))
+    assert result.outcome == "completed" and result.session == SESSION
+    assert Path(result.workspace).is_dir()
+    assert env.events() == ["worktree", "turn.start", "session", "turn.end"]
+    evidence = env.state / "evidence" / "p1-1"
+    assert (evidence / "worker-index.txt").is_file() and (evidence / "refs.txt").is_file()
+
+
+def test_native_evidence_failed_attempt_without_session(env):
+    result = run_one(env, "fail0", env.job("p1-1"))
+    assert result.outcome == "failed" and result.session is None and result.commit is None and result.report == ""
+    assert Path(result.workspace).is_dir()
+    assert env.events() == ["worktree", "turn.start", "turn.end"]
+    assert env.journal()[-1]["outcome"] == "failed" and env.journal()[-1]["session"] is None
+
+
+def test_native_failed_turn_keeps_evidence(env):
+    result = run_one(env, "edit+first_fail")
+    assert result.outcome == "failed" and result.session == SESSION and result.commit is None
+    assert Path(result.workspace).is_dir() and not (env.state / "evidence").exists()
+    assert env.events() == ["worktree", "turn.start", "session", "turn.end"]
+
+
+def test_native_timeout(env):
+    result = run_one(env, "sleep", deadline_seconds=2)
+    assert result.outcome == "timed_out" and result.exit.state == State.TIMED_OUT and result.commit is None
+    assert Path(result.workspace).is_dir()
+
+
+def test_native_stall(env):
+    result = run_one(env, "sleep", stall_seconds=1)
+    assert result.outcome == "stalled" and result.exit.reason == "no output for the stall limit"
+    assert env.journal()[-1]["outcome"] == "stalled"
+
+
+def test_native_cancel_marks_orphan(env):
+    env.mode("sleep")
+    with env.make() as controller:
+        handle = controller.start(env.job("p1-1"))
+        assert wait_for(lambda: (env.tmp / "ready").exists())
+        handle.cancel()
+        result = handle.result()
+    assert result.outcome == "cancelled" and result.exit.state == State.CANCELLED and result.session is None
+    assert Path(result.workspace).is_dir() and result.commit is None
+    assert env.journal()[-1]["outcome"] == "cancelled"
+
+
+def test_native_missing_session(env):
+    result = run_one(env, "edit+nosession", env.job("p1-1"))
+    assert result.outcome == "session_missing" and result.session is None and result.commit is None
+    assert result.exit.reason == "no session identifier in the run output"
+    assert Path(result.workspace).is_dir()
+    assert not (env.state / "evidence").exists()
+
+
+def test_native_unconfirmed_session(env):
+    result = run_one(env, "edit+exportfail", env.job("p1-1"))
+    assert result.outcome == "session_invalid" and result.session == SESSION and result.commit is None
+    assert result.exit.reason == "the server did not confirm the session"
+    assert Path(result.workspace).is_dir()
+    assert env.events() == ["worktree", "turn.start", "session", "turn.end"]
+
+
+def test_native_cancel_keeps_partial_session(env):
+    env.mode("first_sleep")
+    with env.make() as controller:
+        handle = controller.start(env.job("p1-1"))
+        assert wait_for(lambda: (env.tmp / "ready").exists())
+        time.sleep(0.5)
+        handle.cancel()
+        result = handle.result()
+    assert result.outcome == "cancelled" and result.session == SESSION
+    assert env.events() == ["worktree", "turn.start", "session", "turn.end"]
+    assert env.journal()[-1]["outcome"] == "cancelled"
+
+
+def test_native_killed_controller_leaves_turn_start_only(env):
+    env.mode("first_sleep")
+    args = json.dumps({"config": env.data, "project": str(env.project), "state": str(env.state), "base": env.base})
+    proc = subprocess.Popen([sys.executable, "-c", DRIVER, args, str(ROOT / "src")], stdin=subprocess.DEVNULL)
+    try:
+        assert wait_for(lambda: "turn.start" in env.events())
+        proc.send_signal(signal.SIGKILL)
+        proc.wait(timeout=10)
+        assert env.events() == ["worktree", "turn.start"]
+        assert env.journal()[-1]["session"] is None
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        # the fake runs in its own session and survives the kill: the fixture finalizer kills it by pid
+
+
+def test_native_ctrl_c_journals_cancelled(env):
+    env.mode("first_sleep")
+    with env.make() as controller:
+        controller.start(env.job("p1-1"))
+        assert wait_for(lambda: (env.tmp / "ready").exists())
+        time.sleep(0.5)
+    rows = env.journal()
+    assert [row["event"] for row in rows] == ["worktree", "turn.start", "session", "turn.end"]
+    assert rows[-1]["outcome"] == "cancelled" and rows[-1]["session"] == SESSION
+
+
+@pytest.mark.parametrize("mode,over,expected", [
+    ("edit_out+fail0", {}, "failed"),
+    ("edit_out+first_fail", {}, "failed"),
+    ("edit_out+nosession", {}, "session_missing"),
+    ("edit_out+exportfail", {}, "session_invalid"),
+    ("edit_out+commit+stream", {}, "rejected_invariants"),
+    ("edit_out+stream", {}, "rejected_scope"),
+    ("edit+stream", {}, "completed"),
+    ("sleep", {"stall_seconds": 1}, "stalled"),
+    ("sleep", {"deadline_seconds": 2}, "timed_out"),
+])
+def test_native_outcome_precedence(env, mode, over, expected):
+    result = run_one(env, mode, **over)
+    assert result.outcome == expected
+    assert (result.commit is not None) == (expected == "completed")
+
+
+def test_native_executable_missing_is_unavailable(env):
+    result = run_one(env, "edit", executable=str(env.tmp / "missing-opencode"))
+    assert result.outcome == "unavailable" and result.session is None and Path(result.workspace).is_dir()
+    assert env.events() == ["worktree"]
+
+
+def test_native_scope_and_invariant_outcomes(env):
+    scope = run_one(env, "edit_out", env.job("p1-1"))
+    assert scope.outcome == "rejected_scope" and scope.commit is None and Path(scope.workspace).is_dir()
+    assert scope.exit.reason == "worker changed a path outside its approved scope"
+    assert env.journal()[-1]["outcome"] == "rejected_scope"
+    commit = run_one(env, "commit", env.job("p1-2"))
+    assert commit.outcome == "rejected_invariants" and commit.commit is None
+    assert commit.exit.reason.startswith("native invariants:")
+    hook = run_one(env, "edit+hook", env.job("p1-3"))
+    assert hook.outcome == "rejected_invariants" and "hooks changed" in hook.exit.reason
+    branch = run_one(env, "edit+branch", env.job("p1-4"))
+    assert branch.outcome == "completed" and branch.commit is not None
+    assert "unrelated-branch" in (env.state / "evidence" / "p1-4" / "refs.txt").read_text()
+
+
+def test_native_implementation_without_label_or_change_fails(env):
+    result = run_one(env, "edit", env.job(label=""))
+    assert result.outcome == "failed" and "needs a label" in result.exit.reason and env.calls() == []
+    result = run_one(env, "stream", env.job("p1-9"))
+    assert result.outcome == "failed" and result.exit.reason == "implementation returned no authorized change"
+    assert result.session == SESSION
+
+
+def test_native_review_job_uses_scratch_snapshot_and_review_agent(env):
+    result = run_one(env, "stream", env.review(read_paths=frozenset({"pkg/x.txt"})))
+    assert result.outcome == "completed" and result.report == "done" and result.session == SESSION
+    assert result.workspace is None and result.commit is None and not Path(env.data["worktree_root"]).exists()
+    call = env.calls()[0]
+    assert call["argv"][call["argv"].index("--agent") + 1] == "tld-code-reviewer"
+    assert not call["dot_git"] and not Path(call["cwd"]).is_relative_to(env.tmp / "trees")
+    assert Path(call["cwd"]).name == "project" and not Path(call["cwd"]).exists()
+    assert env.events() == ["turn.start", "session", "turn.end"]
+
+
+def test_native_refuses_edit_role(env):
+    edit = Job(Kind.ROLE, env.base, "Write docs", "standard", frozenset({"a.txt"}),
+               role=Role("tech-writer", "implement_phase", "edit"))
+    result = run_one(env, "report", edit)
+    assert result.outcome == "failed" and env.calls() == [] and result.workspace is None
+    assert result.exit.reason == "required role is unavailable in native execution: tech-writer in edit mode"
+    review = Job(Kind.ROLE, env.base, "Check docs", "standard", role=Role("tech-writer", "implement_phase", "review"))
+    result = run_one(env, "report", review)
+    assert result.outcome == "completed" and "AGENT-REPORT tech-writer" in result.report
+    call = env.calls()[0]
+    assert call["argv"][call["argv"].index("--agent") + 1] == "tld-tech-writer"
+    assert call["argv"][call["argv"].index("--title") + 1] == "tld-run1-implement_phase-tech-writer-1"
+
+
+def verify(env, rows, **over):
+    with env.make(**over) as controller:
+        return controller.verify_commands(env.base, "fast", rows)
+
+
+def test_native_verification_exact_commit_and_exit(env):
+    (env.project / "a.txt").write_text("dirty checkout\n")  # the commit, not the checkout, is verified
+    rows = verify(env, ["grep -qx before a.txt", "echo changed >> a.txt",
+                        {"run": "exit 1", "expect_exit": 1}, {"run": "exit 3", "expect_exit": 1},
+                        {"run": "test -f x.txt && pwd", "cwd": "pkg"}, "false"])
+    states = [row.exit.state for row in rows]
+    assert states == [State.COMPLETED, State.FAILED, State.COMPLETED, State.FAILED, State.COMPLETED, State.FAILED]
+    assert rows[1].exit.reason == "verification changed its inputs"
+    assert rows[3].exit.state == State.FAILED
+    assert rows[4].cwd == "pkg" and rows[4].exit.stdout.decode().strip().endswith("/project/pkg")
+    assert rows[5].command == "false" and all(row.commit == env.base for row in rows)
+    slow = verify(env, ["sleep 30"], verify_seconds=1)
+    assert slow[0].exit.state == State.TIMED_OUT
+
+
+def test_native_verification_failure_blocks(env):
+    env.repo.profile["verify"]["fast"] = ["false"]
+    with env.make() as controller:
+        rows = controller.verify(env.base, "fast")
+    assert rows and not all(row.exit.state == State.COMPLETED for row in rows)
+    with env.make() as controller:
+        with pytest.raises(Blocked):
+            controller.verify_commands(env.base, "fast", [])
+
+
+def test_native_verification_environment_scrubbed(env, monkeypatch):
+    monkeypatch.setenv("GH_TOKEN", "fixture-credential")
+    monkeypatch.setenv("TLD_BOARD_TOKEN", "fixture-credential")
+    rows = verify(env, ["env"])
+    assert rows[0].exit.state == State.COMPLETED
+    lines = rows[0].exit.stdout.decode().splitlines()
+    assert f"PATH={env.data['verify_path']}" in lines
+    assert "fixture-credential" not in rows[0].exit.stdout.decode()
+    names = {line.split("=", 1)[0] for line in lines}
+    assert {"HOME", "LANG", "TMPDIR", "GIT_ALLOW_PROTOCOL", "OPENSPEC_TELEMETRY", "CI"} <= names
+    assert not {"GH_TOKEN", "TLD_BOARD_TOKEN"} & names
+
+
+def test_native_offline_command_runs_in_tree(env, tmp_path):
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    with env.make() as controller:
+        done = controller.offline_command(tree, ["/bin/sh", "-c", "pwd > where.txt; echo $HOME"])
+    assert done.state == State.COMPLETED
+    assert (tree / "where.txt").read_text().strip() == str(tree.resolve())
+    assert done.stdout.decode().strip() not in ("", str(tree))
+
+
+def test_native_turn_stream_over_one_mib_completes(env):
+    result = run_one(env, "big", env.review())
+    assert result.outcome == "completed" and result.session == SESSION
+    assert len(result.exit.stdout) > 2 * 1024 * 1024
