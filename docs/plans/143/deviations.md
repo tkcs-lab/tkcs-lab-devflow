@@ -31,7 +31,7 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p6-native-controller
 
-- pending
+- worker: Fixed beyond the brief: refs.txt is written with O_NOFOLLOW and mode 0600 in a 0700 evidence directory. Open points for later phases/guide: the real session title carries a sequence suffix that Result does not expose (find orphans by the tld-<run>-<label>- prefix, or add a title to Result in p7); native verification limits only seconds and log_bytes, so a setsid descendant can outlive a timeout (add to the accepted risks); a completed process with malformed output gives session_invalid, which th
 
 ## p7-resume-evidence
 
