@@ -26,7 +26,8 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p5-opencode-driver
 
-- pending
+- worker: the session id must match ses_ followed by letters and digits and deeply nested JSON counts as malformed or unconfirmed (added after the security review); confirm uses a plain subprocess run as the brief states
+- review: the worker re-ran only its own test file after its last commit; the orchestrator ran the full suite on the merged branch (green)
 
 ## p6-native-controller
 
