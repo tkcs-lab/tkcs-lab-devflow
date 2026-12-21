@@ -21,7 +21,8 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p4-implementer-agent
 
-- pending
+- worker: none
+- review: the reviewer noted that the deny patterns may not match a bare git subcommand and that evaluation order is unverified; both are settled by probe pack B and accepted at gate line 7, no code change
 
 ## p5-opencode-driver
 
