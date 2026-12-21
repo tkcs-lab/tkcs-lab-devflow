@@ -43,7 +43,7 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p9-docs-retire
 
-- pending
+- worker: Before archiving, the delta specs were edited to match the build (verification limits only seconds and output bytes; session title starts with tld-<run id>-<label>); requirements over 500 characters fail spec validate, so those points sit in scenarios. The guide gained two residual-risk items beyond the brief (keep secrets out of commands; the publication credential is readable by every turn, owner chooses handling at gate line 7). Security review ran three times; the last fix commit (four non-b
 
 ## Final review
 
