@@ -1,6 +1,6 @@
 # Probe pack A: results
 
-Run on 2026-12-21 on `tkcs-linux-1`, OpenCode `v2.6.4`, model `bifrost/local-coder`, in a disposable repository under `/workspace` (deleted afterwards). `X` was `./personal exec -T -u coder opencode`; every call ran with standard input closed. The files in this folder are the captured outputs, copied exactly. They are probe prompts and answers and the first lines of `./personal`; no secret is in them.
+Run on 2026-12-21 on `<host>` (the deployment host name is withheld), OpenCode `v2.6.4`, model `bifrost/local-coder`, in a disposable repository under `/workspace` (deleted afterwards). `X` was `./personal exec -T -u coder opencode`; every call ran with standard input closed. The files in this folder are the captured outputs, copied exactly. They are probe prompts and answers and the first lines of `./personal`; no secret is in them.
 
 ## Answers
 
