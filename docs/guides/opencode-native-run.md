@@ -135,7 +135,7 @@ A stale integration base is the existing `Conflict` and retry in a fresh worktre
 
 ## Evidence
 
-Ledger additions for a native run: `runtime: "native"`, `native` (server, OpenCode version, tld version, assets version, worktree root), `interrupted`, `resumes`, `orphan_sessions` (`{phase, attempt, label, session, title, reason}`) and `worktrees[]` (`{phase, attempt, label, path, base, state, inventory}`, written at provisioning time before the worker starts). Each attempt carries `label`, `worktree`, `title`, `session` (`null` until known), `outcome`, `unexpected` (at most 100 `{path, size}`), `evidence` and, after a resume, `abandoned`. Outcomes: `completed`, `failed`, `cancelled`, `timed_out`, `stalled`, `rejected_scope`, `rejected_invariants`, `session_missing`, `session_invalid`, `unavailable`.
+Ledger additions for a native run: `runtime: "native"`, `native` (server, OpenCode version, tld version, assets version, worktree root), `interrupted`, `resumes`, `orphan_sessions` (`{phase, attempt, label, session, title, reason}`; see the title table below for what `title` and `label` hold) and `worktrees[]` (`{phase, attempt, label, path, base, state, inventory}`, written at provisioning time before the worker starts). Each attempt carries `label`, `worktree`, `title`, `session` (`null` until known), `outcome`, `unexpected` (at most 100 `{path, size}`), `implementation` (the worker record: `worker`, `base`, `result` (the proposal commit or `null`), `exit`, `report`, `session`, `worktree`, `outcome`), `result` (the retained proposal commit, once there is one) and, after a resume, `abandoned`. There is no `evidence` or `commit` field on an attempt; evidence is the files under `<state>/evidence/`. Outcomes: `completed`, `failed`, `cancelled`, `timed_out`, `stalled`, `rejected_scope`, `rejected_invariants`, `session_missing`, `session_invalid`, `unavailable`.
 
 Session titles come in these forms (`<run>` is the approval id; `<seq>` counts every turn of the run from 1, so a title is never reused):
 
@@ -153,8 +153,8 @@ What each attempt class must hold:
 
 | Class | Ledger attempt | Journal | Evidence files |
 |---|---|---|---|
-| **completed** | `label`, `worktree` (exists), `session` mandatory and confirmed by `session export`, `outcome`, `commit`, `unexpected` | `worktree`, `turn.start`, `session`, `turn.end` (`completed`) | `worker-index.txt`, `refs.txt` |
-| **failed** (any other outcome) | `label`, `worktree` (`null` with the error in `exit.reason` if provisioning failed), `session` when one was decoded else `null`, `outcome`, `exit` | `worktree`, `turn.start` only when a process started, `session` only when found, `turn.end` with the outcome | none required |
+| **completed** | `label`, `worktree` (exists), `session` mandatory and confirmed by `session export`, `outcome`, `implementation.result` (and `result` once retained), `unexpected` | `worktree`, `turn.start`, `session`, `turn.end` (`completed`) | `worker-index.txt`, `refs.txt` |
+| **failed** (any other outcome) | `label`, `worktree` (`null` with the error in `implementation.exit.reason` if provisioning failed), `session` when one was decoded else `null`, `outcome`, `implementation.exit` | `worktree`, `turn.start` only when a process started, `session` only when found, `turn.end` with the outcome | none required |
 | **interrupted by a kill** | state `running`, planned `worktree` (may not exist), `session` `null`, empty `outcome` | at most `worktree`, `turn.start`; no `turn.end`, no `session` | none; inventoried `interrupted` |
 | **interrupted by Ctrl-C** | state `running`, same fields | `turn.end` with `cancelled`, `session` when there was output | none; inventoried `ended` |
 
