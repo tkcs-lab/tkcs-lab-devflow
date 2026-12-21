@@ -1,8 +1,8 @@
 # Native OpenCode integration: decision and runtime
 
-Decision for running OpenCode 2.5.1 as a persistent server with controller-created linked worktrees, behind the one existing deterministic controller. Planning stays with Claude. Contracts, work packages and owner decisions are in [opencode-native-delivery.md](opencode-native-delivery.md).
+Decision for running OpenCode as a persistent server with controller-created linked worktrees, behind the one existing deterministic controller. Planning stays with Claude. Contracts, work packages and owner decisions are in [opencode-native-delivery.md](opencode-native-delivery.md).
 
-Status: Proposed, pending owner approval (issue 131).
+Status: Implemented (#143; decision issue 131). The implemented and validated target is OpenCode 2.6.4. The 2.5.1 figures below are the R3 baseline the decision was written against and are kept as history; where the guides give a 2.6.4 behavior, the guides win.
 
 Revision checked: main `17f1444` (the cited code is unchanged since `f79c5da`, where the plan was verified; main has since moved to `035339f`, a change to `tests/requirements.txt` only). Owner baseline means the private master memory v7.27, accepted by the owner on 19 December 2026, cited as `(R3 baseline)`; it is not published and raw evidence is never copied. Facts not verified here say `unverified`, `agent-reported` or name a probe (P1 to P7, checked just in time by the gates G1 to G4 of [delivery 5](opencode-native-delivery.md#5-ordered-work-packages)).
 
