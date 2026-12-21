@@ -566,6 +566,16 @@ def test_native_turn_stream_over_one_mib_completes(env):
     assert len(result.exit.stdout) > 2 * 1024 * 1024
 
 
+def test_native_output_limit_is_an_orphan_candidate_with_its_session(env):
+    result = run_one(env, "edit+big", env.job("p1-1"), output_bytes=256 * 1024)
+    assert result.outcome == "output_limit" and result.commit is None and result.session == SESSION
+    assert result.exit.state == State.FAILED and result.exit.reason == "worker output exceeded its byte limit"
+    assert "output_limit" in native_config.POSSIBLY_ACTIVE and Path(result.workspace).is_dir()
+    rows = env.journal()
+    assert [row["event"] for row in rows] == ["worktree", "turn.start", "session", "turn.end"]
+    assert rows[-1]["outcome"] == "output_limit" and rows[-1]["session"] == SESSION
+
+
 DENIED = ["git commit -am x", "git push origin HEAD", "git stash pop", "git checkout main", "git config core.x y",
           "git worktree add ../x", "git update-ref refs/heads/x HEAD"]
 # Documented residual risk 1: the deny list matches command text only, so these still pass it. A change that stops
