@@ -181,8 +181,9 @@ def remove(target, *, break_lock: bool = False) -> RemoveResult:
         tmp = assets.temp_name(assets.MANIFEST)
         try:
             tree.check_parents(root, tmp)
-            if tree.current(root, tmp)[0] not in ("absent", "file"):
-                problems.append((tmp, "unexpected temporary file"))
+            reason = tree.temp_problem(root, tmp)
+            if reason:
+                problems.append((tmp, reason))
         except Refused as e:
             problems += e.problems
         if problems:

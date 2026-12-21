@@ -143,7 +143,7 @@ test -f "${BACKUP:?}/tld-assets.json" && {
 |---|---|
 | `foreign file`, `modified since install` | a file at an owned path is not ours or was edited. Move it away or restore it, then rerun. |
 | `unlisted tld- entry`, `tld entry in a singular folder`, `skill name tld-... is reserved` | something with a `tld-` name that no release lists. It is never deleted; rename or move it. |
-| `symbolic link`, `not a regular file`, `unexpected temporary file` | a link, device or stray `.tld-tmp` file in the namespace. Remove it by hand after reading it. |
+| `symbolic link`, `not a regular file`, `unexpected temporary file` | a link, device or stray `.tld-tmp` file in the namespace (also `tld-assets.json.tld-tmp`, `tld-assets.pending.json.tld-tmp`). tld deletes only its own leftover (one link, yours, mode within 0644, at most 1 MiB) and never any other: inspect it, remove it by hand, then rerun. |
 | `not owned by the running user or writable by others`; from `check`: `folder writable by group or others` | a directory under the target. Fix owner and mode (`chmod go-w`), run as the owner; `check` needs no ownership. |
 | `installed X is newer than Y: use --allow-downgrade`, `pending apply of X ...` | an older tld: see Rollback; for a pending apply install the version named, then see Interrupted apply and stale lock. |
 | `target is not writable`, `locked`, `stale lock` | run as the owner of the directory on the host (`check` works anywhere); for a lock see Interrupted apply and stale lock. |

@@ -52,6 +52,10 @@ Before it writes anything the installer SHALL refuse the whole apply, name each 
 - **WHEN** a temporary file of an owned path exists and no pending apply lists that path
 - **THEN** apply refuses it, writes nothing and exits 1
 
+#### Scenario: Temporary file that no interrupted write left
+- **WHEN** a file with a reserved temporary name exists that is not a regular file with one link, owned by the running user, with a mode within 0644 that keeps owner read and write and no larger than the metadata limit
+- **THEN** apply and remove keep it byte for byte, name it, tell the administrator to inspect and remove it by hand, write nothing and exit 1; a leftover with those marks is deleted and the run completes
+
 ### Requirement: Reserve the tld namespace for collision detection
 The installer SHALL reserve the names that start with `tld-` in the skills, agents and commands folders, and the same names in the singular `skill`, `agent` and `command` folders. Apply SHALL refuse any entry in the reserved names that no valid manifest or journal lists. Check and remove SHALL use the same definition of the reserved names. Membership in the reserved names alone SHALL never be treated as ownership for deletion.
 

@@ -467,3 +467,28 @@ def test_install_modules_share_helpers_through_public_names():
         text = (src / name).read_text()
         assert "_CREATE" not in text and "def _state" not in text, name
     assert all(callable(getattr(tree, n)) for n in ("current", "sweep", "drop_temp", "ancestors", "safe", "parent_problem", "remove_file"))
+
+
+@pytest.mark.parametrize("kind", ["hard link", "mode 0666", "mode 0755", "other owner", "oversize"])
+def test_install_remove_preserves_a_foreign_manifest_temp(target, monkeypatch, kind):
+    from test_install_tree import make_foreign
+
+    install(target)
+    tmp = assets.MANIFEST + TMP
+    make_foreign(target / tmp, kind, monkeypatch)
+    content = (target / tmp).read_bytes()
+    before = full_snap(target)
+    with pytest.raises(tree.Refused) as e:
+        state.remove(target)
+    assert e.value.problems == [(tmp, tree.FOREIGN_TEMP)] and e.value.partial is False
+    assert full_snap(target) == before and (target / tmp).read_bytes() == content
+
+
+def test_install_remove_cleans_its_own_leftover_manifest_temp(target):
+    from test_install_tree import make_leftover
+
+    install(target)
+    make_leftover(target / (assets.MANIFEST + TMP))
+    res = state.remove(target)
+    assert sorted(res.removed) == sorted(V1) and not res.kept
+    assert not (target / (assets.MANIFEST + TMP)).exists() and not (target / assets.MANIFEST).exists()
