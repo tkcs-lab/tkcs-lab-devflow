@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Cloud review is requested per run
-A native run SHALL call a cloud model only when the run was started with the cloud review request, and each call SHALL need its own operator confirmation that names the commit, the input digest, the model and the input size. No other model SHALL be substituted and no confirmation SHALL cover a second call.
+A native run SHALL call a cloud model only when the run was started with the cloud review request, and each review invocation SHALL need its own operator confirmation that names the commit, the input digest, the model and the input size. No other model SHALL be substituted and no confirmation SHALL cover a second invocation. One invocation may send several provider requests.
 
 #### Scenario: No cloud call without the request
 - **WHEN** a native run is started without the cloud review request
@@ -24,7 +24,7 @@ A run that asked for a cloud review SHALL publish only with an accepted review o
 
 #### Scenario: An interrupted cloud call is not repeated silently
 - **WHEN** a run is resumed after a cloud call with no recorded end
-- **THEN** the call is recorded as unknown and a new call needs a new confirmation that names the earlier one
+- **THEN** the operator first acknowledges the possibly active call, which is recorded as unknown, and then separately confirms any new call
 
 ### Requirement: Bounded native correction
 The native controller SHALL correct a blocking finding only within the edit paths approved for its phase, SHALL allow at most two correction rounds per phase, two final rounds per run and four attempts per phase, and SHALL derive these counts from the recorded attempts.
@@ -32,6 +32,10 @@ The native controller SHALL correct a blocking finding only within the edit path
 #### Scenario: A blocking finding outside the approved paths stops the run
 - **WHEN** a blocking finding names a path outside its phase's edit list
 - **THEN** no correction starts for any finding of that set and the run stops for a human decision
+
+#### Scenario: The attempt budget takes precedence
+- **WHEN** a correction or final round is still available but the phase has four recorded attempts
+- **THEN** no attempt starts
 
 #### Scenario: Rounds and attempts are bounded
 - **WHEN** the rounds or the attempts of a phase are used up and blocking findings remain
@@ -77,6 +81,10 @@ When an export helper is configured, a finished native run SHALL be exported onc
 - **WHEN** the helper fails, is missing or does not answer in time
 - **THEN** the run keeps its state and the failure is recorded once
 
+#### Scenario: An interrupted export is not sent again
+- **WHEN** the controller stopped after the export began and before its outcome was recorded
+- **THEN** the outcome is recorded as unknown and the helper is not called again
+
 #### Scenario: No timestamp is invented
 - **WHEN** a turn or check has no recorded end
 - **THEN** it is left out of the export and counted in the ledger
@@ -115,6 +123,24 @@ When an export helper is configured, a finished native run SHALL be exported onc
 #### Scenario: A resume stops at a recovery gate for a turn that may still be active
 - **WHEN** a native run is resumed and an earlier turn ended cancelled, timed out, stalled, at the output cap, incomplete or unconfirmed, or has no recorded end
 - **THEN** the resume asks the operator to confirm the turn by session, worktree and outcome before it changes anything, refuses without that confirmation, and records the confirmation so that only newer turns are asked about later
+
+### Requirement: Recovery of a damaged journal tail
+Before appending, the controller SHALL recover an unterminated last journal line under the writer lock, keeping a complete record and preserving a truncated one as separate evidence.
+
+#### Scenario: A complete last record without a newline is kept
+- **WHEN** the last line is a complete record with no newline
+- **THEN** the record is kept and the next record starts on its own line
+
+#### Scenario: A truncated last record is preserved and cut off
+- **WHEN** the last line is truncated
+- **THEN** its bytes are saved beside the journal, the journal is cut back to the last complete line and remains readable
+
+### Requirement: Shared Git baseline for a whole run
+A native run SHALL record the shared Git configuration, attributes, excludes and hooks before its first turn and SHALL never replace that record. A difference SHALL stop turns, retries, integration and resume.
+
+#### Scenario: Shared Git state changed between interruption and resume
+- **WHEN** one of those entries changed while the run was stopped
+- **THEN** the resume refuses, names the entry and writes nothing
 
 ## MODIFIED Requirements
 
