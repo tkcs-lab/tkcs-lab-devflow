@@ -116,6 +116,15 @@ When an export helper is configured, a finished native run SHALL be exported onc
 - **WHEN** a native run is resumed and an earlier turn ended cancelled, timed out, stalled, at the output cap, incomplete or unconfirmed, or has no recorded end
 - **THEN** the resume asks the operator to confirm the turn by session, worktree and outcome before it changes anything, refuses without that confirmation, and records the confirmation so that only newer turns are asked about later
 
+## MODIFIED Requirements
+
+### Requirement: Native role preflight
+The native entry SHALL evaluate the roles the approved profile requires at the phase, final and definition-of-done points before any ledger exists, and SHALL refuse a role in edit mode, a role the native route cannot run, or the change report role without its configured pinned archive, without editing the profile.
+
+#### Scenario: A profile that needs an unsupported role is refused
+- **WHEN** the approved profile requires an edit-mode role, the refactorer or website maintenance role, or the change report role without its archive
+- **THEN** the entry stops before it creates a ledger or a worktree and names what is missing
+
 ## REMOVED Requirements
 
 ### Requirement: Recovery of an interrupted native run
