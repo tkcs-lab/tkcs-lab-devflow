@@ -1,8 +1,8 @@
 # Native OpenCode integration: decision and runtime
 
-Decision for running OpenCode 2.5.1 as a persistent server with controller-created linked worktrees, behind the one existing deterministic controller. Planning stays with Claude. Contracts, work packages and owner decisions are in [opencode-native-delivery.md](opencode-native-delivery.md).
+Decision for running OpenCode as a persistent server with controller-created linked worktrees, behind the one existing deterministic controller. Planning stays with Claude. Contracts, work packages and owner decisions are in [opencode-native-delivery.md](opencode-native-delivery.md).
 
-Status: Proposed, pending owner approval (issue 131).
+Status: Implemented (#143; decision issue 131). The implemented and validated target is OpenCode 2.6.4. The 2.5.1 figures below are the R3 baseline the decision was written against and are kept as history; where the guides give a 2.6.4 behavior, the guides win.
 
 Revision checked: main `17f1444` (the cited code is unchanged since `f79c5da`, where the plan was verified; main has since moved to `035339f`, a change to `tests/requirements.txt` only). Owner baseline means the private master memory v7.27, accepted by the owner on 19 December 2026, cited as `(R3 baseline)`; it is not published and raw evidence is never copied. Facts not verified here say `unverified`, `agent-reported` or name a probe (P1 to P7, checked just in time by the gates G1 to G4 of [delivery 5](opencode-native-delivery.md#5-ordered-work-packages)).
 
@@ -118,12 +118,23 @@ flowchart LR
 - Server URL and model alias come from the operator's configuration outside the checkout. The HTTP API (`interrupt`, `wait`, events) replaces the subprocess only after probe P5 passes (and P4 for abort behaviour), behind the same protocol.
 - Limits for native turns: attempt deadline 3600 s, stall limit 1800 s without a JSON event (one long generation lasted about 21 min in R3 history), kill by process group, reusing `src/tld/workers/process.py:26-66`.
 
+**Built (#143).** R4.3a is built as the modules `native_config.py` (configuration and journal), `worktree.py` (linked worktrees, shared-state comparison, proposal), `opencode_run.py` (command line, events, session check), `native.py` (`NativeController`, a subclass of `Controller`) and `native_preflight.py` under `src/tld/workers/`, with `Implementation.execute(resume=...)`, `implement.py --runtime native` and the `tld-implementer` asset; the operator guide is [opencode-native-run.md](../guides/opencode-native-run.md). Departures from the text above, recorded in `docs/plans/143/deviations.md`:
+
+- The `SessionRuntime` switch is the subclass `NativeController`, and the journal is `native-journal.jsonl`, not `telemetry.jsonl`.
+- `--dir` does not exist on OpenCode 2.6.4, so the process working directory is the worktree (`dir_flag` stays false).
+- The real session title is `tld-<run>-<task>-<seq>` while the ledger title is `tld-<approval id>-<label>`; orphans are found by the prefix `tld-<run_id>-<label>`.
+- Native verification limits only seconds and log bytes, so a `setsid` descendant can outlive a timeout (an accepted risk).
+- A resume records its deviation entry with the tag `retry` (text `Resume: ...`), and journal resume events list the inventory one line per worktree.
+- The permission probe P6 moved to pack B after the implementer release, and `git worktree list` is not an invariant.
+
+Review binding, correction rounds, concurrency acceptance, cloud review and telemetry export are R4.3b (issue 144).
+
 ## 6. Worktree safety model
 
-- W1: the controller, not the model, runs `git worktree add --detach <worktree root>/<run>/<phase>-<attempt> <base sha>` from the trusted checkout. The worktree root lies outside the canonical checkout. Every worktree is recorded in the ledger (`worktrees[]`: path, base, attempt); only recorded worktrees are ever removed. Never `prune`, `reset`, `clean` or `stash` anything else (the owner's checkout held dirty worktrees of unknown provenance, R3 baseline, agent-reported).
+- W1: the controller, not the model, runs `git worktree add --detach <worktree root>/<run>/<label> <base sha>` from the trusted checkout. The worktree root lies outside the canonical checkout. Every worktree is recorded in the ledger (`worktrees[]`: path, base, attempt). The controller never removes, prunes, resets, cleans or stashes anything; the owner removes a finished worktree by hand (see the [run guide](../guides/opencode-native-run.md#evidence)). The reason: the owner's checkout held dirty worktrees of unknown provenance (R3 baseline, agent-reported).
 - W2: preflight on the canonical checkout: clean, expected branch, `HEAD` equals the approval's base after fetch. A mismatch blocks (an earlier session started at the wrong revision).
 - W3: the session directory equals the worktree. The driver starts the process with the worktree as its working directory; whether 2.5.1 records that directory for the session, and whether `--dir` is accepted, is unverified (probe P2). Until P2 passes, the first line of every worker brief is `git rev-parse HEAD` with a stop on mismatch, and the controller compares the worktree `HEAD` after the turn.
-- W4: invariants digest before and after each turn: `git for-each-ref` of the shared repository, `git worktree list`, repository and worktree config files, the hooks directory listing. Any change except the worktree's own files rejects the attempt (`rejection: invariants`) and preserves the worktree.
+- W4: invariants digest before and after each turn: `git for-each-ref` of the shared repository, `git worktree list`, repository and worktree config files, the content digest of the hooks (each hook hashed in bounded reads, a symlink recorded with its target and never followed; a detective consistency check, not isolation). Any change except the worktree's own files rejects the attempt (`rejection: invariants`) and preserves the worktree.
 - W5: Git-backed proposal extraction by the controller only, never by a model or from the model's own diff. Inputs: the recorded base commit and the worktree, read with the isolated Git environment of `src/tld/workers/repository.py:63-72`, hooks disabled and the worktree index ignored (a worker's `git add` changes nothing). The controller enumerates tracked changes against the base (`git diff --raw -z --no-renames BASE`), untracked files and ignored files (`git status --porcelain=v2 --ignored -z`), then reads each listed path with `lstat`, no symlink followed.
   - Accepted into the proposal: a regular text file that is listed in the phase's literal edit scope, is not ignored, keeps its mode, and passes the size, secret and path rules of `checked_changes` (`src/tld/workers/repository.py:194`). `Repository.stage` (`src/tld/workers/repository.py:121`) builds the proposal commit from those bytes with a temporary index.
   - Rejected (`rejection: scope`): a tracked change outside the edit scope, a mode change, a symlink, submodule or special file, a binary or oversized file, a secret hit, an ignored file named in the edit scope, a moved `HEAD` (the worker committed or switched branch).
@@ -154,7 +165,7 @@ A worktree is not an operating-system security boundary, and neither is mode 070
 
 | Event | Handling | Counts as |
 |---|---|---|
-| Interruption (controller or server stops) | `tld implement --resume` (proposed) re-verifies approval, binding and that `refs/heads/<feature>` equals `ledger.head`, marks attempts left `running` as `abandoned`, records their sessions under `orphan_sessions`, preserves their worktrees, starts a fresh attempt from the head; never reuses an abandoned worktree (today there is no resume, `src/tld/implementation/controller.py:153`) | attempt in `attempts_total`, no correction round |
+| Interruption (controller or server stops) | Built (#143): `implement.py --runtime native --resume` (see [Resuming](../guides/opencode-native-run.md#resuming) in the run guide) re-verifies approval, binding and that `refs/heads/<feature>` equals `ledger.head`, marks attempts left `running` as `abandoned`, records their sessions under `orphan_sessions`, preserves their worktrees, starts a fresh attempt from the head; never reuses an abandoned worktree | attempt in `attempts_total`, no correction round |
 | Execution failure, timeout, cancel | one retry from the latest head, as today | execution attempt, within `ATTEMPTS` |
 | Verification failure of the proposal | `rejected`; correction by R-true resume or fresh attempt with the failing evidence | correction round |
 | Review finding (phase roles, final review) | same correction path; final-review repair rounds rise from one (`src/tld/implementation/controller.py:427-429`) to two, recommended, pending O4, each re-running gates and the final review for the new head | correction round, or repair round |

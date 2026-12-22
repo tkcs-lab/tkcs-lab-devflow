@@ -90,6 +90,7 @@ class Job:
     read_paths: frozenset[str] = frozenset()
     against: str | None = None
     role: Role | None = None
+    label: str = ""
 
     @property
     def editable(self):
@@ -120,6 +121,10 @@ class Result:
     report: str = ""
     changes: tuple[Change, ...] = ()
     commit: str | None = None
+    session: str | None = None
+    workspace: str | None = None
+    unexpected: tuple = ()
+    outcome: str = ""
 
 
 @dataclass(frozen=True)
@@ -187,10 +192,13 @@ class Controller:
                  parallelism: int, limits: Limits = Limits()):
         if type(parallelism) is not int or parallelism < 1:
             raise Blocked("parallelism must be a positive integer")
-        self.repo, self.runtime, self.limits = repository, runtime, limits
         self.runner = runner.resolve(strict=True)
         if self.runner.is_relative_to(repository.project) or not os.access(self.runner, os.X_OK):
             raise Blocked("local execution requires an administrator's executable outside the project")
+        self._setup(repository, runtime, limits, parallelism)
+
+    def _setup(self, repository, runtime, limits, parallelism):
+        self.repo, self.runtime, self.limits = repository, runtime, limits
         self._pool = ThreadPoolExecutor(max_workers=parallelism)
         self._parallelism = parallelism
         self._active = {}

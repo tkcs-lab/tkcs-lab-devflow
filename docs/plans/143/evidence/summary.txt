@@ -1,0 +1,34 @@
+# Probe pack A: results
+
+Run on 2026-12-21 on `<host>` (the deployment host name is withheld), OpenCode `v2.6.4`, model `bifrost/local-coder`, in a disposable repository under `/workspace` (deleted afterwards). `X` was `./personal exec -T -u coder opencode`; every call ran with standard input closed. The files in this folder are the captured outputs, copied exactly. They are probe prompts and answers and the first lines of `./personal`; no secret is in them.
+
+## Answers
+
+| Plan step | Question | Result |
+|---|---|---|
+| 1 | Wrapper form | `./personal` is `sudo docker compose --env-file .env -p tkcs-personal -f compose.personal.yml "$@"`; the container service is `opencode`. `X` is `./personal exec -T -u coder opencode` (`personal-usage.txt`). `sudo` asks for a password, so run `sudo -v` first. |
+| 2 | Identity | `coder`, uid 10001, gid 10001, working directory `/workspace` (`identity.txt`). |
+| 2 | Version and flags | `opencode v2.6.4`. `run` has `--server`, `--model`, `--agent`, `--format json`, `--title`, `--session/-s`, `--continue`, `--fork`, `--worktree/-w`, `--file`, `--archived`, `--thinking`, `--auto`. It has **no `--dir`**. `session` has `list`, `delete`, `export`, `import`. `session export` has `--sanitize` and takes `--server` (`opencode-*-help.txt`). |
+| 4 | Event stream and session id | One JSON object per line with a top-level `type` (`step_start`, `tool_use`, `text`, `step_finish`) and a top-level `sessionID` on every line, identical in all of them: `ses_d681ff110ffeSYpk0RVZ3q0wdv`. The assistant text is in the `text` event (`part.text`); the end of a turn is `step_finish` with `part.reason` `stop` (`tool-calls` ends an intermediate step). The server ran `git rev-parse HEAD` as a `tool_use` event with the commit in `part.state.output` (`opencode-run-events.jsonl`). |
+| 5 | Session export | Exit 0, one JSON object `{info, messages}`. `info.location.directory` is the **worktree** directory the run started in (`/workspace/tld-probe-V3Bbqo/wt`), and the main directory is not named. `info.id` is the session id, `info.title` the title, `info.outcome` `succeeded`, `info.projectID` the repository's root commit (`session-export.json`). |
+| 6 | Working directory | A run started from the repository's main directory worked (exit 0, own session `ses_d681e42bcffeZaRIkZpjD5WMe9`). `--dir` is not accepted: the command prints its help text and exits 1, and no session is created. The process working directory is therefore the only way to pick the directory, and phase p5 keeps `dir_flag` false. |
+| 7 | Resume | `-s <id>` on the running server continued the same session: every event carries the same id, and the export grew from 5310 to 7211 bytes (`opencode-run-events-resume.jsonl`). |
+| 8 | Cancel | `timeout -s TERM 30` ended the client with exit 124 after one `step_start` event and no text (`opencode-run-events-cancelled.jsonl`). The export stayed at 4261 bytes in three samples 60 seconds apart: the server did not keep generating. This covers a cancel before the first token only (first token took about 40 seconds in step 4, with a cold model); a cancel in the middle of generation was not observed. |
+| 9 | Orphan inspection | `session list` lists the sessions of the **project** (repository), newest first, as `<id> TAB <title> TAB <date>`; listing from the worktree showed sessions started from the worktree and from `main`, so it is by repository and not by directory. Listing from `/workspace` (another project) did not show them. An orphan is found by title from inside the repository. `session delete <id>` works and `export` of a deleted id prints `Session not found: <id>`. |
+
+## Probe sessions and their final state
+
+| Label | Session | Title | Final state |
+|---|---|---|---|
+| a4 | `ses_d681ff110ffeSYpk0RVZ3q0wdv` | `tld-probe-a4` | completed, resumed once (a7), deleted |
+| a6 | `ses_d681e42bcffeZaRIkZpjD5WMe9` | `tld-probe-a6` | completed, deleted |
+| a6d | none | `tld-probe-a6d` | the `--dir` run was rejected before a session existed |
+| a8 | `ses_d681d58b0ffed4nr69jYOEUKVJ` | `tld-probe-a8` | client cancelled after 30 s, stopped (size constant), deleted |
+
+The probe directory was removed and `/workspace/tld-probe-*` no longer exists.
+
+## What went wrong on the way (for the operator guide)
+
+- `docker compose exec -T` hangs when its standard input is a terminal; it printed `got 3 SIGTERM/SIGINTs, forcefully exiting` when interrupted. Every container call must run with standard input closed (`exec < /dev/null` at the top of a script, or `< /dev/null` on the call).
+- A loop that reads a file with `while read ... done < file` loses its remaining lines to a container call inside it, because the call also reads standard input. Loop over a list with `for`, or close standard input for the call.
+- The guard that ends with `exit 1` closes an interactive SSH shell; run the packs from a script file.

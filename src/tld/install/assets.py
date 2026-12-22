@@ -48,11 +48,34 @@ READ_ONLY_SHELL = (
     "git worktree list --porcelain",
     "git remote -v",
 )
+IMPLEMENTER = "implementer"
+# Best-effort defense against accidents. Patterns match command text and are bypassable (command git, absolute paths, env, sh -c, aliases, interpreters, -C). Not a security boundary; the controller never relies on it.
+IMPLEMENT_DENY = (
+    "git commit *",
+    "git push *",
+    "git pull *",
+    "git fetch *",
+    "git stash *",
+    "git checkout *",
+    "git switch *",
+    "git reset *",
+    "git clean *",
+    "git rebase *",
+    "git merge *",
+    "git branch *",
+    "git tag *",
+    "git config *",
+    "git worktree *",
+    "git restore *",
+    "git remote *",
+    "git update-ref *",
+)
 _ACTIONS = ("edit", "execute", "shell", "subagent", "websearch", "webfetch")
 _EFFECTS = {
     "review": ("deny", "deny", "deny", "deny", "deny", "deny"),
     "command": ("deny", "ask", "ask", "deny", "deny", "deny"),
     "edit": ("ask", "ask", "ask", "deny", "deny", "deny"),
+    "implement": ("allow", "allow", "allow", "deny", "deny", "deny"),
 }
 _CHECKLIST_LINK = re.compile(r"\.\./checklists/([A-Za-z0-9._-]+\.md)")
 
@@ -85,10 +108,14 @@ def permissions(kind: str) -> list[dict]:
     ]
     if kind == "review":
         entries += [{"action": "shell", "resource": cmd, "effect": "allow"} for cmd in READ_ONLY_SHELL]
+    if kind == "implement":
+        entries += [{"action": "shell", "resource": r, "effect": "deny"} for r in IMPLEMENT_DENY]
     return entries
 
 
-def render_agent(role: str, card: str, checklists: dict[str, str]) -> str:
+def render_agent(role: str, card: str, checklists: dict[str, str], kind: str | None = None) -> str:
+    if kind is None:
+        kind = ROLE_KINDS[role]
     lines = card.splitlines()
     description = None
     for i, line in enumerate(lines):
@@ -98,7 +125,7 @@ def render_agent(role: str, card: str, checklists: dict[str, str]) -> str:
     if not description:
         raise ValueError(f"role card '{role}' has no description line after its '# Role:' line")
     head = ["---", f"description: {json.dumps(description, ensure_ascii=False)}", "mode: primary", "permissions:"]
-    for p in permissions(ROLE_KINDS[role]):
+    for p in permissions(kind):
         head += [f"  - action: {p['action']}", f"    resource: {json.dumps(p['resource'])}", f"    effect: {p['effect']}"]
     head.append("---")
     text = "\n".join(head) + "\n" + card
@@ -171,12 +198,13 @@ def _lint_agent(path: str, fm: dict) -> list[str]:
     if fm.get("mode") != "primary":
         problems.append(f"{path}: mode must be primary")
     perms = fm.get("permissions")
-    if role not in ROLE_KINDS:
+    kind = "implement" if role == IMPLEMENTER else ROLE_KINDS.get(role)
+    if kind is None:
         problems.append(f"{path}: unknown role {role}")
-    elif perms != permissions(ROLE_KINDS[role]):
-        problems.append(f"{path}: permissions differ from the {ROLE_KINDS[role]} template")
+    elif perms != permissions(kind):
+        problems.append(f"{path}: permissions differ from the {kind} template")
     for p in perms if isinstance(perms, list) else []:
-        if isinstance(p, dict) and p.get("effect") == "allow" and "*" in str(p.get("resource")):
+        if kind != "implement" and isinstance(p, dict) and p.get("effect") == "allow" and "*" in str(p.get("resource")):
             problems.append(f"{path}: allow entry with a wildcard resource")
     return problems
 
@@ -190,6 +218,12 @@ def build() -> dict[str, bytes]:
         elif rel.endswith(".command.md") and "/" not in rel:
             name = rel[: -len(".command.md")]
             files[f"commands/{name}.md"] = data
+        elif rel.endswith(".agent.md") and "/" not in rel:
+            if rel != "tld-implementer.agent.md":
+                raise ValueError(f"unknown asset source: {rel}")
+            files["agents/tld-implementer.md"] = render_agent(
+                IMPLEMENTER, data.decode("utf-8"), {}, kind="implement"
+            ).encode("utf-8")
         else:
             raise ValueError(f"unknown asset source: {rel}")
     trees = {name: source.read_tree(name) for name in ("roles", "checklists", "stacks", "playbooks")}

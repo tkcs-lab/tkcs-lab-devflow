@@ -9,6 +9,8 @@ Keep the pinned runtime and model route from the worker guide. Provide the prein
 OpenSpec package when the plan declares a specification change. A delta that adds a capability
 needs an explicit Purpose, which OpenSpec carries into the generated specification during archive.
 
+A native runtime also exists: it runs the same approved plan on the persistent OpenCode server with the local model, in linked worktrees, inside the container. Its operator guide is [opencode-native-run.md](opencode-native-run.md); the command shape is `implement.py --runtime native --native-config FILE --approval ID --branch B --title T` (add `--resume` to continue an interrupted run). Without `--runtime` this guide applies unchanged.
+
 Approve a Claude plan that is pushed on its feature branch, then run it from that plan commit:
 
 ```sh

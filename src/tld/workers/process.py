@@ -21,6 +21,9 @@ class State(StrEnum):
     TIMED_OUT = "timed_out"
 
 
+OUTPUT_LIMIT = "worker output exceeded its byte limit"
+
+
 @dataclass(frozen=True)
 class Limits:
     seconds: int = 300
@@ -63,7 +66,7 @@ def _exited(process):
     return os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
 
 
-def run(argv, home: Path, env, limits: Limits, cancel: Event, started) -> Exit:
+def run(argv, home: Path, env, limits: Limits, cancel: Event, started, *, stall: int | None = None) -> Exit:
     """Supervise a Linux runner and cap combined stdout/stderr without deadlocking pipes."""
     if cancel.is_set():
         return Exit(State.CANCELLED)
@@ -74,6 +77,7 @@ def run(argv, home: Path, env, limits: Limits, cancel: Event, started) -> Exit:
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True) as process:
         try:
             started()
+            last = time.monotonic()
             with selectors.DefaultSelector() as pipes:
                 pipes.register(process.stdout, selectors.EVENT_READ, "stdout")
                 pipes.register(process.stderr, selectors.EVENT_READ, "stderr")
@@ -85,6 +89,9 @@ def run(argv, home: Path, env, limits: Limits, cancel: Event, started) -> Exit:
                     if remaining <= 0:
                         state = State.TIMED_OUT
                         break
+                    if stall is not None and time.monotonic() - last > stall:
+                        state, reason = State.TIMED_OUT, "no output for the stall limit"
+                        break
                     exited = _exited(process)
                     if exited:
                         _signal_group(process, signal.SIGKILL)
@@ -95,10 +102,11 @@ def run(argv, home: Path, env, limits: Limits, cancel: Event, started) -> Exit:
                         if not chunk:
                             pipes.unregister(key.fd)
                             continue
+                        last = time.monotonic()
                         available = limits.log_bytes - sum(map(len, logs.values()))
                         logs[key.data].extend(chunk[:available])
                         if len(chunk) > available:
-                            state, reason = State.FAILED, "worker output exceeded its byte limit"
+                            state, reason = State.FAILED, OUTPUT_LIMIT
                             break
                     if state == State.FAILED:
                         break
