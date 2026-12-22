@@ -5,6 +5,8 @@ entry of the released version at the top of the GitHub release, above the list o
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-22
+
 ### Fixed
 
 - A native OpenCode turn is accepted only when the process exits 0, the output ends with `step_finish` of reason `stop` and the server export reports `succeeded`; an unfinished or truncated turn is `incomplete` and yields no proposal.
