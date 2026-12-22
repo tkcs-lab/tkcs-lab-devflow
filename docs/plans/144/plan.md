@@ -187,7 +187,7 @@ Report: trace id, spans seen, spans omitted, one screenshot.
 - R7: the export helper and dashboard live outside this repository; a change to their contract breaks export only, never a run.
 - R8: audit commands and reflektor scripts run code with network access as `coder`.
 
-## 7. Implementation manifest
+## Implementation manifest
 
 ```yaml
 plan_slug: native-review-correction
@@ -376,7 +376,7 @@ phases:
     complexity: M
     touches: [src/tld/implementation/native.py, src/tld/implementation/controller.py, tests/adapters/opencode/test_native_implement.py]
     edit: [src/tld/implementation/native.py, src/tld/implementation/controller.py, tests/adapters/opencode/test_native_implement.py]
-    read: [src/tld/implementation/rounds.py, src/tld/workers/native.py, src/tld/workers/local.py, src/tld/implementation/git.py]
+    read: [src/tld/implementation/rounds.py, src/tld/workers/local.py, src/tld/implementation/git.py]
     verify:
       - run: .venv/bin/python -m pytest tests/adapters/opencode -q
     brief: |
