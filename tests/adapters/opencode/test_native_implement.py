@@ -77,6 +77,7 @@ class FakeWorkers:
         self.calls, self.ordinals, self.starts = Counter(), Counter(), []
         self.on_start, self.unexpected, self.review_calls = None, (), 0
         self.review_foreign, self.role_foreign = False, False
+        self.usage = {}  # label -> what that turn used: the supervision snapshot the fake leaves at turn start
 
     # -- journal ------------------------------------------------------------------------------
 
@@ -119,6 +120,14 @@ class FakeWorkers:
         path = self.root / self.run / label
         session = f"ses-{label}"
         self.log("turn.start", label, n, job.base)
+        if label in self.usage:
+            directory = self.journal.parent / "supervision"
+            directory.mkdir(exist_ok=True)
+            own = self.usage[label]
+            if not isinstance(own, str):  # a string is the raw, possibly broken, content of the file
+                own = json.dumps({"v": 1, "label": label, "stage": "end",
+                                  "own": {"requests": 0, "seconds": 0, "output_tokens": 0, **own}})
+            (directory / f"{label}.json").write_text(own)
         if action == "kill":
             raise KeyboardInterrupt
         if action == "kill-moved":
@@ -1060,3 +1069,144 @@ def test_a_controller_interrupted_while_polling_leaves_an_open_turn_and_the_resu
         env.run(resume=True)
     assert "example-1" in str(caught.value) and "ses-example-1" in str(caught.value)
     assert env.gates[-1] == RECOVERY and env.snapshot() == before and example_starts(env) == ["example-1"]
+
+
+# -- phase budgets over every attempt (plan 150, section 3.6) --------------------------------------------------
+
+
+def supervised(env, **limits):
+    """The native facts of a run with a `supervision` object, as the preflight records them."""
+    mode = limits.pop("mode", "enforce")
+    env.native = {**env.native, "supervision": {"mode": mode, **limits}}
+
+
+def used(job, key="requests"):
+    return dict(job.used).get(key)
+
+
+def example_jobs(env):
+    return [job for job in env.workers.starts if job.label.startswith("example-")]
+
+
+def test_a_budget_used_by_attempt_one_limits_attempt_two_and_after_a_resume_attempt_three(env):
+    supervised(env, phase_max_requests=10)
+    env.workers.usage = {"example-1": {"requests": 6, "seconds": 5.5}, "example-2": {"requests": 3}}
+    env.workers.script["example"] = ["bad", "kill", "bad"]
+    env.interrupted()  # attempt 1 fails the checks, attempt 2 is interrupted after its snapshot
+    first, second = example_jobs(env)
+    assert first.used == (("output_tokens", 0), ("requests", 0), ("seconds", 0))  # nothing used yet: the whole budget
+    assert second.used == (("output_tokens", 0), ("requests", 6), ("seconds", 5.5))
+    env.workers.usage["example-3"] = {"requests": 1}
+    with pytest.raises(NeedsHuman, match=r"native budget: phase example has no requests left \(10 of 10 used by"):
+        env.run(resume=True)  # attempt 2 was abandoned but still counts: attempt 3 got what was left, used it, failed
+    third = example_jobs(env)[2]
+    assert used(third) == 9 and used(third, "seconds") == 5.5
+    assert len(example_jobs(env)) == 3  # nothing left: no fourth turn started
+    ledger = env.ledger()
+    assert ledger["state"] == "blocked" and len(ledger["phases"]["example"]["attempts"]) == 3  # no attempt was added
+    assert [row["state"] for row in ledger["phases"]["example"]["attempts"]] == ["failed", "abandoned", "failed"]
+
+
+@pytest.mark.parametrize("key, name, text", [("phase_max_requests", "requests", "requests"),
+                                              ("phase_max_seconds", "seconds", "seconds"),
+                                              ("phase_max_output_tokens", "output_tokens", "output tokens")])
+def test_a_phase_with_nothing_left_starts_no_turn(env, key, name, text):
+    supervised(env, **{key: 100})
+    env.workers.usage = {"example-1": {name: 100}}  # exactly the budget: nothing is left
+    env.workers.script["example"] = ["bad"]
+    with pytest.raises(NeedsHuman, match=rf"native budget: phase example has no {text} left"):
+        env.run()
+    assert len(example_jobs(env)) == 1
+    attempts = env.ledger()["phases"]["example"]["attempts"]
+    assert len(attempts) == 1 and attempts[0]["state"] == "failed"  # no attempt record for the refused turn
+
+
+def test_a_budget_leaves_the_rest_when_less_than_all_was_used(env):
+    supervised(env, phase_max_requests=100, phase_max_seconds=60)
+    env.workers.usage = {"example-1": {"requests": 99, "seconds": 59.9}}
+    env.workers.script["example"] = ["bad"]
+    env.run()
+    assert [used(job) for job in example_jobs(env)] == [0, 99]
+    assert used(example_jobs(env)[1], "seconds") == 59.9
+
+
+def test_a_started_turn_without_a_snapshot_stops_in_enforce_mode(env):
+    supervised(env, phase_max_requests=100)
+    env.workers.script["example"] = ["bad"]  # attempt 1 starts a turn and leaves no snapshot
+    with pytest.raises(NeedsHuman, match=r"native budget: the usage of example-1 is unknown"):
+        env.run()
+    assert len(example_jobs(env)) == 1
+    assert len(env.ledger()["phases"]["example"]["attempts"]) == 1
+
+
+@pytest.mark.parametrize("content", ["not json", "[]", json.dumps({"v": 1, "label": "example-1"}),
+                                     json.dumps({"v": 1, "label": "other-1", "own": {"requests": 0, "seconds": 0,
+                                                                                      "output_tokens": 0}}),
+                                     json.dumps({"v": 1, "label": "example-1",
+                                                 "own": {"requests": "9", "seconds": 0, "output_tokens": 0}}),
+                                     json.dumps({"v": 1, "label": "example-1",
+                                                 "own": {"requests": -1, "seconds": 0, "output_tokens": 0}})])
+def test_an_unreadable_snapshot_is_an_unknown_usage(env, content):
+    supervised(env, phase_max_requests=100)
+    env.workers.script["example"] = ["bad"]
+    env.workers.usage = {"example-1": content}
+    with pytest.raises(NeedsHuman, match=r"the usage of example-1 is unknown"):
+        env.run()
+    assert len(example_jobs(env)) == 1
+
+
+def test_a_started_turn_without_a_snapshot_still_retries_in_record_mode(env):
+    supervised(env, mode="record", phase_max_requests=1)
+    env.workers.script["example"] = ["bad"]
+    env.run()
+    assert [job.label for job in example_jobs(env)] == ["example-1", "example-2"]
+    assert all(job.used == () for job in env.workers.starts)  # record mode counts nothing and refuses nothing
+    assert env.ledger()["state"] == "verified"
+
+
+def test_without_a_phase_budget_enforce_mode_needs_no_snapshot(env):
+    supervised(env, repeat_reads=3)
+    env.workers.script["example"] = ["bad"]
+    env.run()
+    assert [job.label for job in example_jobs(env)] == ["example-1", "example-2"]
+    assert all(job.used == () for job in env.workers.starts)
+
+
+def test_a_turn_that_never_started_used_nothing(env):
+    """An attempt whose worktree was made but whose turn never started has no snapshot and costs nothing."""
+    supervised(env, phase_max_requests=5)
+    env.workers.usage = {"example-1": {"requests": 5}}
+    env.workers.script["example"] = ["idle", "ok"]  # the first attempt is interrupted before its turn
+    env.interrupted()
+    env.run(resume=True)
+    assert example_jobs(env)[1].used == (("output_tokens", 0), ("requests", 0), ("seconds", 0))
+    assert env.ledger()["state"] == "verified"
+
+
+def test_resume_refuses_changed_supervision_limits(env):
+    supervised(env, phase_max_requests=10)
+    env.workers.usage = {"example-1": {"requests": 6}}
+    env.workers.script["example"] = ["kill"]
+    env.interrupted()
+    before = env.snapshot()
+    other = {**env.native, "supervision": {**env.native["supervision"], "phase_max_requests": 100}}
+    with pytest.raises(Blocked) as caught:  # a larger budget would be a new decision of the operator
+        env.run(resume=True, native=other)
+    assert str(caught.value) == "the installation changed since the interrupted run"
+    record_only = {**env.native, "supervision": {**env.native["supervision"], "mode": "record"}}
+    with pytest.raises(Blocked, match="the installation changed since the interrupted run"):
+        env.run(resume=True, native=record_only)
+    assert env.snapshot() == before
+    env.run(resume=True)  # the same limits resume
+    assert env.ledger()["state"] == "verified"
+
+
+def test_a_snapshot_that_is_not_the_end_one_of_an_ended_turn_is_an_unknown_usage(env):
+    """The start write worked and a later one failed: the figures are stale, so the usage is unknown."""
+    supervised(env, phase_max_requests=100)
+    env.workers.script["example"] = ["bad"]
+    env.workers.usage = {"example-1": json.dumps({"v": 1, "label": "example-1", "stage": "start", "own": {
+        "requests": 0, "seconds": 0, "output_tokens": 0}})}
+    with pytest.raises(NeedsHuman, match=r"the usage of example-1 is unknown"):
+        env.run()
+    assert len(example_jobs(env)) == 1

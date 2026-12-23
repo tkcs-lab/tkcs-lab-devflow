@@ -557,3 +557,46 @@ def test_a_controller_interrupted_while_polling_leaves_an_open_turn_and_the_resu
         joined.run(resume=True)
     assert asked[-1][0] == RECOVERY and [row["label"] for row in asked[-1][1]["turns"]] == ["example-1"]
     assert len(joined.calls()) == calls and joined.ledger()["resumes"] == 0  # no turn started
+
+
+# -- Scenario: Budget spans attempts, through the real controller -------------------------------------------------
+
+STEP = {"type": "step_finish", "sessionID": "SESSION", "part": {"reason": "tool-calls", "tokens": {
+    "input": 10, "output": 5, "cache": {"read": 0}}}}
+
+
+def enforce(joined, **limits):
+    """The configuration with a `supervision` object; the preflight records it in the ledger's native facts."""
+    joined.write_config(verify_path=joined.path, verify_seed=str(joined.seed),
+                        verify_seed_sha256=verify_seed.digest(joined.seed),
+                        supervision={"mode": "enforce", "probed_opencode_version": VERSION, **limits})
+
+
+def test_a_budget_used_by_earlier_attempts_limits_the_next_attempt_also_after_a_resume(joined):
+    enforce(joined, phase_max_requests=5)
+    # attempt 1 completes with 3 requests and fails the trusted check; attempt 2 is interrupted after its first request
+    script(joined, "example-1", edit="bad\n", events=[STEP, STEP])
+    script(joined, "example-2", sleep=True)
+    interrupt_when_ready(joined.tmp / "ready")
+    with pytest.raises(KeyboardInterrupt):
+        joined.run()
+    first = json.loads((joined.dir / "supervision" / "example-1.json").read_text())
+    assert first["own"]["requests"] == 3 and first["used"] == {"requests": 0, "seconds": 0, "output_tokens": 0}
+    second = json.loads((joined.dir / "supervision" / "example-2.json").read_text())
+    assert second["used"]["requests"] == 3  # attempt 2 got what was left
+    # other limits are another installation: refused before anything starts
+    calls = len(joined.calls())
+    joined.write_config(verify_path=joined.path, verify_seed=str(joined.seed),
+                        verify_seed_sha256=verify_seed.digest(joined.seed),
+                        supervision={"mode": "enforce", "probed_opencode_version": VERSION, "phase_max_requests": 50})
+    with pytest.raises(Blocked, match="the installation changed since the interrupted run"):
+        joined.run(resume=True)
+    assert len(joined.calls()) == calls
+    enforce(joined, phase_max_requests=5)
+    # attempt 3 after the resume has 5 - 3 = 2 requests: its turn of two requests ends within them, one more would not
+    script(joined, "example-3", events=[STEP])
+    ledger = joined.resumed()
+    assert ledger["state"] == "verified"
+    third = json.loads((joined.dir / "supervision" / "example-3.json").read_text())
+    assert third["used"]["requests"] == 3 and third["usage"]["requests"] == 5 and third["outcome"] == "completed"
+    assert [a["number"] for a in ledger["phases"]["example"]["attempts"]] == [1, 2, 3]

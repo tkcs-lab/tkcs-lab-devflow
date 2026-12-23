@@ -2,6 +2,7 @@
 import subprocess
 import urllib.error
 import urllib.request
+from dataclasses import asdict
 
 import tld
 from tld.install import assets as installed, state
@@ -64,6 +65,9 @@ def check(config, project) -> dict:
         if found != config.verify_seed_sha256:
             raise NeedsHuman(verify_seed.MISMATCH)
         facts["verify_seed_sha256"] = found
+    if config.supervision is not None:
+        # a resume under other limits is refused: the facts are compared with the ledger's
+        facts["supervision"] = asdict(config.supervision)
     return facts
 
 
