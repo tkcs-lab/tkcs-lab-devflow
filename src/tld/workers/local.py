@@ -125,6 +125,7 @@ class Result:
     workspace: str | None = None
     unexpected: tuple = ()
     outcome: str = ""
+    stop: str = ""
 
 
 @dataclass(frozen=True)
@@ -366,7 +367,7 @@ class Controller:
                                 "verify", str(tree / cwd), command, str(home))
                     else:
                         argv = ("/bin/sh", "-ec", 'cd -- "$1"; exec /bin/sh -ec "$2"', "verify", str(tree / cwd), command)
-                    outcome = self._offline(tree, home, argv, run)
+                    outcome = self._check(tree, home, argv, run)
                     if expect:
                         outcome = _expected_exit(outcome, expect, home)
                     if outcome.state == State.COMPLETED:
@@ -388,6 +389,10 @@ class Controller:
                                        "TMPDIR": str(home), "GIT_ALLOW_PROTOCOL": "",
                                        "OPENSPEC_TELEMETRY": "0", "CI": "1"})
         return self._sandbox("worker-verify", tree, home, invocation, run.cancel, lambda: None)
+
+    def _check(self, tree, home, argv, run):
+        """Run one verification command in its own fresh tree; a runtime may prepare the tree first."""
+        return self._offline(tree, home, argv, run)
 
     def offline_command(self, tree, argv):
         """Run an administrator-selected tool against a disposable controller snapshot."""

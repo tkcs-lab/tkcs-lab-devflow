@@ -16,10 +16,10 @@ from pathlib import Path
 
 from tld.plan import local as plan
 from tld.roles import dispatch
-from tld.workers import native_config, opencode_run, process
+from tld.workers import native_config, opencode_run, process, verify_seed
 from tld.workers.local import Controller, Kind, Result
 from tld.workers.process import Exit, Limits, State
-from tld.workers.repository import Blocked, materialize
+from tld.workers.repository import Blocked, NeedsHuman, materialize
 from tld.workers.worktree import Workspace
 
 INVARIANTS = "native invariants:"
@@ -39,6 +39,7 @@ class _Attempt:
         self.report = ""
         self.changes = ()
         self.commit = None
+        self.stop = ""
 
 
 class NativeController(Controller):
@@ -246,6 +247,9 @@ class NativeController(Controller):
         try:
             if not run.cancel.is_set():
                 outcome = self._work(run, job, at)
+        except NeedsHuman as error:
+            outcome = replace(at.exit or outcome, state=State.FAILED, reason=str(error))
+            at.stop = str(error)
         except (OSError, ValueError, TypeError, KeyError, dispatch.RolesError, subprocess.SubprocessError) as error:
             outcome = replace(at.exit or outcome, state=State.FAILED, reason=str(error))
         finally:
@@ -271,11 +275,43 @@ class NativeController(Controller):
             report, changes, commit = "", (), None
         return Result(job, tuple(run.events), outcome, report, changes, commit, session=at.session,
                       workspace=str(at.path) if at.path else None, unexpected=tuple(at.unexpected),
-                      outcome=at.typed)
+                      outcome=at.typed, stop=at.stop)
 
-    def _offline(self, tree, home, argv, run):
+    def _offline(self, tree, home, argv, run, extra=None):
         env = {"HOME": str(home), "PATH": str(self.config.verify_path), "LANG": "C.UTF-8", "TMPDIR": str(home),
-               "GIT_ALLOW_PROTOCOL": "", "OPENSPEC_TELEMETRY": "0", "CI": "1"}
+               "GIT_ALLOW_PROTOCOL": "", "OPENSPEC_TELEMETRY": "0", "CI": "1", **(extra or {})}
         limits = Limits(seconds=self.config.verify_seconds, log_bytes=self.config.output_bytes)
         return process.run(list(argv), tree, env, limits, run.cancel, lambda: None)
 
+
+    def _check(self, tree, home, argv, run):
+        """With a seed: its own copy, `prepare-repo`, `prepare-env`, then the command. Preparation never counts as a check."""
+        config = self.config
+        if config.verify_seed is None:
+            return self._offline(tree, home, argv, run)
+        seed = home / "seed"
+        try:
+            verify_seed.copy(config.verify_seed, seed, config.verify_seed_sha256)
+        except NeedsHuman:
+            raise
+        except (Blocked, OSError, ValueError) as error:
+            raise NeedsHuman(f"verify seed: {error}") from error
+        extra = {"TLD_VERIFY_SEED": str(seed), "TLD_CACHE_DIR": str(seed / "cache"), "PIP_NO_INDEX": "1",
+                 "PIP_FIND_LINKS": str(seed / "wheels"), "GIT_ALLOW_PROTOCOL": "file"}
+        for script in ("prepare-repo", "prepare-env"):
+            try:
+                done = self._offline(tree, home, [str(seed / "bin" / script)], run, extra)
+            except OSError as error:
+                raise NeedsHuman(f"verification environment: {script} failed: {error.strerror or error}") from error
+            if done.state == State.CANCELLED:
+                return done
+            if done.state != State.COMPLETED:
+                tail = " ".join(done.stderr.decode("utf-8", "replace")[-500:].split())
+                tail = "".join(c for c in tail if c.isprintable()) or done.reason or done.state.value
+                raise NeedsHuman(f"verification environment: {script} failed: {tail}")
+        # a preparation script cannot leave the exit marker that `expect_exit` reads
+        try:
+            (home / "exit-code").unlink(missing_ok=True)
+        except OSError as error:
+            raise NeedsHuman(f"verification environment: cannot clear the exit marker: {error.strerror or error}") from error
+        return self._offline(tree, home, argv, run, extra)

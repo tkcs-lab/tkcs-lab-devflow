@@ -7,7 +7,8 @@ import tld
 from tld.install import assets as installed, state
 from tld.roles import dispatch
 from tld.workers.local import UNAVAILABLE_ROLES
-from tld.workers.repository import Blocked
+from tld.workers import verify_seed
+from tld.workers.repository import Blocked, NeedsHuman
 
 
 def _assets(config):
@@ -53,8 +54,17 @@ def check(config, project) -> dict:
         raise Blocked(f"native preflight: tld {tld.__version__} differs from the installed assets {assets}")
     actual = _opencode(config)
     _server(config)
-    return {"server": config.server, "opencode_version": actual, "tld_version": tld.__version__,
-            "assets_version": assets, "worktree_root": str(config.worktree_root)}
+    facts = {"server": config.server, "opencode_version": actual, "tld_version": tld.__version__,
+             "assets_version": assets, "worktree_root": str(config.worktree_root)}
+    if config.verify_seed:
+        try:
+            found = verify_seed.digest(config.verify_seed)
+        except OSError as error:
+            raise Blocked(f"native preflight: verify_seed cannot be read: {error.strerror or error}") from error
+        if found != config.verify_seed_sha256:
+            raise NeedsHuman(verify_seed.MISMATCH)
+        facts["verify_seed_sha256"] = found
+    return facts
 
 
 def roles(profile, phases, plan_path, deviations_path) -> None:

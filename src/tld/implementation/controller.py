@@ -16,7 +16,7 @@ from tld.plan import deviations, local, manifest, phases, scope
 from tld.roles import dispatch
 from tld.workers import native_config
 from tld.workers.local import Job, Kind, MAX_SCOPE, State
-from tld.workers.repository import Blocked, Change, File
+from tld.workers.repository import Blocked, Change, File, NeedsHuman
 
 MAX_PARALLEL = 8
 ATTEMPTS = 2
@@ -28,7 +28,7 @@ START_GATES = ("manual-before", "post-integration commands")
 RECOVERY_GATE = "orphan session recovery"
 
 
-class HumanRequired(Blocked):
+class HumanRequired(NeedsHuman):
     """Continue only after a human has resolved a policy gate."""
 
 
@@ -556,6 +556,8 @@ class Implementation:
                     {"phase": phase.id, "attempt": attempt["number"], "label": attempt["label"],
                      "session": result.session, "title": attempt["title"], "reason": result.outcome,
                      "outcome": result.outcome, "worktree": result.workspace})
+        if result.stop:
+            attempt["stop"] = result.stop
         attempt["deviations"] = [line.partition(":")[2].strip() for line in result.report.splitlines()
                                  if line.startswith("Deviations:") and line.partition(":")[2].strip().lower()
                                  not in ("", "none", "none.")]
@@ -617,6 +619,8 @@ class Implementation:
 
     def _accept_phase(self, worktree, phase, attempt, *, retirement=True, fix=False):
         head, base = self.ledger.data["head"], attempt["base"]
+        if attempt.get("stop"):
+            raise NeedsHuman(attempt["stop"])
         if "rejection" in attempt:
             raise Blocked(attempt["rejection"])
         if attempt.get("result") is None and phase.edits:
@@ -676,7 +680,7 @@ class Implementation:
                 self.ledger.data["phases"][phase.id]["state"] = "failed"
                 self.ledger.save()
                 if (not retry or index + 1 == ATTEMPTS or attempt.get("integration") or
-                        isinstance(error, HumanRequired) or not phase.edits):
+                        isinstance(error, NeedsHuman) or not phase.edits):
                     raise
                 feedback = {"failure": reason[:2000],
                             "failed_checks": [row for row in attempt.get("verification", [])
