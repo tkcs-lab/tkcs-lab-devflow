@@ -273,3 +273,27 @@ def test_preparation_message_keeps_a_plain_tail():
     from tld.workers.process import Exit, State
     message = NativeController._tail(Exit(State.FAILED, 1, b"", b"\x1b[31mpip\x1b[0m said\nno"), "prepare-env")
     assert message == "verification environment: prepare-env failed: pip said no"
+
+
+@pytest.mark.parametrize("stderr", [
+    TOKEN.encode()[:12] + b"\x1b[0m" + TOKEN.encode()[12:],
+    TOKEN.encode()[:12] + b"\x00" + TOKEN.encode()[12:],
+    TOKEN.encode()[:12] + "\u200b".encode() + TOKEN.encode()[12:],
+    TOKEN.encode()[:12] + b"\n" + TOKEN.encode()[12:],
+])
+def test_preparation_message_withholds_a_credential_split_by_a_control_character(stderr):
+    from tld.workers.native import NativeController
+    from tld.workers.process import Exit, State
+    message = NativeController._tail(Exit(State.FAILED, 1, b"", stderr), "prepare-env")
+    assert "withheld" in message and "a1B2" not in message
+
+
+def test_preparation_message_never_prints_output_cut_by_the_supervisor():
+    from tld.workers import process
+    from tld.workers.native import NativeController
+    from tld.workers.process import Exit, State
+    cut = Exit(State.FAILED, None, b"", b"see https://user:hunter2pass", reason=process.OUTPUT_LIMIT)
+    assert "hunter2" not in NativeController._tail(cut, "prepare-env")
+    late = Exit(State.TIMED_OUT, None, b"", TOKEN.encode()[:-1], reason="timed out")
+    assert "a1B2" not in NativeController._tail(late, "prepare-env")
+    assert "x" * 100 not in NativeController._tail(Exit(State.FAILED, 1, b"", b"x" * 20000), "prepare-env")

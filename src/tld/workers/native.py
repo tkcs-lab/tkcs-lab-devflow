@@ -292,15 +292,24 @@ class NativeController(Controller):
     @staticmethod
     def _tail(done, script):
         """The failure of a preparation script as one printable line; output that may hold a credential is withheld."""
+        withheld = "output withheld: it may hold a credential"
         raw = done.stderr.decode("utf-8", "replace")
-        # control and escape bytes become spaces before the scan, and the whole text is scanned before it is cut
-        cleaned = " ".join("".join(c if c.isprintable() else " " for c in re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", " ", raw)).split())
-        if secret_scan.scan_text(raw, skip_marked=False) or secret_scan.scan_text(cleaned, skip_marked=False):
-            tail = "output withheld: it may hold a credential"
-        else:
-            tail = cleaned[-500:].strip() or done.reason or done.state.value
+        if len(done.stderr) > 16384 or done.reason == process.OUTPUT_LIMIT or done.state == State.TIMED_OUT:
+            # cut by the supervisor or too long to scan: the end may be a fragment of a credential
+            tail = done.reason or done.state.value
             if not plan.safe_text(tail):
-                tail = "output withheld: it may hold a credential"
+                tail = withheld
+            return f"verification environment: {script} failed: {tail}"
+        plain = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", raw)
+        spaced = "".join(c if c.isprintable() or c == "\n" else " " for c in plain)
+        joined = "".join(c for c in plain if c.isprintable())
+        variants = (raw, spaced, joined, spaced.replace("\n", ""), re.sub(r"\s+", "", joined))
+        if any(secret_scan.scan_text(text, skip_marked=False) for text in variants):
+            tail = withheld
+        else:
+            tail = " ".join(spaced.split())[-500:].strip() or done.reason or done.state.value
+            if not plan.safe_text(tail):
+                tail = withheld
         return f"verification environment: {script} failed: {tail}"
 
     @staticmethod
