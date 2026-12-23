@@ -154,6 +154,8 @@ class Implementation:
         for phase in self.phases:
             text = brief.build(self.candidate["plan"], self.data, rows[phase.id], phase.edits,
                                phase.reads - {self.plan_path}, [*fast, *phase.verify], texts)
+            if not local.safe_text(text):
+                raise Blocked(f"brief: the brief of phase {phase.id} holds unsafe text")
             size = len(encode_prompt(self.base, self._native_task(phase.id, text, ""), phase.edits).encode())
             if size + PROMPT_MARGIN + FEEDBACK_ALLOWANCE > MAX_PROMPT_BYTES:
                 raise Blocked(f"brief: the prompt of phase {phase.id} needs {size} bytes plus {PROMPT_MARGIN} and "
@@ -223,9 +225,14 @@ class Implementation:
         if self.native is not None:
             folder = self.ledger.path.parent / "briefs"
             folder.mkdir(mode=0o700, exist_ok=True)
+            info = folder.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise Blocked("the brief directory must be a private controller directory")
             for phase_id, text in self.briefs.items():
                 data = text.encode("utf-8")
-                (folder / f"{phase_id}.md").write_bytes(data)
+                fd = os.open(folder / f"{phase_id}.md", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(data)
                 phases[phase_id]["brief_sha256"] = hashlib.sha256(data).hexdigest()
         self.ledger.save(version=1, state="preparing", approval=approval, binding=self.binding, phases=phases,
                          final=[], preserved_refs=[], publication={}, **extra)

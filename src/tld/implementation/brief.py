@@ -65,6 +65,8 @@ def _expand(first, tail, numbers):
             top, _, high = number.rpartition(".")
             if head != top or not low.isdigit() or not high.isdigit() or int(low) > int(high):
                 raise Blocked(f"brief: section range {last} to {number} is not a range of sibling sections")
+            if number not in numbers:  # before any range is built: a typo must not allocate a huge list
+                raise Blocked(f"brief: the plan has no section {number} (named in the range {last} to {number})")
             run = [f"{head}.{n}" if head else str(n) for n in range(int(low), int(high) + 1)]
             missing = [n for n in run if n not in numbers]
             if missing:

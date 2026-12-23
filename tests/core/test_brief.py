@@ -162,7 +162,9 @@ def test_brief_is_deterministic():
 
 @pytest.mark.parametrize("steps, match", [
     ("see section 9.9", "no section 9.9"),
-    ("see sections 3.2 to 3.9", "no section 3.5"),
+    ("see sections 3.2 to 3.9", "no section 3.9"),
+    ("see sections 3.2 to 3.99999999999", "no section 3.99999999999"),
+    ("see sections 3.1 to 3.6", "no section 3.5"),
     ("see sections 3.4 to 3.2", "not a range"),
     ("see sections 3.2 and 3.7", "no section 3.7"),
 ])
