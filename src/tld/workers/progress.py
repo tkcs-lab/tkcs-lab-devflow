@@ -21,12 +21,13 @@ LIMIT_EXCEEDED = "limit_exceeded"
 CAPABILITY_VIOLATION = "capability_violation"
 
 FORBIDDEN_TOOLS = frozenset({"webfetch", "websearch", "subagent", "task"})
-WRITE_TOOLS = frozenset({"edit", "write"})
+WRITE_TOOLS = frozenset({"edit", "write", "patch", "apply_patch", "multiedit"})
 READ_TOOLS = frozenset({"read", "glob", "grep"})
 SHELL_TOOLS = frozenset({"shell", "bash"})
 PATH_FIELDS = ("filePath", "file_path", "path")
 PENDING = frozenset({"pending", "running", "completed"})
 MAX_BUFFER = 16 * 1024 * 1024
+TAIL = 256 * 1024  # an unterminated tail longer than this is parsed only when its line ends
 HEAD = 64 * 1024  # prefix of an overlong or unparsable line that is still scanned for a forbidden tool
 FAILURE_PREFIXES = ("FAILED ", "ERROR ")
 
@@ -122,8 +123,12 @@ class Monitor:
         if len(rest) > MAX_BUFFER:
             self._head, self._buffer, self._skipping = rest[:HEAD], b"", True
             self._malformed += 1
-        elif rest and (not chunk or rest.rstrip().endswith(b"}")) and self._line(rest, final=True):
-            self._buffer = b""
+            self._fallback(self._head)
+        elif rest and (not chunk or (len(rest) <= TAIL and rest.rstrip().endswith(b"}"))):
+            if self._line(rest, final=True):
+                self._buffer = b""
+            elif not chunk:
+                self._fallback(rest)
         for line in lines:
             self._line(line)
         if not chunk:
@@ -138,6 +143,9 @@ class Monitor:
         """A line that cannot be parsed or held still stops the turn when its prefix plainly shows a completed
         forbidden tool: an unreadable event must never hide one."""
         head = raw[:HEAD].replace(b" ", b"")
+        if b'"status":"completed"' in head and any(b'"tool":"' + n.encode() + b'"' in head.lower()
+                                                   for n in WRITE_TOOLS):
+            self._unchecked_writes += 1
         if (self._violation is None and b'"status":"completed"' in head
                 and any(b'"tool":"' + name.encode() + b'"' in head.lower() for name in FORBIDDEN_TOOLS)):
             self._violation = {"tool": "unknown", "why": "forbidden tool completed in an unreadable event"}
@@ -246,7 +254,7 @@ class Monitor:
     def _inside(self, raw: str) -> bool:
         """Fail closed: a path that cannot be resolved, `~` and `file:` forms, and a path that is outside either
         with `..` resolved lexically or through symlinks first are all outside."""
-        if raw.startswith(("~", "file:")):
+        if raw != raw.strip() or raw.startswith(("~", "$")) or raw.lower().startswith("file:"):
             return False
         try:
             joined = os.path.join(self.cwd, raw)

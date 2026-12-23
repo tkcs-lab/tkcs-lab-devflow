@@ -454,8 +454,8 @@ def test_an_overlong_line_is_dropped_but_its_prefix_is_scanned(tmp_path, monkeyp
     monkeypatch.setattr("tld.workers.progress.MAX_BUFFER", 1000)
     head = b'{"type":"tool_use","part":{"tool":"task","state":{"status":"completed","input":{"x":"'
     m, _ = make(tmp_path)
-    assert m.feed(head + b"a" * 2000) == ""
-    assert m.feed(b"a" * 500) == ""
+    assert m.feed(head + b"a" * 2000) == "capability_violation"  # the kept prefix is scanned at once
+    assert m.feed(b"a" * 500) == "capability_violation"
     assert m.feed(b'"}}}}\n') == "capability_violation"
     m, _ = make(tmp_path)
     m.feed(b"a" * 3000 + b"\n")
@@ -467,3 +467,24 @@ def test_tool_names_are_case_folded_and_unchecked_writes_counted(tmp_path):
     assert m.feed(tool("write", file="x")) == ""
     assert m.report()["counters"]["unchecked_writes"] == 1
     assert m.feed(tool("WebFetch")) == "capability_violation"
+
+
+def test_unterminated_unreadable_last_line_is_scanned(tmp_path, monkeypatch):
+    head = b'{"type":"tool_use","part":{"tool":"webfetch","state":{"status":"completed","input":'
+    for bad in (head, head + b"\xff}}}"):
+        m, _ = make(tmp_path)
+        assert m.feed(bad) == "" and m.feed(b"") == "capability_violation"
+    monkeypatch.setattr("tld.workers.progress.MAX_BUFFER", 1000)
+    m, _ = make(tmp_path)
+    assert m.feed(head + b"a" * 2000) == "capability_violation"
+
+
+def test_unreadable_write_is_counted_and_odd_path_forms_are_outside(tmp_path):
+    m, _ = make(tmp_path)
+    m.feed(b'{"type":"tool_use","part":{"tool":"write","state":{"status":"completed","input":' + b"9" * 6000 + b"}}}\n")
+    assert m.report()["counters"]["unchecked_writes"] == 1
+    for raw in ("FILE:///etc/x", " /etc/x", "$HOME/x", "a.py "):
+        m, _ = make(tmp_path)
+        assert m.feed(tool("edit", path=raw)) == "capability_violation", raw
+    m, _ = make(tmp_path)
+    assert m.feed(tool("apply_patch", path="/etc/x")) == "capability_violation"
