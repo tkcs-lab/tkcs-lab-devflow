@@ -1,13 +1,16 @@
 """The offline verification seed (plan 150, section 3.2): a pinned directory copied for every verification command.
 
-Layout: `bin/prepare-repo`, `bin/prepare-env`, `wheels/`, `cache/`, `base/`. Command line: `digest <dir>`.
+Layout: `bin/prepare-repo`, `bin/prepare-env`, `wheels/`, `cache/`, `base/`. Command line: `digest <dir>` and
+`check --native-config <file> --project <checkout> --commit <sha>`.
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import os
 import stat
 import sys
+import tempfile
 from pathlib import Path
 
 from tld.workers.repository import Blocked, NeedsHuman
@@ -77,17 +80,73 @@ def copy(source, target, expected) -> None:
         raise NeedsHuman(MISMATCH)
 
 
+def check(config_path, project, commit) -> int:
+    """Run every `verify.fast` and `verify.dod` command of the project's resolved profile through the seeded native
+    controller; print one line per command. 0 when all pass, 1 otherwise."""
+    # Imported here: the digest command line needs none of them.
+    from tld.profile import resolve as rs
+    from tld.profile.validate import DEFAULT_PROFILE
+    from tld.workers import native_config
+    from tld.workers.native import NativeController
+    from tld.workers.process import State
+    from tld.workers.repository import Repository
+
+    project = Path(project).resolve(strict=True)
+    resolved = rs.load(project / DEFAULT_PROFILE, root=project)  # as `tld profile validate --resolved` does
+    for warning in resolved.warnings:
+        print(f"toolkit.yaml: warning: {warning}", file=sys.stderr)
+    if resolved.errors:
+        for error in resolved.errors:
+            print(f"toolkit.yaml: {error}", file=sys.stderr)
+        return 1
+    profile = resolved.profile
+    failed = False
+    with tempfile.TemporaryDirectory(prefix="tld-verify-check-") as scratch:
+        config = native_config.load(Path(config_path), project=project, state=Path(scratch))
+        if config.verify_seed is None:
+            raise Blocked("native config: verify_seed is not set")
+        repo = Repository(project, profile)
+        sha = repo.git("rev-parse", "--verify", f"{commit}^{{commit}}").decode().strip()
+        with NativeController(repo, config, state=Path(scratch), run_id="check", parallelism=1,
+                              feature="check") as controller:
+            for gate in ("fast", "dod"):
+                rows = profile.get("verify", {}).get(gate) or []
+                if not rows:
+                    continue
+                for item in controller.verify_commands(sha, gate, rows):
+                    done = item.exit.state == State.COMPLETED
+                    failed = failed or not done
+                    code = "" if item.exit.code is None else f" exit {item.exit.code}"
+                    print(f"{'ok' if done else 'FAILED'} {gate}: {item.command} ({item.exit.state.value}{code})")
+                    if not done:
+                        tail = " ".join(item.exit.stderr.decode("utf-8", "replace")[-300:].split())
+                        print(f"  {item.exit.reason or tail}", file=sys.stderr)
+    return 1 if failed else 0
+
+
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if len(argv) != 2 or argv[0] != "digest":
-        print("usage: python -m tld.workers.verify_seed digest <dir>", file=sys.stderr)
+    parser = argparse.ArgumentParser(prog="python -m tld.workers.verify_seed", exit_on_error=False)
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("digest").add_argument("directory")
+    run = sub.add_parser("check")
+    run.add_argument("--native-config", required=True)
+    run.add_argument("--project", required=True)
+    run.add_argument("--commit", required=True)
+    try:
+        args = parser.parse_args(argv)
+    except (SystemExit, argparse.ArgumentError):
+        print("usage: python -m tld.workers.verify_seed digest <dir> | check --native-config <file> "
+              "--project <checkout> --commit <sha>", file=sys.stderr)
         return 2
     try:
-        print(digest(argv[1]))
+        if args.command == "digest":
+            print(digest(args.directory))
+            return 0
+        return check(args.native_config, args.project, args.commit)
     except (Blocked, OSError) as error:
         print(f"verify_seed: {error}", file=sys.stderr)
         return 1
-    return 0
 
 
 if __name__ == "__main__":

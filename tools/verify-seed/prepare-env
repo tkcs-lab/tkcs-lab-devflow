@@ -1,0 +1,31 @@
+#!/bin/sh
+# Create `.venv` in the current directory from the seed's wheels (plan 150, section 3.2). Used in a fresh
+# verification tree after prepare-repo and in an implementation worktree. Offline: nothing here reaches a network.
+# Everything it writes lives inside `.venv`, which must be ignored by Git. Starts no background process.
+set -eu
+
+[ -f tests/requirements.txt ] || exit 0
+
+seed=${TLD_VERIFY_SEED:-}
+if [ -z "$seed" ] || [ ! -d "$seed/wheels" ]; then
+    echo "prepare-env: TLD_VERIFY_SEED must name a seed directory with wheels/" >&2
+    exit 1
+fi
+
+# A path below an ignored directory is ignored too, so this needs no .venv yet.
+if ! git check-ignore -q .venv/pip.conf; then
+    echo "prepare-env: .venv is not ignored by Git" >&2
+    exit 1
+fi
+
+here=$(pwd -P)
+wheels="$here/.venv/seed/wheels"
+
+# Creation and the pip upgrade of --upgrade-deps read the seed directly; later commands read pip.conf.
+PIP_NO_INDEX=1 PIP_FIND_LINKS="$seed/wheels" python3 -m venv --upgrade-deps .venv
+mkdir -p .venv/seed
+rm -rf .venv/seed/wheels
+cp -R "$seed/wheels" .venv/seed/wheels
+printf '[global]\nno-index = true\nfind-links = %s\n' "$wheels" > .venv/pip.conf
+
+.venv/bin/python -m pip install -q -r tests/requirements.txt

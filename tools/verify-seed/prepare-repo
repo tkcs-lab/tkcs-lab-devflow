@@ -1,0 +1,21 @@
+#!/bin/sh
+# Turn the materialized tree in the current directory into a one-commit Git repository (plan 150, section 3.2).
+# Runs offline in a fresh verification tree, never in a worker worktree. Starts no background process.
+set -eu
+
+seed=${TLD_VERIFY_SEED:-}
+if [ -z "$seed" ] || [ ! -d "$seed" ]; then
+    echo "prepare-repo: TLD_VERIFY_SEED must name the seed directory" >&2
+    exit 1
+fi
+
+git init -q -b main
+# `-f`: tracked files that the project's own ignore rules cover are part of the tree and stay in the commit.
+git add -A -f
+git -c user.name=tld-verify -c user.email=tld-verify@localhost.invalid -c commit.gpgsign=false \
+    commit -q --no-verify --allow-empty -m "verification tree"
+
+if [ -d "$seed/base" ]; then
+    mkdir -p .git/tld/base
+    cp -R "$seed/base/." .git/tld/base/
+fi
