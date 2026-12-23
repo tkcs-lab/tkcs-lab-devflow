@@ -290,9 +290,13 @@ class NativeController(Controller):
 
 
     @staticmethod
-    def _tail(done, script):
+    def _tail(done, script, output=True):
         """The failure of a preparation script as one printable line; output that may hold a credential is withheld."""
         withheld = "output withheld: it may hold a credential"
+        if not output:
+            # a worktree preparation never shows script output: only the exit
+            code = f"exit {done.code}" if done.code is not None else (done.reason or done.state.value)
+            return f"verification environment: {script} failed: {code if plan.safe_text(code) else withheld}"
         raw = done.stderr.decode("utf-8", "replace")
         if len(done.stderr) > 16384 or done.reason == process.OUTPUT_LIMIT or done.state == State.TIMED_OUT:
             # cut by the supervisor or too long to scan: the end may be a fragment of a credential
@@ -347,7 +351,7 @@ class NativeController(Controller):
             if done.state == State.CANCELLED:
                 return done
             if done.state != State.COMPLETED:
-                raise NeedsHuman(self._tail(done, "prepare-env"))
+                raise NeedsHuman(self._tail(done, "prepare-env", output=False))
         return None
 
     def _check(self, tree, home, argv, run):

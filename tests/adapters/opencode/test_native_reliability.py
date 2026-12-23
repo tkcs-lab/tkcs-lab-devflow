@@ -222,14 +222,14 @@ def test_offline_worker_worktree_installs_with_no_network_and_no_variable(joined
 
 
 def test_preparation_failure_in_a_linked_worktree_stops_for_a_human(broken):
-    with pytest.raises(Blocked, match="verification environment: prepare-env failed: pip said no"):
+    with pytest.raises(Blocked, match="verification environment: prepare-env failed: exit 1"):
         broken.run()
     ledger = broken.ledger()
     assert ledger["state"] == "blocked" and ledger["interrupted"] is False
     attempts = ledger["phases"]["example"]["attempts"]
     assert len(attempts) == 1  # a stop for a human is never retried
     attempt = attempts[0]
-    assert attempt["stop"] == "verification environment: prepare-env failed: pip said no"
+    assert attempt["stop"] == "verification environment: prepare-env failed: exit 1"
     assert "result" not in attempt and "rejection" not in attempt
     assert ledger["head"] == ledger["anchor"]
     assert git(broken.project, "for-each-ref", "refs/heads/feature").count("\n") == 0
@@ -248,7 +248,7 @@ def test_preparation_failure_never_leaks_a_credential_into_the_stop(leaking):
     with pytest.raises(Blocked) as error:
         leaking.run()
     assert TOKEN not in str(error.value)
-    assert "output withheld: it may hold a credential" in str(error.value)
+    assert str(error.value) == "verification environment: prepare-env failed: exit 1"
     ledger_text = leaking.ledger_file.read_text()
     assert TOKEN not in ledger_text
     assert all(TOKEN not in line for line in (leaking.dir / "native-journal.jsonl").read_text().splitlines())
@@ -297,3 +297,11 @@ def test_preparation_message_never_prints_output_cut_by_the_supervisor():
     late = Exit(State.TIMED_OUT, None, b"", TOKEN.encode()[:-1], reason="timed out")
     assert "a1B2" not in NativeController._tail(late, "prepare-env")
     assert "x" * 100 not in NativeController._tail(Exit(State.FAILED, 1, b"", b"x" * 20000), "prepare-env")
+
+
+def test_worktree_preparation_message_never_shows_script_output():
+    from tld.workers.native import NativeController
+    from tld.workers.process import Exit, State
+    err = b"clone failed\n" + TOKEN.encode()[:12] + b"\n  " + TOKEN.encode()[12:] + b"\nfailed"
+    message = NativeController._tail(Exit(State.FAILED, 3, b"", err), "prepare-env", output=False)
+    assert message == "verification environment: prepare-env failed: exit 3"
