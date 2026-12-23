@@ -1,0 +1,14 @@
+{
+ "compaction": {
+  "auto": true,
+  "background": false,
+  "keep": {
+   "tokens": 15000
+  },
+  "buffer": "20%"
+ },
+ "tool_output": {
+  "max_lines": 500,
+  "max_bytes": 16384
+ }
+}

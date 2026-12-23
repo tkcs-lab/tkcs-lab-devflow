@@ -1,0 +1,88 @@
+{
+  "info": {
+    "id": "ses_d5cd56e6dffey9Ci9SZlj3tC2I",
+    "projectID": "d9682c184b314ebb821a8e9e1f91410f4ab3c536",
+    "model": {
+      "id": "tld-broken",
+      "providerID": "bifrost",
+      "variant": "default"
+    },
+    "cost": 0,
+    "tokens": {
+      "input": 0,
+      "output": 0,
+      "reasoning": 0,
+      "cache": {
+        "read": 0,
+        "write": 0
+      }
+    },
+    "outcome": "failed",
+    "time": {
+      "created": 1798033805716,
+      "updated": 1798033805765,
+      "busy": 1798033805728,
+      "idle": 1798033805768
+    },
+    "title": "tld-probe-p2failed",
+    "location": {
+      "directory": "<probe>/wt"
+    }
+  },
+  "messages": [
+    {
+      "id": "msg_2a32a919a001hG4wYZMkdoc404",
+      "time": {
+        "created": 1798033805737
+      },
+      "text": "Reply with the single word done.",
+      "files": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_2a32a91ad001csDNDpxcgZ2kUV",
+      "time": {
+        "created": 1798033805746,
+        "completed": 1798033805765
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "tld-broken",
+        "providerID": "bifrost",
+        "variant": "default"
+      },
+      "content": [],
+      "snapshot": {
+        "start": "b3a2303e7d69892fd736283e164b9fb82a816c71",
+        "end": "b3a2303e7d69892fd736283e164b9fb82a816c71",
+        "files": []
+      },
+      "finish": "error",
+      "error": {
+        "type": "provider.invalid-request",
+        "message": "could not auto resolve a provider for the request, please specify a provider explicitly",
+        "status": 400,
+        "response": {
+          "body": "{\"is_bifrost_error\":false,\"error\":{\"message\":\"could not auto resolve a provider for the request, please specify a provider explicitly\"},\"extra_fields\":{\"routing_info\":{},\"original_model_requested\":\"tld-no-such-model\",\"resolved_model_used\":\"tld-no-such-model\",\"request_type\":\"chat_completion_stream\"}}\n"
+        }
+      }
+    },
+    {
+      "id": "msg_2a32a91c8001g4WRWPCiCR354g",
+      "time": {
+        "created": 1798033805768
+      },
+      "type": "idle",
+      "outcome": "failed",
+      "error": {
+        "type": "provider.invalid-request",
+        "message": "could not auto resolve a provider for the request, please specify a provider explicitly",
+        "status": 400,
+        "response": {
+          "body": "{\"is_bifrost_error\":false,\"error\":{\"message\":\"could not auto resolve a provider for the request, please specify a provider explicitly\"},\"extra_fields\":{\"routing_info\":{},\"original_model_requested\":\"tld-no-such-model\",\"resolved_model_used\":\"tld-no-such-model\",\"request_type\":\"chat_completion_stream\"}}\n"
+        }
+      }
+    }
+  ]
+}

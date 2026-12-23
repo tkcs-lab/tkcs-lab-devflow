@@ -1,0 +1,41 @@
+{
+  "info": {
+    "id": "ses_d5cd73113ffeU815uFAY4Dfh4R",
+    "projectID": "d9682c184b314ebb821a8e9e1f91410f4ab3c536",
+    "model": {
+      "id": "local-coder",
+      "providerID": "bifrost",
+      "variant": "default"
+    },
+    "cost": 0,
+    "tokens": {
+      "input": 0,
+      "output": 0,
+      "reasoning": 0,
+      "cache": {
+        "read": 0,
+        "write": 0
+      }
+    },
+    "time": {
+      "created": 1798033690351,
+      "updated": 1798033690667,
+      "busy": 1798033690363
+    },
+    "title": "tld-probe-p2killed",
+    "location": {
+      "directory": "<probe>/wt"
+    }
+  },
+  "messages": [
+    {
+      "id": "msg_2a328cef5001TUX3hcyQoL8qGw",
+      "time": {
+        "created": 1798033690372
+      },
+      "text": "Without running any command or editing any file, write the integers 1 to 3000, one per line.",
+      "files": [],
+      "type": "user"
+    }
+  ]
+}

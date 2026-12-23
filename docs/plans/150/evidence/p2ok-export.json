@@ -1,0 +1,108 @@
+{
+  "info": {
+    "id": "ses_d5cdbbf1fffecr3lJyxQS81wRN",
+    "projectID": "d9682c184b314ebb821a8e9e1f91410f4ab3c536",
+    "model": {
+      "id": "local-coder",
+      "providerID": "bifrost",
+      "variant": "default"
+    },
+    "cost": 0,
+    "tokens": {
+      "input": 851,
+      "output": 21,
+      "reasoning": 0,
+      "cache": {
+        "read": 6349,
+        "write": 0
+      }
+    },
+    "outcome": "succeeded",
+    "time": {
+      "created": 1798033391842,
+      "updated": 1798033394342,
+      "busy": 1798033391854,
+      "idle": 1798033394345
+    },
+    "title": "tld-probe-p2ok",
+    "location": {
+      "directory": "<probe>/wt"
+    }
+  },
+  "messages": [
+    {
+      "id": "msg_2a32440e80014u7TXhzWQJsWKH",
+      "time": {
+        "created": 1798033391863
+      },
+      "text": "Reply with the single word done. Run no command.",
+      "files": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_2a32440fc001JWKdk5pM877wB7",
+      "time": {
+        "created": 1798033391873,
+        "firstToken": 1798033393881,
+        "streamed": 1798033394325,
+        "completed": 1798033394342
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "local-coder",
+        "providerID": "bifrost",
+        "variant": "default"
+      },
+      "content": [
+        {
+          "type": "reasoning",
+          "text": "The user wants me to reply with just \"done\" and not execute any commands at all.",
+          "native": {
+            "reasoningField": "reasoning_content",
+            "reasoningDetails": [
+              {
+                "type": "reasoning.text",
+                "text": "The user wants me to reply with just \"done\" and not execute any commands at all.",
+                "index": 0
+              }
+            ]
+          },
+          "time": {
+            "created": 1798033393883,
+            "completed": 1798033394314
+          }
+        },
+        {
+          "type": "text",
+          "text": "done"
+        }
+      ],
+      "snapshot": {
+        "start": "b3a2303e7d69892fd736283e164b9fb82a816c71",
+        "end": "b3a2303e7d69892fd736283e164b9fb82a816c71",
+        "files": []
+      },
+      "finish": "stop",
+      "rawFinish": "stop",
+      "cost": 0,
+      "tokens": {
+        "input": 851,
+        "output": 21,
+        "reasoning": 0,
+        "cache": {
+          "read": 6349,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_2a3244aa90010EJq5Poo1t74wN",
+      "time": {
+        "created": 1798033394345
+      },
+      "type": "idle",
+      "outcome": "succeeded"
+    }
+  ]
+}

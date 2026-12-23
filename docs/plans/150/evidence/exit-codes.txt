@@ -1,0 +1,17 @@
+p1env exit=0
+p2ok exit=0
+p2cancelgen exit=124
+p2cancelshell exit=124
+p2killed exit=137
+p2failed exit=1
+p3ok exit=0
+p3ok-401 exit=0
+p3ok-801 exit=0
+p3ok-1201 exit=0
+p3ok-1601 exit=0
+p3fail exit=0
+p3fail-401 exit=1
+p3fail-801 exit=1
+p3fail-1201 exit=1
+p3fail-1601 exit=1
+p4read exit=0
