@@ -82,7 +82,8 @@ def result_record(result, native=False):
               "base": result.job.base, "result": result.commit, "exit": exit_record(result.exit),
               "report": _safe(result.report), "role": result.job.role.name if result.job.role else None}
     if native:
-        record.update(session=result.session, worktree=result.workspace, outcome=result.outcome)
+        record.update(session=result.session, worktree=result.workspace, outcome=result.outcome,
+                      identity=result.identity)
     return record
 
 
@@ -547,6 +548,7 @@ class Implementation:
         attempt["implementation"] = result_record(result, native)
         if native:
             attempt.update(session=result.session, worktree=result.workspace, outcome=result.outcome,
+                           identity=result.identity,
                            unexpected=[dict(row) for row in result.unexpected])
             for row in self.ledger.data["worktrees"]:
                 if row.get("phase") == phase.id and row.get("attempt") == attempt["number"]:
@@ -611,6 +613,8 @@ class Implementation:
                     self._retain(phase, entry, row.commit)
                     commit = row.commit
         self.ledger.save()
+        if stop := next((row.stop for row in roles.results if row.stop), ""):
+            raise NeedsHuman(stop)
         if not roles.passed or roles.commit != commit:
             raise Blocked(f"required roles did not clear {point}")
         if any("protected-change:" in row.report.lower() for row in roles.results):
@@ -755,6 +759,8 @@ class Implementation:
                  "worker_deviations": worker_deviations}, self.toolkit))
             entry["review"] = result_record(result, self.native is not None)
             self.ledger.save()
+            if result.stop:
+                raise NeedsHuman(result.stop)
             if result.exit.state != State.COMPLETED:
                 raise Blocked("the complete integrated diff did not receive a valid final review")
             findings = finish.review_findings(result.report)

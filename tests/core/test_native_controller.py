@@ -57,6 +57,12 @@ if sys.argv[1] == "session":
     export["info"]["location"]["directory"] = os.getcwd()
     if "noexportoutcome" in flags:
         del export["info"]["outcome"]
+    if "foreign" in flags:  # a middle assistant message answered by another model; info.model and the last message stay local
+        export["messages"][1]["model"] = {"id": "big", "providerID": "cloud", "variant": "default"}
+    if "wrongdir" in flags:
+        export["info"]["location"]["directory"] = "/elsewhere"
+    if "otherid" in flags:
+        export["info"]["id"] = "ses_other"
     json.dump(export, sys.stdout)
     sys.exit(0)
 
@@ -619,3 +625,60 @@ def test_native_accept_phase_raises_the_recorded_stop():
     stub.ledger = SimpleNamespace(data={"head": "h"})
     with pytest.raises(NeedsHuman, match="verify seed: digest differs"):
         stub._accept_phase(None, None, {"base": "b", "stop": "verify seed: digest differs"})
+
+
+# plan 150, section 3.3: which model answered, and whether the export is this turn's
+def test_native_foreign_model_in_a_middle_message_stops_a_finished_phase_turn(env):
+    result = run_one(env, "edit+foreign", env.job("p1-1"))
+    assert result.outcome == "rejected_capability" and result.identity == "unverified"
+    assert result.commit is None and result.changes == () and result.exit.state == State.FAILED
+    assert result.stop == f"native session: the turn used a model outside local_models (cloud/big; {SESSION})"
+    assert "rejected_capability" not in native_config.POSSIBLY_ACTIVE
+    assert env.journal()[-1]["outcome"] == "rejected_capability"
+
+
+@pytest.mark.parametrize("job", ["role", "review"])
+def test_native_foreign_model_stops_a_role_and_the_final_review(env, job):
+    from tld.workers.local import Job, Kind, Role
+    work = (Job(Kind.ROLE, env.base, "Role", "standard", role=Role("code-reviewer", "implement_phase", "review"))
+            if job == "role" else env.review())
+    result = run_one(env, "report+foreign", work)
+    assert result.outcome == "rejected_capability" and result.stop.endswith(f"(cloud/big; {SESSION})")
+    assert result.report == "" and result.exit.state == State.FAILED
+
+
+def test_native_foreign_model_after_a_timed_out_turn_still_stops(env):
+    result = run_one(env, "sleep+foreign", deadline_seconds=2)
+    assert result.outcome == "timed_out" and result.session is None  # no session id was streamed
+    assert result.stop == "" and result.identity == "unverified"
+    env.mode("first_sleep+foreign")
+    with env.make(deadline_seconds=2) as controller:
+        result = controller.execute(env.job("p1-2"))
+    assert result.outcome == "timed_out" and result.session == SESSION and result.identity == "unverified"
+    assert result.stop.endswith(f"(cloud/big; {SESSION})")
+
+
+@pytest.mark.parametrize("flag", ["wrongdir", "otherid"])
+def test_native_export_of_another_directory_or_id_is_unverified(env, flag):
+    result = run_one(env, f"edit+{flag}", env.job("p1-1"))
+    assert result.outcome == "session_invalid" and result.identity == "unverified" and result.stop == ""
+    assert result.commit is None
+
+
+def test_native_local_models_are_verified_and_failed_export_is_unverified(env):
+    done = run_one(env, "edit", env.job("p1-1"))
+    assert done.outcome == "completed" and done.identity == "verified" and done.stop == ""
+    assert run_one(env, "edit+exportfail", env.job("p1-2")).identity == "unverified"
+    assert run_one(env, "edit+nosession", env.job("p1-3")).identity == "unverified"
+
+
+def test_native_unconfirmed_export_is_never_used_for_a_stop():
+    from tld.workers import opencode_run
+    data = {"info": {"id": "ses_a", "location": {"directory": "/w"}}, "messages": [
+        {"type": "assistant", "model": {"id": "a", "providerID": "p"}},
+        {"type": "assistant", "model": {"id": "b", "providerID": "q"}},
+        {"type": "assistant", "model": {"id": "a", "providerID": "p"}}, {"type": "assistant"}, {"type": "idle"}]}
+    assert opencode_run.foreign_models(data, ["p/a"]) == ["q/b", "unknown"]
+    assert opencode_run.foreign_models({}, ["p/a"]) == []
+    assert not opencode_run.this_turn(data, "ses_b", "/w") and not opencode_run.this_turn(data, "ses_a", "/x")
+    assert opencode_run.this_turn(data, "ses_a", "/w")

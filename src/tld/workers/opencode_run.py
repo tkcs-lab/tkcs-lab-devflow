@@ -93,12 +93,18 @@ def _finished(last) -> bool:
     return bool(last) and last.get("type") == "step_finish" and isinstance(part, dict) and part.get("reason") == "stop"
 
 
-def confirm(config, session, *, cwd, env):
+CANCEL_EXPORT_SECONDS = 5
+
+
+def export(config, session, *, cwd, env, cancel, seconds=EXPORT_SECONDS) -> dict:
+    """The server's export of one session as a dict. After a cancel it is bounded to 5 s and no longer cancellable."""
     invalid = SessionInvalid("the server did not confirm the session")
+    if cancel.is_set():
+        cancel, seconds = threading.Event(), min(seconds, CANCEL_EXPORT_SECONDS)
     try:
         done = process.run([str(config.executable), "session", "export", session, "--server", config.server],
-                           cwd, env, Limits(seconds=EXPORT_SECONDS, log_bytes=config.output_bytes),
-                           threading.Event(), lambda: None)
+                           cwd, env, Limits(seconds=seconds, log_bytes=config.output_bytes),
+                           cancel, lambda: None)
     except (OSError, subprocess.SubprocessError, ValueError):
         raise invalid from None
     if done.state != State.COMPLETED or done.code != 0:
@@ -107,14 +113,50 @@ def confirm(config, session, *, cwd, env):
         data = json.loads(done.stdout)
     except (ValueError, RecursionError):
         raise invalid from None
+    if not isinstance(data, dict):
+        raise invalid
+    return data
+
+
+def this_turn(data, session, cwd) -> bool:
+    """An export is this turn's only when its session id is `session` and its directory is the worktree `cwd`."""
     info = data.get("info") if isinstance(data, dict) else None
     if not isinstance(info, dict) or info.get("id") != session:
-        raise invalid
-    if info.get("outcome") != "succeeded":  # the captured export of a completed turn reads `succeeded`
-        raise invalid
+        return False
     location = info.get("location")
     directory = location.get("directory") if isinstance(location, dict) else None
-    if not isinstance(directory, str) or os.path.realpath(directory) != os.path.realpath(cwd):
+    return isinstance(directory, str) and bool(directory) and os.path.realpath(directory) == os.path.realpath(cwd)
+
+
+def foreign_models(data, allowed) -> list[str]:
+    """Every assistant message model outside `allowed` (`provider/id`), in order and without repeats.
+
+    A model the message does not name properly is listed as `unknown`: it is not shown to be local."""
+    messages = data.get("messages") if isinstance(data, dict) else None
+    found = []
+    for message in messages if isinstance(messages, list) else ():
+        if not isinstance(message, dict) or message.get("type") != "assistant":
+            continue
+        model = message.get("model")
+        provider, name = (model.get("providerID"), model.get("id")) if isinstance(model, dict) else (None, None)
+        label = f"{provider}/{name}" if isinstance(provider, str) and isinstance(name, str) and provider and name else "unknown"
+        if label not in allowed and label not in found:
+            found.append(label)
+    return found
+
+
+def settled_data(data, session, cwd) -> bool:
+    """The export of this turn shows a finished turn: outcome `succeeded`."""
+    info = data.get("info") if isinstance(data, dict) else None
+    return this_turn(data, session, cwd) and isinstance(info, dict) and info.get("outcome") == "succeeded"
+
+
+def confirm(config, session, *, cwd, env, data=None):
+    """Raise SessionInvalid unless the server shows this turn's session finished. `data` is an export already read."""
+    invalid = SessionInvalid("the server did not confirm the session")
+    if data is None:
+        data = export(config, session, cwd=cwd, env=env, cancel=threading.Event())
+    if not settled_data(data, session, cwd):  # the captured export of a completed turn reads `succeeded`
         raise invalid
 
 
