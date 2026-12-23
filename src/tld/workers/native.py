@@ -213,7 +213,7 @@ class NativeController(Controller):
             at.typed = "incomplete"
             return replace(outcome, state=State.FAILED, reason="the turn did not end with a stop step")
         try:
-            if at.data is None:
+            if at.data is None or at.identity != "verified":
                 raise opencode_run.SessionInvalid("the server did not confirm the session")
             opencode_run.confirm(config, decoded.session, cwd=cwd, env=env, data=at.data)
         except (Blocked, subprocess.SubprocessError) as error:
@@ -249,7 +249,8 @@ class NativeController(Controller):
         at.data = data
         foreign = opencode_run.foreign_models(data, self.config.local_models)
         if not foreign:
-            at.identity = "verified"
+            # an export that shows no assistant message proves nothing: it is never `verified`
+            at.identity = "verified" if opencode_run.shows_models(data) else "unverified"
             return None
         at.stop = f"native session: the turn used a model outside local_models ({', '.join(foreign)}; {at.session})"
         if outcome.state == State.COMPLETED and not run.cancel.is_set():

@@ -83,7 +83,7 @@ def result_record(result, native=False):
               "report": _safe(result.report), "role": result.job.role.name if result.job.role else None}
     if native:
         record.update(session=result.session, worktree=result.workspace, outcome=result.outcome,
-                      identity=result.identity)
+                      identity=result.identity, stop=_safe(result.stop))
     return record
 
 
@@ -291,6 +291,9 @@ class Implementation:
             raise Blocked(unstarted)
         if sum(1 for entry in data["final"] if entry.get("findings")) >= 2:
             raise Blocked("findings remain after the single scoped final review repair")
+        if self._stopped(data):
+            raise Blocked("a turn used a model outside local_models: this run stopped for a human decision "
+                          "and is not resumed")
         inventory = self._inventory()
         ref = self.repo.git("rev-parse", "--verify", self.ref).decode().strip()
         head, moved = data["head"], "the feature ref moved since the interrupted run"
@@ -405,6 +408,17 @@ class Implementation:
             rows.extend({"path": str(child), "inventory": "unrecorded"} for child in sorted(root.iterdir())
                         if os.path.realpath(child) not in named)
         return rows
+
+    def _stopped(self, data):
+        """A recorded stop for a human, or a journaled `rejected_capability` turn: a resume never discards it."""
+        def walk(value):
+            if isinstance(value, dict):
+                return bool(value.get("stop")) or any(walk(item) for item in value.values())
+            return isinstance(value, list) and any(walk(item) for item in value)
+        if walk(data.get("phases", {})) or walk(data.get("final", [])):
+            return True
+        return any(row["event"] == "turn.end" and row.get("outcome") == "rejected_capability"
+                   for row in native_config.read(self._journal_path()))
 
     def _resume(self, parallelism, plan=None):
         plan = plan or self._resume_plan()

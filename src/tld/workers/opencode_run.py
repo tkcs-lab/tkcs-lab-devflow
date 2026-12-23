@@ -13,6 +13,7 @@ from tld.workers.repository import Blocked
 ENVIRONMENT = ("HOME", "PATH", "LANG", "LC_ALL", "TMPDIR",
                "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME")
 EXPORT_SECONDS = 60
+MODEL_LABEL = re.compile(r"[A-Za-z0-9._:@+-]{1,64}/[A-Za-z0-9._:@+/-]{1,96}")
 SESSION_ID = re.compile(r"ses_[A-Za-z0-9]{1,64}")
 
 
@@ -133,16 +134,26 @@ def foreign_models(data, allowed) -> list[str]:
 
     A model the message does not name properly is listed as `unknown`: it is not shown to be local."""
     messages = data.get("messages") if isinstance(data, dict) else None
+    info = data.get("info") if isinstance(data, dict) else None
+    models = [info.get("model")] if isinstance(info, dict) and info.get("model") is not None else []
+    models += [message.get("model") for message in messages if isinstance(message, dict)
+               and message.get("type") == "assistant"] if isinstance(messages, list) else []
     found = []
-    for message in messages if isinstance(messages, list) else ():
-        if not isinstance(message, dict) or message.get("type") != "assistant":
-            continue
-        model = message.get("model")
+    for model in models:
         provider, name = (model.get("providerID"), model.get("id")) if isinstance(model, dict) else (None, None)
-        label = f"{provider}/{name}" if isinstance(provider, str) and isinstance(name, str) and provider and name else "unknown"
-        if label not in allowed and label not in found:
+        label = f"{provider}/{name}"
+        if not (isinstance(provider, str) and isinstance(name, str) and MODEL_LABEL.fullmatch(label)):
+            label = "unknown"
+        if label not in allowed and label not in found and len(found) < 8:
             found.append(label)
     return found
+
+
+def shows_models(data) -> bool:
+    """The export holds a list of messages, all objects, with at least one assistant message: models can be read."""
+    messages = data.get("messages") if isinstance(data, dict) else None
+    return (isinstance(messages, list) and all(isinstance(m, dict) for m in messages)
+            and any(m.get("type") == "assistant" for m in messages))
 
 
 def settled_data(data, session, cwd) -> bool:

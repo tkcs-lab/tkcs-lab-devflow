@@ -973,3 +973,14 @@ def test_foreign_model_in_the_final_review_stops_for_a_human(env):
     review = env.ledger()["final"][0]["review"]
     assert review["identity"] == "unverified" and review["outcome"] == "rejected_capability"
     assert "findings" not in env.ledger()["final"][0]
+
+
+def test_resume_refuses_a_recorded_foreign_model_stop(env):
+    env.workers.script["example"] = ["foreign"]
+    with pytest.raises(NeedsHuman):
+        env.run()
+    data = env.ledger()
+    data["state"], data["interrupted"] = "blocked", True  # as if the controller was interrupted after the turn
+    env.ledger_file.write_text(json.dumps(data))
+    with pytest.raises(Blocked, match="outside local_models: this run stopped for a human"):
+        env.run(resume=True)

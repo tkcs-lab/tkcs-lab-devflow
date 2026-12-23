@@ -59,6 +59,8 @@ if sys.argv[1] == "session":
         del export["info"]["outcome"]
     if "foreign" in flags:  # a middle assistant message answered by another model; info.model and the last message stay local
         export["messages"][1]["model"] = {"id": "big", "providerID": "cloud", "variant": "default"}
+    if "nomessages" in flags:
+        export["messages"] = [m for m in export["messages"] if m["type"] != "assistant"]
     if "wrongdir" in flags:
         export["info"]["location"]["directory"] = "/elsewhere"
     if "otherid" in flags:
@@ -682,3 +684,10 @@ def test_native_unconfirmed_export_is_never_used_for_a_stop():
     assert opencode_run.foreign_models({}, ["p/a"]) == []
     assert not opencode_run.this_turn(data, "ses_b", "/w") and not opencode_run.this_turn(data, "ses_a", "/x")
     assert opencode_run.this_turn(data, "ses_a", "/w")
+
+
+def test_native_export_without_assistant_messages_is_never_verified(env):
+    result = run_one(env, "edit+nomessages", env.job("p1-1"))
+    assert result.identity == "unverified" and result.outcome == "session_invalid" and result.commit is None
+    assert opencode_run.foreign_models({"info": {"model": {"id": "big", "providerID": "cloud"}}}, [MODEL]) == ["cloud/big"]
+    assert not opencode_run.shows_models({"messages": None}) and not opencode_run.shows_models({"messages": [1]})
