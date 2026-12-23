@@ -35,7 +35,8 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p7-settlement
 
-- pending
+- worker: three existing stop assertions changed because an unsettled turn now sets a stop; no outcome assertion changed; a cancelled turn takes one export sample, where section 3.5 says polling ends at once
+- review: three non-blocking security findings left: the outcome and time checks of settlement, confirm not requiring settled, and rejected_capability not being settlement-checked; the full suite took 16 minutes 24 seconds, mostly five joined native tests of about 55 seconds each
 
 ## p8-enforce-budgets
 
