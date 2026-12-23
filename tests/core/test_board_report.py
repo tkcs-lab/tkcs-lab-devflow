@@ -347,6 +347,26 @@ def test_report_slots(server, monkeypatch):
     slots.release()
 
 
+def test_report_slot_is_free_when_the_reply_is_written(server, monkeypatch):
+    slots = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(board_server, "REPORT_SLOTS", slots)
+    free_at_reply = []
+    for name in ("_json", "_error"):
+        real = getattr(board_server.Handler, name)
+
+        def spy(self, *a, _real=real, **k):
+            free_at_reply.append(slots._value == 1)
+            return _real(self, *a, **k)
+
+        monkeypatch.setattr(board_server.Handler, name, spy)
+    assert put(server)[0] == 200
+    assert put(server, rec="nobody--run--x")[0] == 404
+    assert put(server, body="")[0] == 400
+    monkeypatch.setattr(board_store, "MAX_REPORT", 5)
+    assert put(server)[0] == 413
+    assert free_at_reply and all(free_at_reply)
+
+
 def test_report_unknown_record_is_404_before_the_body_is_read(server, monkeypatch):
     def fail(*a, **k):
         raise AssertionError("the body was read")
