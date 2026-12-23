@@ -35,6 +35,9 @@ HERE = HERE_DIR
 FIXTURE = FIXTURE_FILE
 EXPORT = EXPORT_FILE
 flags = open(os.path.join(HERE, "mode")).read().strip().split("+")
+label = os.path.basename(os.getcwd())
+flags = [flag.split("@")[0] for flag in flags if "@" not in flag or flag.split("@")[1] == label] if any(
+    "@" in flag for flag in flags) else flags  # `flag@label` applies to that worktree only
 lines = open(FIXTURE).read().splitlines(True)
 export = json.load(open(EXPORT))
 SID = export["info"]["id"]
@@ -51,10 +54,28 @@ def git(*args):
 
 
 if sys.argv[1] == "session":
+    with open(os.path.join(HERE, "exports.jsonl"), "a") as handle:
+        handle.write(json.dumps({"cwd": os.getcwd()}) + "\n")
     if "exportfail" in flags or sys.argv[3] != SID:
         sys.stderr.write("Session not found\n")
         sys.exit(1)
     export["info"]["location"]["directory"] = os.getcwd()
+    # what the export shows of the end of the turn (plan 150, section 3.5); the default is a finished turn
+    if "exportunknown" in flags:
+        export["messages"][-1]["outcome"] = "running"
+    if "exportinterrupted" in flags:  # the captured export of a cancelled client
+        export["messages"][-1]["outcome"] = "interrupted"
+    if "exportidlebusy" in flags:
+        export["info"]["time"]["idle"] = export["info"]["time"]["busy"] - 1
+    if "exportopen" in flags:  # no idle message yet, or the captured export of a client killed by SIGKILL
+        export["messages"] = export["messages"][:-1]
+        export["info"].pop("outcome", None)
+    if "exportlate" in flags:  # the idle message appears with the third export of the session
+        count = os.path.join(HERE, "late-count")
+        seen = int(open(count).read()) + 1 if os.path.exists(count) else 1
+        open(count, "w").write(str(seen))
+        if seen < 4:
+            export["messages"] = export["messages"][:-1]
     if "noexportoutcome" in flags:
         del export["info"]["outcome"]
     if "foreign" in flags:  # a middle assistant message answered by another model; info.model and the last message stay local
@@ -74,6 +95,8 @@ with open(os.path.join(HERE, "calls.jsonl"), "a") as handle:
                              "env": dict(os.environ)}) + "\n")
 if "edit" in flags:
     open("a.txt", "w").write("after\n")
+if "editx" in flags:
+    open("pkg/x.txt", "w").write("after\n")
 if "edit_out" in flags:
     open("outside.txt", "w").write("after\n")
 if "commit" in flags:
@@ -89,8 +112,13 @@ if "branch" in flags:
 
 def ready():
     open(os.path.join(HERE, "ready"), "w").write("1")
+    open(os.path.join(HERE, "ready-" + label), "w").write("1")
 
 
+if "hold" in flags:  # a turn blocked until the test releases it
+    open(os.path.join(HERE, "held-" + label), "w").write("1")
+    while not os.path.exists(os.path.join(HERE, "release-" + label)):
+        time.sleep(0.02)
 if "fail0" in flags:
     sys.exit(1)
 if "exit3" in flags:
@@ -206,11 +234,28 @@ def env(tmp_path, request):
                 pass
 
     request.addfinalizer(kill_children)
+    def exports():
+        path = tmp_path / "exports.jsonl"
+        return path.read_text().splitlines() if path.exists() else []
+
+    # the settlement clock and sleep: a wait only moves this clock, so no test waits (plan 150, section 3.5)
+    clock = SimpleNamespace(now=1000.0, waits=[])
+
+    def sleep(cancel, seconds):
+        clock.waits.append(seconds)
+        clock.now += seconds
+
+    def make(parallelism=1, **over):
+        controller = NativeController(repo, build_config({**data, **over}), state=state, run_id="run1",
+                                      parallelism=parallelism, feature="feature")
+        controller._settle_clock, controller._settle_sleep = lambda: clock.now, sleep
+        return controller
+
     ns = SimpleNamespace(tmp=tmp_path, project=project, base=base, state=state, repo=repo, data=data, calls=calls,
-                         journal=lambda: native_config.read(state / "native-journal.jsonl"))
+                         journal=lambda: native_config.read(state / "native-journal.jsonl"), exports=exports,
+                         clock=clock)
     ns.mode = lambda text: (tmp_path / "mode").write_text(text)
-    ns.make = lambda **over: NativeController(repo, build_config({**data, **over}), state=state, run_id="run1",
-                                              parallelism=1, feature="feature")
+    ns.make = make
     ns.job = lambda label=None, **kw: Job(Kind.IMPLEMENT, base, "Edit a.txt", "standard", frozenset({"a.txt"}),
                                           label=f"p1-{next(counter)}" if label is None else label, **kw)
     ns.review = lambda **kw: Job(Kind.REVIEW, base, "Review it", "standard", **kw)
@@ -652,7 +697,8 @@ def test_native_foreign_model_stops_a_role_and_the_final_review(env, job):
 def test_native_foreign_model_after_a_timed_out_turn_still_stops(env):
     result = run_one(env, "sleep+foreign", deadline_seconds=2)
     assert result.outcome == "timed_out" and result.session is None  # no session id was streamed
-    assert result.stop == "" and result.identity == "unverified"
+    # was `result.stop == ""`: a turn with no session id is unsettled, so it stops for a human (plan 150, section 3.5)
+    assert result.stop == "native session: the turn may still be running (unknown)" and result.identity == "unverified"
     env.mode("first_sleep+foreign")
     with env.make(deadline_seconds=2) as controller:
         result = controller.execute(env.job("p1-2"))
@@ -663,7 +709,9 @@ def test_native_foreign_model_after_a_timed_out_turn_still_stops(env):
 @pytest.mark.parametrize("flag", ["wrongdir", "otherid"])
 def test_native_export_of_another_directory_or_id_is_unverified(env, flag):
     result = run_one(env, f"edit+{flag}", env.job("p1-1"))
-    assert result.outcome == "session_invalid" and result.identity == "unverified" and result.stop == ""
+    assert result.outcome == "session_invalid" and result.identity == "unverified"
+    # was `result.stop == ""`: an export that is not this turn's does not show it finished (plan 150, section 3.5)
+    assert result.stop == f"native session: the turn may still be running ({SESSION})" and result.settled is False
     assert result.commit is None
 
 
@@ -691,3 +739,179 @@ def test_native_export_without_assistant_messages_is_never_verified(env):
     assert result.identity == "unverified" and result.outcome == "session_invalid" and result.commit is None
     assert opencode_run.foreign_models({"info": {"model": {"id": "big", "providerID": "cloud"}}}, [MODEL]) == ["cloud/big"]
     assert not opencode_run.shows_models({"messages": None}) and not opencode_run.shows_models({"messages": [1]})
+
+
+# -- Scenario: Abnormal end before retry (plan 150, section 3.5) ---------------------------------------------
+
+DOUBT = r"native session: the turn may still be running \(ses_[A-Za-z0-9]+\)"
+# one abnormal end per typed outcome: the mode, the configuration it needs and the outcome it gives
+ABNORMAL = [("failed", "edit+first_fail", {}), ("timed_out", "first_sleep", {"deadline_seconds": 2}),
+            ("stalled", "first_sleep", {"stall_seconds": 1}), ("output_limit", "edit+big", {"output_bytes": 256 * 1024}),
+            ("incomplete", "edit+toolcalls", {})]
+
+
+def abnormal(env, outcome, mode, over, *flags):
+    result = run_one(env, "+".join([mode, *flags]), env.job("p1-1"), **over)
+    assert result.outcome == outcome and result.session == SESSION and result.commit is None
+    return result
+
+
+@pytest.mark.parametrize("outcome, mode, over", ABNORMAL, ids=[row[0] for row in ABNORMAL])
+def test_an_abnormal_turn_that_the_export_shows_finished_is_settled(env, outcome, mode, over):
+    result = abnormal(env, outcome, mode, over)
+    assert result.settled is True and result.stop == ""
+    assert env.clock.waits == [] and len(env.exports()) == 1  # the export read for identity already showed it
+    assert env.journal()[-1]["outcome"] == outcome
+    assert (env.state / "supervision" / "p1-1.json").is_file()
+    assert json.loads((env.state / "supervision" / "p1-1.json").read_text())["settled"] is True
+
+
+@pytest.mark.parametrize("outcome, mode, over", ABNORMAL, ids=[row[0] for row in ABNORMAL])
+def test_an_abnormal_turn_that_never_settles_stops_for_a_human_after_30_seconds(env, outcome, mode, over):
+    result = abnormal(env, outcome, mode, over, "exportopen")
+    assert result.settled is False and result.exit.state != State.COMPLETED
+    assert result.stop.startswith("native session: the turn may still be running (" + SESSION + ")")
+    assert env.clock.waits == [2] * 15 and env.clock.now == 1030.0  # 30 s of the fake clock, not one more
+    assert len(env.exports()) == 1 + 16  # identity, then a poll every 2 s
+    # the cause stays visible: an outcome in POSSIBLY_ACTIVE is kept, and the journal ends the turn after the wait
+    assert result.outcome == outcome and env.journal()[-1]["outcome"] == outcome
+    assert env.events() == ["worktree", "turn.start", "session", "turn.end"]
+
+
+@pytest.mark.parametrize("flag", ["exportunknown", "exportidlebusy", "exportopen", "wrongdir", "otherid", "exportfail"])
+def test_an_export_that_does_not_show_the_turn_finished_is_not_settled(env, flag):
+    result = abnormal(env, "failed", "edit+first_fail", {}, flag)
+    assert result.settled is False and result.stop.startswith("native session: the turn may still be running")
+    assert sum(env.clock.waits) == 30
+
+
+def test_a_turn_that_settles_while_polled_is_settled(env):
+    result = abnormal(env, "failed", "edit+first_fail", {}, "exportlate")
+    assert result.settled is True and result.stop == ""
+    assert env.clock.waits == [2, 2] and len(env.exports()) == 4
+
+
+def test_a_failed_export_and_a_late_one_stop_at_the_same_30_seconds(env):
+    # the export fails every time: nothing is shown, the wait is the same
+    result = run_one(env, "edit+first_fail+exportfail", env.job("p1-1"))
+    assert result.outcome == "failed" and result.settled is False and result.session == SESSION
+    assert result.stop == "native session: the turn may still be running (" + SESSION + ")"
+    assert sum(env.clock.waits) == 30 and set(env.clock.waits) == {2}
+
+
+def test_a_turn_without_a_session_id_is_unsettled_and_never_polled(env):
+    result = run_one(env, "fail0", env.job("p1-1"))
+    assert result.outcome == "failed" and result.session is None
+    assert result.settled is False and result.stop == "native session: the turn may still be running (unknown)"
+    assert env.clock.waits == [] and env.exports() == []
+
+
+@pytest.mark.parametrize("outcome, mode, over", [("timed_out", "sleep", {"deadline_seconds": 2}),
+                                                  ("session_missing", "edit+nosession", {})])
+def test_an_abnormal_turn_with_no_session_in_its_output_is_unsettled(env, outcome, mode, over):
+    result = run_one(env, mode, env.job("p1-1"), **over)
+    assert result.outcome == outcome and result.settled is False and result.stop.endswith("(unknown)")
+    assert env.clock.waits == [] and env.exports() == []
+
+
+def cancelled(env, *flags):
+    env.mode("+".join(["first_sleep", *flags]))
+    with env.make() as controller:
+        handle = controller.start(env.job("p1-1"))
+        assert wait_for(lambda: (env.tmp / "ready").exists())
+        time.sleep(0.5)
+        handle.cancel()
+        return handle.result()
+
+
+def test_a_cancelled_turn_keeps_its_outcome_and_is_settled_when_its_export_shows_it(env):
+    result = cancelled(env, "exportinterrupted")  # the captured export of a client ended by SIGINT
+    assert result.outcome == "cancelled" and result.session == SESSION and result.exit.state == State.CANCELLED
+    assert result.settled is True and result.stop == ""
+    assert env.journal()[-1]["outcome"] == "cancelled" and env.clock.waits == []
+
+
+def test_a_cancelled_turn_keeps_its_outcome_and_is_unsettled_when_its_export_shows_no_end(env):
+    result = cancelled(env, "exportopen")  # the captured export of a client killed with SIGKILL alone
+    assert result.outcome == "cancelled" and result.exit.state == State.CANCELLED and result.session == SESSION
+    assert result.settled is False and result.stop.startswith("native session: the turn may still be running (")
+    assert env.clock.waits == []  # a cancel ends the wait at once: one sample, no polling
+    assert len(env.exports()) == 2  # the identity export and that one sample
+    assert env.journal()[-1]["outcome"] == "cancelled"
+
+
+def test_a_cancelled_turn_without_a_session_is_unsettled(env):
+    env.mode("sleep")
+    with env.make() as controller:
+        handle = controller.start(env.job("p1-1"))
+        assert wait_for(lambda: (env.tmp / "ready").exists())
+        handle.cancel()
+        result = handle.result()
+    assert result.outcome == "cancelled" and result.settled is False and result.stop.endswith("(unknown)")
+
+
+def test_a_turn_that_ended_well_is_not_polled(env):
+    result = run_one(env, "edit", env.job("p1-1"))
+    assert result.outcome == "completed" and result.settled is True and result.stop == ""
+    assert env.clock.waits == [] and len(env.exports()) == 1
+
+
+def test_a_review_turn_is_not_a_settled_check(env):
+    result = run_one(env, "toolcalls+exportopen", env.review())
+    assert result.outcome == "incomplete" and result.settled is True and result.stop == ""
+    assert env.clock.waits == []
+
+
+@pytest.mark.parametrize("cause", ["no_progress", "limit_exceeded", "capability_violation", "compaction_failed"])
+def test_a_stop_cause_that_is_not_shown_finished_becomes_unsettled(env, cause):
+    from threading import Event
+    from tld.workers.native import _Attempt
+    env.mode("exportopen")
+    with env.make() as controller:
+        at, run = _Attempt(), SimpleNamespace(cancel=Event())
+        at.started, at.typed, at.session, at.path = True, cause, SESSION, env.tmp
+        controller._settle(env.job("p1-1"), run, at)
+        assert at.settled is False and at.typed == "unsettled" and at.cause == cause
+        assert "unsettled" in native_config.POSSIBLY_ACTIVE and at.stop.startswith("native session: the turn may")
+        again = _Attempt()
+        again.started, again.typed, again.session, again.path = True, cause, SESSION, env.tmp
+        env.mode("edit")  # an export that shows it finished
+        controller._settle(env.job("p1-2"), run, again)
+        assert again.settled is True and again.typed == cause and again.cause == "" and again.stop == ""
+
+
+def test_a_controller_interrupted_while_polling_leaves_an_open_turn(env):
+    def interrupt(cancel, seconds):
+        raise KeyboardInterrupt
+
+    env.mode("edit+first_fail+exportopen")
+    with env.make() as controller:
+        controller._settle_sleep = interrupt
+        with pytest.raises(KeyboardInterrupt):
+            controller.execute(env.job("p1-1"))
+    assert env.events() == ["worktree", "turn.start", "session"]  # no turn.end: the turn is open for the resume
+
+
+# -- Scenario: Independent cancellation -----------------------------------------------------------------------
+
+
+def test_two_workers_one_cancelled_while_the_other_is_blocked_the_other_completes_with_its_own_commit(env):
+    env.mode("sleep@p1-1+hold@p1-2+editx@p1-2")
+    one = env.job("p1-1")
+    two = Job(Kind.IMPLEMENT, env.base, "Edit x", "standard", frozenset({"pkg/x.txt"}), label="p1-2")
+    with env.make(parallelism=2, max_parallel=2) as controller:
+        first, second = controller.start(one), controller.start(two)
+        assert wait_for(lambda: (env.tmp / "ready-p1-1").exists() and (env.tmp / "held-p1-2").exists())
+        first.cancel()  # the first worker is cancelled while the second is blocked in its turn
+        cancelled_result = first.result()
+        assert cancelled_result.outcome == "cancelled" and cancelled_result.commit is None
+        assert second.events[-1].state == State.RUNNING  # still blocked: nothing of the cancel reached it
+        (env.tmp / "release-p1-2").write_text("1")
+        done = second.result()
+    assert done.outcome == "completed" and done.exit.state == State.COMPLETED and done.settled is True
+    assert [change.path for change in done.changes] == ["pkg/x.txt"] and done.commit
+    assert git(env.project, "diff", "--name-only", env.base, done.commit).splitlines() == ["pkg/x.txt"]
+    assert git(env.project, "show", f"{done.commit}:pkg/x.txt") == "after"
+    assert done.workspace != cancelled_result.workspace
+    ended = {row["task"]: row["outcome"] for row in env.journal() if row["event"] == "turn.end"}
+    assert ended == {"p1-1": "cancelled", "p1-2": "completed"}

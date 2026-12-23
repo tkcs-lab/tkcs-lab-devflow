@@ -33,8 +33,9 @@ from tld.workers.repository import Blocked, Change, File, NeedsHuman, Repository
 REF = f"refs/heads/{BRANCH}"
 FINDING = {"phase": "example", "path": "hello.txt", "detail": "line 1: fix the example", "blocking": True}
 LEGACY_ABSENT = {"runtime", "native", "orphan_sessions", "resumes", "worktrees", "session", "worktree", "outcome",
-                 "unexpected", "label", "title", "interrupted", "identity"}
+                 "unexpected", "label", "title", "interrupted", "identity", "settled"}
 FOREIGN = "native session: the turn used a model outside local_models (cloud/big; {session})"
+DOUBT = "native session: the turn may still be running ({session})"
 REFUSED_STOP = "this run stopped for a human decision: it is not resumed"
 
 
@@ -113,6 +114,8 @@ class FakeWorkers:
 
     def turn(self, handle):
         job, action, label, n = handle.job, handle.action, handle.label, handle.ordinal
+        unsettled = action.endswith("!")  # the export never showed the turn finished
+        action = action.rstrip("!")
         path = self.root / self.run / label
         session = f"ses-{label}"
         self.log("turn.start", label, n, job.base)
@@ -132,15 +135,19 @@ class FakeWorkers:
         failures = {"output_limit": (State.FAILED, "output_limit", session),
                     "fail": (State.FAILED, "failed", session), "cancelled": (State.CANCELLED, "cancelled", session),
                     "timeout": (State.TIMED_OUT, "timed_out", None), "stalled": (State.TIMED_OUT, "stalled", session),
-                    "foreign": (State.FAILED, "rejected_capability", session)}
+                    "foreign": (State.FAILED, "rejected_capability", session),
+                    "incomplete": (State.FAILED, "incomplete", session)}
         if session and action != "timeout":
             self.log("session", label, n, job.base, session=session)
         if action in failures:
             state, outcome, found = failures[action]
             self.log("turn.end", label, n, job.base, session=found, outcome=outcome)
             stop = FOREIGN.format(session=found) if action == "foreign" else ""
+            if unsettled:
+                stop = DOUBT.format(session=found or "unknown")
             return Result(job, (Lifecycle(handle.worker, state),), Exit(state, reason=f"the worker {outcome}"),
-                          session=found, workspace=str(path), outcome=outcome, stop=stop, identity="unverified")
+                          session=found, workspace=str(path), outcome=outcome, stop=stop, identity="unverified",
+                          settled=not unsettled)
         name = sorted(job.paths)[0]
         content = {"bad": b"bad\n", "other": b"other\n"}.get(action, f"after {n}\n".encode())
         (path / name).write_bytes(content)
@@ -984,3 +991,72 @@ def test_resume_refuses_a_recorded_foreign_model_stop(env):
     env.ledger_file.write_text(json.dumps(data))
     with pytest.raises(Blocked, match="recorded a stop for a human"):
         env.run(resume=True)
+
+
+# -- Scenarios: Abnormal end before retry and Session does not settle (plan 150, section 3.5) -------------------
+
+ABNORMAL = [("fail", "failed"), ("timeout", "timed_out"), ("stalled", "stalled"), ("output_limit", "output_limit"),
+            ("incomplete", "incomplete")]
+
+
+def example_starts(env):
+    return [job.label for job in env.workers.starts if job.label.startswith("example")]
+
+
+@pytest.mark.parametrize("action, outcome", ABNORMAL, ids=[row[1] for row in ABNORMAL])
+def test_a_settled_abnormal_turn_starts_exactly_one_retry(env, action, outcome):
+    env.workers.script["example"] = [action, "ok"]
+    env.run()
+    attempts = env.attempts("example")
+    assert [a["outcome"] for a in attempts] == [outcome, "completed"] and example_starts(env) == ["example-1", "example-2"]
+    assert attempts[0]["settled"] is True and attempts[0]["state"] == "failed" and "stop" not in attempts[0]
+    assert env.ledger()["state"] == "verified"
+
+
+@pytest.mark.parametrize("action, outcome", ABNORMAL, ids=[row[1] for row in ABNORMAL])
+def test_a_second_abnormal_end_does_not_start_a_third_turn(env, action, outcome):
+    env.workers.script["example"] = [action, action, "ok"]
+    with pytest.raises(Blocked):
+        env.run()
+    assert example_starts(env) == ["example-1", "example-2"]
+    assert [a["outcome"] for a in env.attempts("example")] == [outcome, outcome]
+
+
+@pytest.mark.parametrize("action, outcome", ABNORMAL, ids=[row[1] for row in ABNORMAL])
+def test_an_unsettled_abnormal_turn_starts_no_second_turn_and_a_resume_is_refused(env, action, outcome):
+    env.workers.script["example"] = [action + "!", "ok"]
+    session = "unknown" if action == "timeout" else "ses-example-1"
+    with pytest.raises(NeedsHuman, match=rf"the turn may still be running \({session}\)"):
+        env.run()
+    assert example_starts(env) == ["example-1"]  # no retry
+    attempt = env.attempts("example")[0]
+    assert attempt["outcome"] == outcome and attempt["settled"] is False and attempt["state"] == "failed"
+    assert attempt["stop"] == DOUBT.format(session=session) and "result" not in attempt
+    ledger = env.ledger()
+    assert ledger["state"] == "blocked" and ledger["interrupted"] is False
+    assert [row["outcome"] for row in ledger["orphan_sessions"]] == [outcome]  # the turn is still listed as possibly active
+    before = env.snapshot()
+    with pytest.raises(Blocked, match=REFUSED_STOP):
+        env.run(resume=True)
+    assert env.snapshot() == before and example_starts(env) == ["example-1"]  # no turn, no journal row
+
+
+def test_a_settled_abnormal_turn_records_that_it_settled_and_a_completed_turn_too(env):
+    env.workers.script["example"] = ["fail", "ok"]
+    env.run()
+    assert [a["settled"] for a in env.attempts("example")] == [True, True]
+    assert all(a["settled"] is True for row in env.ledger()["phases"].values() for a in row["attempts"])
+
+
+def test_a_controller_interrupted_while_polling_leaves_an_open_turn_and_the_resume_stops_at_the_recovery_gate(env):
+    env.workers.script["example"] = ["kill-session", "ok"]  # turn.start and session, then no turn.end
+    env.interrupted()
+    ledger = env.ledger()
+    assert ledger["state"] == "blocked" and ledger["interrupted"] is True
+    assert [row["event"] for row in env.journal() if row["task"] == "example-1"] == ["worktree", "turn.start", "session"]
+    env.deny = {RECOVERY}
+    before = env.snapshot()
+    with pytest.raises(HumanRequired) as caught:
+        env.run(resume=True)
+    assert "example-1" in str(caught.value) and "ses-example-1" in str(caught.value)
+    assert env.gates[-1] == RECOVERY and env.snapshot() == before and example_starts(env) == ["example-1"]
