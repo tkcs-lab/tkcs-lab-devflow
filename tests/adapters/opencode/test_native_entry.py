@@ -135,8 +135,21 @@ def digest(path):
     return result.hexdigest()
 
 
+@pytest.fixture(autouse=True)
+def keep_sigint_disposition():
+    """`interrupt_when_ready` may replace the SIGINT handler; give the next test the one it started with."""
+    before = signal.getsignal(signal.SIGINT)
+    yield
+    signal.signal(signal.SIGINT, before)
+
+
 def interrupt_when_ready(ready, seconds=60):
-    """What Ctrl-C does: a SIGINT for the main thread, once the fake has started its long turn."""
+    """What Ctrl-C does: a SIGINT for the main thread, once the fake has started its long turn.
+
+    A process started from a non-interactive background shell (`cmd &`, a CI step) inherits SIGINT as ignored and
+    Python then installs no handler, so the signal would do nothing and the fake's turn would run into its deadline.
+    """
+    signal.signal(signal.SIGINT, signal.default_int_handler)
     main = threading.main_thread().ident
 
     def go():
@@ -417,6 +430,15 @@ def test_opencode_version_output_is_bounded_and_printable(nat):
     with pytest.raises(Blocked) as error:
         native_preflight.check(nat.config(), nat.project)
     assert "\x1b" not in str(error.value) and len(str(error.value)) < 400
+
+
+def test_interrupt_helper_works_when_sigint_is_inherited_as_ignored(tmp_path):
+    signal.signal(signal.SIGINT, signal.SIG_IGN)  # how a process started with `cmd &` in a script begins
+    ready = tmp_path / "ready"
+    ready.write_text("1")
+    with pytest.raises(KeyboardInterrupt):
+        interrupt_when_ready(ready)  # the file exists, so the signal can arrive before the call returns
+        time.sleep(30)
 
 
 def test_resume_refuses_a_different_scope_file(nat, tmp_path):
