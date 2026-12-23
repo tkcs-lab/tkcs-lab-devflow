@@ -310,3 +310,28 @@ def test_verify_seed_faults_during_verification_stop_for_a_human(env):
     (env.seed / "bin" / "prepare-env").unlink()
     with pytest.raises(NeedsHuman):
         env.verify(["true"], sha=sha)
+
+
+@pytest.mark.parametrize("failure", ["fails", "times out"])
+def test_verify_seed_preparation_stop_is_never_retried(env, failure):
+    from types import SimpleNamespace
+
+    from tld.implementation.controller import Implementation
+    body = "#!/bin/sh\nexit 7\n" if failure == "fails" else "#!/bin/sh\nsleep 30\n"
+    seed = make_seed(env.tmp / "s2", **{"prepare-env": body})
+    env.repo.profile["verify"] = {"fast": ["true"]}
+    phase = SimpleNamespace(id="p1", edits=frozenset({"a.txt"}), retire=False, verify=())
+    attempt = {"base": env.base, "result": env.base, "state": "running", "number": 1}
+    starts = []
+    with env.make(seed=seed, verify_seconds=1 if failure == "times out" else 30) as workers:
+        turns = []
+        original = workers.start
+        workers.start = lambda job: turns.append(job) or original(job)
+        stub = object.__new__(Implementation)
+        stub.workers, stub.repo = workers, env.repo
+        stub.ledger = SimpleNamespace(data={"head": env.base, "phases": {"p1": {}}}, save=lambda **kw: None)
+        stub._start = lambda *args, **kwargs: starts.append(args) or pytest.fail("a retry started")
+        with pytest.raises(NeedsHuman, match="verification environment: prepare-env failed"):
+            stub._try_phase(None, phase, attempt, retry=True)
+    assert starts == [] and turns == [] and attempt["state"] == "failed"
+    assert stub.ledger.data["phases"]["p1"]["state"] == "failed"
