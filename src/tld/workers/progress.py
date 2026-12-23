@@ -1,0 +1,341 @@
+"""Pure progress and budget monitor of one native implementation turn (plan 150, section 3.6).
+
+`Monitor.feed(chunk)` takes the stdout of `opencode run --format json` as it arrives and returns the typed outcome a
+rule wants the turn stopped with, or `""`. It does no I/O of its own: the clock, the digest of the edit paths and the
+usage of earlier attempts are injected. It buffers partial lines and ignores whatever it cannot parse or that lacks a
+field it needs, so an unknown event shape never stops a turn.
+
+Only a completed forbidden tool or a completed write outside the worktree stops in `record` mode too; every other rule
+is only recorded there (`would_stop`)."""
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+NO_PROGRESS = "no_progress"
+LIMIT_EXCEEDED = "limit_exceeded"
+CAPABILITY_VIOLATION = "capability_violation"
+
+FORBIDDEN_TOOLS = frozenset({"webfetch", "websearch", "subagent", "task"})
+WRITE_TOOLS = frozenset({"edit", "write"})
+READ_TOOLS = frozenset({"read", "glob", "grep"})
+SHELL_TOOLS = frozenset({"shell", "bash"})
+PATH_FIELDS = ("filePath", "file_path", "path")
+PENDING = frozenset({"pending", "running", "completed"})
+MAX_BUFFER = 16 * 1024 * 1024
+FAILURE_PREFIXES = ("FAILED ", "ERROR ")
+
+
+@dataclass(frozen=True)
+class Limits:
+    """The `supervision` keys; `None` leaves a rule inert."""
+    mode: str = "record"
+    no_progress_requests: int | None = None
+    no_progress_seconds: int | None = None
+    repeat_reads: int | None = None
+    repeat_failures: int | None = None
+    assess_seconds: int | None = None
+    inspect_requests: int | None = None
+    inspect_compactions: int | None = None
+    oversized_read_bytes: int = 40000
+    phase_max_requests: int | None = None
+    phase_max_seconds: int | None = None
+    phase_max_output_tokens: int | None = None
+
+    @property
+    def enforce(self) -> bool:
+        return self.mode == "enforce"
+
+
+def _int(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _dict(value: Any) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+class Monitor:
+    def __init__(self, limits: Limits, *, cwd: str | Path, edit_paths: Iterable[str] = (),
+                 read_paths: Iterable[str] = (), checks: Iterable[str] = (),
+                 baseline: Mapping[str, Any] | None = None, digest: Callable[[], str] | None = None,
+                 clock: Callable[[], float], used: Mapping[str, int | float] | None = None):
+        self.limits = limits
+        self.cwd = str(cwd)
+        self._root = os.path.realpath(self.cwd)
+        self._paths = {os.path.normpath(os.path.join(self.cwd, p)) for p in (*edit_paths, *read_paths)}
+        self._checks = {" ".join(c.split()) for c in checks}
+        self._baseline = dict(baseline or {})
+        self._digest = digest
+        self._clock = clock
+        used = used or {}
+        self._used = {k: used.get(k, 0) for k in ("requests", "seconds", "output_tokens")}
+        self._buffer = b""
+        self._start = self._since_time = clock()
+        self._requests = self._since_requests = self._output_tokens = 0
+        self._completed = 0
+        self._calls: dict[str, int] = {}
+        self._compactions = self._malformed = self._digest_errors = 0
+        self._discovered: set[str] = set()
+        self._verified: set[str] = set()
+        self._modifications = 0
+        self._seen_digests: set[str] = set()
+        self._reads: dict[str, int] = {}
+        self._failures: dict[tuple, int] = {}
+        self._checkpoints: list[dict] = []
+        self._checkpoint_keys: set[str] = set()
+        self._context: list[int] = []
+        self._increase = 0
+        self._oversized: list[dict] = []
+        self._denied: list[dict] = []
+        self._denied_keys: set[tuple] = set()
+        self._violation: dict | None = None
+        self._fired: list[dict] = []
+        self._stop = ""
+        self._rule = ""
+        self._observe_digest()  # the state at turn start is not a modification
+
+    # ---- input -------------------------------------------------------------------------------------------------
+
+    def feed(self, chunk: bytes | str) -> str:
+        """Consume a stdout chunk (`b""` when idle); return the outcome to stop with, or `""`."""
+        if isinstance(chunk, str):
+            chunk = chunk.encode("utf-8", "replace")
+        data = self._buffer + chunk
+        *lines, rest = data.split(b"\n")
+        self._buffer = rest if len(rest) <= MAX_BUFFER else b""
+        if self._buffer and self._line(self._buffer, final=True):
+            self._buffer = b""
+        for line in lines:
+            self._line(line)
+        if not chunk:
+            self._observe_digest_progress()
+        self._evaluate()
+        return self._stop or (CAPABILITY_VIOLATION if self._violation else "")
+
+    def _line(self, line: bytes, final: bool = False) -> bool:
+        if not line.strip():
+            return True
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            if not final:
+                self._malformed += 1
+            return False
+        if not isinstance(event, dict):
+            self._malformed += 1
+            return True
+        self._event(event)
+        return True
+
+    def _event(self, event: dict) -> None:
+        kind = event.get("type")
+        part = event.get("part")
+        if kind == "step_finish" and isinstance(part, dict):
+            self._step(part)
+        elif kind == "error":
+            error = _dict(event.get("error"))
+            if error.get("type") == "compaction.failed":
+                self._compactions += 1
+        elif kind == "tool_use" and isinstance(part, dict):
+            self._tool(part)
+
+    def _step(self, part: dict) -> None:
+        self._requests += 1
+        self._since_requests += 1
+        tokens = _dict(part.get("tokens"))
+        out = _int(tokens.get("output"))
+        if out is not None and out > 0:
+            self._output_tokens += out
+        size, cached = _int(tokens.get("input")), _int(_dict(tokens.get("cache")).get("read"))
+        if size is not None and cached is not None:
+            now = size + cached
+            if self._context:
+                self._increase = max(self._increase, now - self._context[-1])
+            self._context.append(now)
+
+    # ---- tools -------------------------------------------------------------------------------------------------
+
+    def _tool(self, part: dict) -> None:
+        tool, state = part.get("tool"), _dict(part.get("state"))
+        status = state.get("status")
+        if not isinstance(tool, str) or not isinstance(status, str):
+            return
+        if status != "completed":
+            if status not in PENDING and tool in FORBIDDEN_TOOLS | WRITE_TOOLS:
+                key = (part.get("partID") or part.get("id"), tool, status)
+                if key not in self._denied_keys:
+                    self._denied_keys.add(key)
+                    self._denied.append({"tool": tool, "status": status})
+            return
+        if self._violation is None:  # the capability check runs before digest()
+            self._capability(tool, state)
+        self._completed += 1
+        self._calls[tool] = self._calls.get(tool, 0) + 1
+        moved = False
+        if tool in READ_TOOLS:
+            moved = self._read(tool, state)
+        elif tool in SHELL_TOOLS:
+            moved = self._shell(state)
+        moved = self._observe_digest_progress() or moved
+        if moved:
+            self._restart()
+        if tool in READ_TOOLS:
+            self._count_read(tool, state)
+
+    def _resolve(self, state: dict) -> str | None:
+        input_ = _dict(state.get("input"))
+        for field in PATH_FIELDS:
+            value = input_.get(field)
+            if isinstance(value, str) and value:
+                return os.path.normpath(os.path.join(self.cwd, value))
+        return None
+
+    def _capability(self, tool: str, state: dict) -> None:
+        if tool in FORBIDDEN_TOOLS:
+            self._violation = {"tool": tool, "why": "forbidden tool completed"}
+        elif tool in WRITE_TOOLS:
+            path = self._resolve(state)
+            if path is not None and not self._inside(path):
+                self._violation = {"tool": tool, "why": "write outside the worktree", "path": path}
+        if self._violation is not None:
+            self._fire("capability", CAPABILITY_VIOLATION, always=True)
+
+    def _inside(self, path: str) -> bool:
+        real = os.path.realpath(path)
+        return real == self._root or real.startswith(self._root.rstrip(os.sep) + os.sep)
+
+    def _read(self, tool: str, state: dict) -> bool:
+        moved = False
+        path = self._resolve(state) if tool == "read" else None
+        if path is not None and path in self._paths and path not in self._discovered:
+            self._discovered.add(path)
+            moved = True
+        output = state.get("output")
+        if tool == "read" and isinstance(output, str):
+            size = len(output.encode("utf-8", "replace"))
+            if size > self.limits.oversized_read_bytes:
+                self._oversized.append({"path": path or "", "bytes": size})
+        return moved
+
+    def _count_read(self, tool: str, state: dict) -> None:
+        key = json.dumps([tool, _dict(state.get("input"))], sort_keys=True, default=str)
+        self._reads[key] = self._reads.get(key, 0) + 1
+
+    def _shell(self, state: dict) -> bool:
+        command = _dict(state.get("input")).get("command")
+        code = _int(_dict(_dict(state.get("metadata")).get("metadata")).get("exit"))
+        if not isinstance(command, str) or code is None:
+            return False
+        command = " ".join(command.split())
+        if code != 0:
+            output = state.get("output")
+            lines = tuple(ln.strip() for ln in output.splitlines() if ln.startswith(FAILURE_PREFIXES)) \
+                if isinstance(output, str) else ()
+            signature = (command, code, lines)
+            self._failures[signature] = self._failures.get(signature, 0) + 1
+            return False
+        before = self._baseline.get(command)
+        if command in self._checks and command not in self._verified and _int(before) not in (None, 0):
+            self._verified.add(command)
+            return True
+        return False
+
+    def _observe_digest(self) -> bool:
+        if self._digest is None:
+            return False
+        try:
+            value = self._digest()
+        except Exception:  # a broken digest is counted and never skips a rule
+            self._digest_errors += 1
+            return False
+        if value in self._seen_digests:
+            return False
+        self._seen_digests.add(value)
+        return True
+
+    def _restart(self) -> None:
+        self._since_time, self._since_requests, self._reads = self._clock(), 0, {}
+
+    def _observe_digest_progress(self) -> bool:
+        if self._observe_digest():
+            self._modifications += 1
+            self._restart()
+            return True
+        return False
+
+    # ---- rules -------------------------------------------------------------------------------------------------
+
+    def _totals(self) -> dict:
+        return {"requests": self._used["requests"] + self._requests,
+                "seconds": self._used["seconds"] + (self._clock() - self._start),
+                "output_tokens": self._used["output_tokens"] + self._output_tokens}
+
+    def _fire(self, rule: str, outcome: str, *, always: bool = False) -> None:
+        if not any(f["rule"] == rule for f in self._fired):
+            self._fired.append({"rule": rule, "outcome": outcome, **self._counters()})
+        if (always or self.limits.enforce) and not self._stop:
+            self._stop, self._rule = outcome, rule
+
+    def _evaluate(self) -> None:
+        limits, totals, now = self.limits, self._totals(), self._clock()
+        if limits.assess_seconds is not None and totals["seconds"] > limits.assess_seconds:
+            self._checkpoint("assess", unverified=not self._verified)
+        if limits.inspect_requests is not None and totals["requests"] > limits.inspect_requests:
+            self._checkpoint("inspect:requests")
+        if limits.inspect_compactions is not None and self._compactions > limits.inspect_compactions:
+            self._checkpoint("inspect:compactions")
+        for name, used, cap in (("phase_max_requests", totals["requests"], limits.phase_max_requests),
+                                ("phase_max_seconds", totals["seconds"], limits.phase_max_seconds),
+                                ("phase_max_output_tokens", totals["output_tokens"], limits.phase_max_output_tokens)):
+            if cap is not None and used > cap:
+                self._fire(name, LIMIT_EXCEEDED)
+        if (limits.no_progress_requests is not None and limits.no_progress_seconds is not None
+                and self._since_requests > limits.no_progress_requests
+                and now - self._since_time > limits.no_progress_seconds):
+            self._fire("no_progress", NO_PROGRESS)
+        if limits.repeat_reads is not None and any(n > limits.repeat_reads for n in self._reads.values()):
+            self._fire("repeated_read", NO_PROGRESS)
+        if limits.repeat_failures is not None and any(n > limits.repeat_failures for n in self._failures.values()):
+            self._fire("repeated_failure", NO_PROGRESS)
+
+    def _checkpoint(self, name: str, **extra: Any) -> None:
+        if name in self._checkpoint_keys:
+            return
+        self._checkpoint_keys.add(name)
+        self._checkpoints.append({"name": name.split(":")[0], **({"reason": name.split(":")[1]} if ":" in name else {}),
+                                  **extra, "measures": self._measures(), **self._counters()})
+
+    # ---- output ------------------------------------------------------------------------------------------------
+
+    def _measures(self) -> dict:
+        return {"discovery": len(self._discovered), "modification": self._modifications,
+                "verified": len(self._verified)}
+
+    def _counters(self) -> dict:
+        totals = self._totals()
+        return {"requests": totals["requests"], "seconds": round(totals["seconds"], 3),
+                "output_tokens": totals["output_tokens"], "compactions": self._compactions,
+                "requests_since_progress": self._since_requests,
+                "seconds_since_progress": round(self._clock() - self._since_time, 3)}
+
+    def report(self) -> dict:
+        """The evidence of the turn so far: measures, checkpoints, counters, context figures, would-stop rule."""
+        context = {"first": self._context[0], "largest": max(self._context), "largest_increase": self._increase,
+                   "steps": len(self._context)} if self._context else {}
+        totals = self._totals()
+        first = self._fired[0] if self._fired else {}
+        return {"mode": self.limits.mode, "limits": asdict(self.limits), "measures": self._measures(),
+                "unverified": not self._verified, "checkpoints": list(self._checkpoints),
+                "counters": {"requests": self._requests, "completed_calls": self._completed,
+                             "calls": dict(self._calls), "compactions": self._compactions,
+                             "malformed_lines": self._malformed, "digest_errors": self._digest_errors},
+                "usage": {"requests": totals["requests"], "seconds": round(totals["seconds"], 3),
+                          "output_tokens": totals["output_tokens"]},
+                "context": context, "oversized_reads": list(self._oversized), "denied": list(self._denied),
+                "violation": self._violation, "would_stop": bool(self._fired), "rule": first.get("rule", ""),
+                "fired": list(self._fired), "stop": self._stop, "stop_rule": self._rule}
