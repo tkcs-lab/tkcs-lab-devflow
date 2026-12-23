@@ -626,3 +626,23 @@ def test_a_foreign_model_stop_survives_a_rule_stop_in_the_journal(env):
     assert result.outcome == "no_progress" and "outside local_models" in result.stop
     fake = SimpleNamespace(_journal_path=lambda: env.state / "native-journal.jsonl")
     assert Implementation._stopped(fake, {"phases": {}, "final": []}) is True
+
+
+def test_a_foreign_model_first_seen_in_a_polled_export_is_a_stop_too(env, settle, monkeypatch):
+    """The first export fails; a later one settles and names another model: the rule stop still stops for a human."""
+    from tld.workers import opencode_run
+    real, calls = opencode_run.export, []
+
+    def export(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise subprocess.SubprocessError("no export yet")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(opencode_run, "export", export)
+    (env.tmp / "foreign").write_text("1")
+    env.script(SLOW, edit=False)
+    result = env.run(supervision=WINDOW)
+    assert result.outcome == "no_progress" and result.settled is True
+    assert "outside local_models (cloud/big" in result.stop and result.identity == "unverified"
+    assert any(r["event"] == "supervision" and r["outcome"] == "capability" for r in env.journal())

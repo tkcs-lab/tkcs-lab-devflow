@@ -500,13 +500,26 @@ class NativeController(Controller):
 
     # -- settlement (plan 150, section 3.5) -----------------------------------------------------
 
-    def _shows_finished(self, run, at):
+    def _foreign(self, at, data, job):
+        """A model outside `local_models` seen in a polled export: a stop for a human, kept in the journal."""
+        foreign = opencode_run.foreign_models(data, self.config.local_models)
+        if not foreign or "outside local_models" in at.stop:
+            return
+        text = f"native session: the turn used a model outside local_models ({', '.join(foreign)}; {at.session})"
+        at.stop = f"{at.stop}; {text}" if at.stop else text
+        at.identity = "unverified"
+        try:
+            self._log(job, "supervision", session=at.session, phase="rule", outcome="capability")
+        except Blocked:
+            pass
+
+    def _shows_finished(self, run, at, job):
         """Poll the export of the session until it shows this turn finished: every 2 s for up to 30 s of the settlement
         clock, and at once when the run is cancelled. A cancelled run takes one sample and no more."""
         if not at.session or at.path is None:
             return False
         if at.data is not None and opencode_run.settled(at.data, at.session, at.path):
-            return True
+            return True  # `_identify` already checked this export
         env = opencode_run.environment(self.config)
         start = self._settle_clock()
         while True:
@@ -516,6 +529,8 @@ class NativeController(Controller):
                                            seconds=min(opencode_run.EXPORT_SECONDS, left))
             except (Blocked, OSError, subprocess.SubprocessError):
                 data = None
+            if data is not None and opencode_run.this_turn(data, at.session, at.path):
+                self._foreign(at, data, job)  # a later export may show what the first one lacked
             if data is not None and opencode_run.settled(data, at.session, at.path):
                 return True
             if run.cancel.is_set() or self._settle_clock() - start >= SETTLE_SECONDS:
@@ -529,7 +544,7 @@ class NativeController(Controller):
         turn may still be running: it stops for a human, with no retry and no salvage."""
         if job.kind != Kind.IMPLEMENT or at.typed not in SETTLE_OUTCOMES:
             return
-        at.settled = self._shows_finished(run, at)
+        at.settled = self._shows_finished(run, at, job)
         if at.settled:
             return
         if at.typed in UNSETTLED_CAUSES:
