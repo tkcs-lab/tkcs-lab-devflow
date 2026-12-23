@@ -13,6 +13,10 @@ from tld.workers.repository import Blocked
 ENVIRONMENT = ("HOME", "PATH", "LANG", "LC_ALL", "TMPDIR",
                "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME")
 EXPORT_SECONDS = 60
+# The outcomes a captured OpenCode 2.6.4 export shows in its closing `idle` message (docs/plans/150/evidence):
+# a finished turn, a client ended by SIGINT, or by SIGTERM and then SIGKILL (both `interrupted`), and a failed turn.
+# A client killed by SIGKILL alone left no marker. A value that no capture shows proves nothing.
+TERMINAL_OUTCOMES = ("succeeded", "interrupted", "failed")
 MODEL_LABEL = re.compile(r"[A-Za-z0-9._:@+-]{1,64}/[A-Za-z0-9._:@+/-]{1,96}")
 SESSION_ID = re.compile(r"ses_[A-Za-z0-9]{1,64}")
 
@@ -126,7 +130,10 @@ def this_turn(data, session, cwd) -> bool:
         return False
     location = info.get("location")
     directory = location.get("directory") if isinstance(location, dict) else None
-    return isinstance(directory, str) and bool(directory) and os.path.realpath(directory) == os.path.realpath(cwd)
+    try:
+        return isinstance(directory, str) and bool(directory) and os.path.realpath(directory) == os.path.realpath(cwd)
+    except (ValueError, OSError):  # a NUL byte or a lone surrogate in the path
+        return False
 
 
 def foreign_models(data, allowed) -> list[str]:
@@ -163,6 +170,27 @@ def settled_data(data, session, cwd) -> bool:
     """The export of this turn shows a finished turn: outcome `succeeded`."""
     info = data.get("info") if isinstance(data, dict) else None
     return this_turn(data, session, cwd) and isinstance(info, dict) and info.get("outcome") == "succeeded"
+
+
+def _moment(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def settled(data, session, cwd) -> bool:
+    """The export shows this turn finished: it is this turn's (`this_turn`), its last message is an `idle` message whose
+    `outcome` is one of `TERMINAL_OUTCOMES`, and `info.time.idle` is not earlier than `info.time.busy`.
+
+    A non-empty outcome proves nothing by itself. A turn that ended `failed` or `interrupted` is settled too: it is
+    finished, not successful (`settled_data` and `confirm` still require `succeeded`)."""
+    if not this_turn(data, session, cwd):
+        return False
+    messages = data.get("messages")
+    last = messages[-1] if isinstance(messages, list) and messages else None
+    if not isinstance(last, dict) or last.get("type") != "idle" or last.get("outcome") not in TERMINAL_OUTCOMES:
+        return False
+    moments = data["info"].get("time")
+    busy, idle = (moments.get("busy"), moments.get("idle")) if isinstance(moments, dict) else (None, None)
+    return _moment(busy) and _moment(idle) and idle >= busy
 
 
 def confirm(config, session, *, cwd, env, data=None):

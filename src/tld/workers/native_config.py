@@ -28,9 +28,10 @@ SECONDS_KEYS = ("deadline_seconds", "stall_seconds", "verify_seconds")
 
 # Typed turn outcomes after which the OpenCode server may still be running the turn: the controller killed or lost
 # the client (cancel, timeout, stall, output cap, a failed client exit) or could not confirm what the turn did
-# (incomplete, session_missing, session_invalid). A dead client says nothing about the server's turn.
+# (incomplete, session_missing, session_invalid). A dead client says nothing about the server's turn. `unsettled` is a
+# turn whose export never showed it finished (plan 150, section 3.5).
 POSSIBLY_ACTIVE = ("cancelled", "timed_out", "stalled", "output_limit", "incomplete", "session_missing",
-                   "session_invalid", "failed")
+                   "session_invalid", "failed", "unsettled")
 EVENTS = ("worktree", "turn.start", "session", "turn.end", "attempt.abandoned", "resume", "supervision")
 ROLES = ("implement", "review", "role", "helper")
 JOURNAL_KEYS = ("v", "ts", "event", "run", "task", "attempt", "role", "session", "phase", "outcome",

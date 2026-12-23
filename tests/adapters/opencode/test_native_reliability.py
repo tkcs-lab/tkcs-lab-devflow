@@ -24,8 +24,11 @@ from test_implement import execution  # noqa: F401
 from test_plan import BRANCH, git, repo  # noqa: F401
 from test_worker import runner_fixture  # noqa: F401
 
+from types import SimpleNamespace
+
 from tld.workers import verify_seed
-from tld.workers.repository import Blocked
+from tld.workers.native import NativeController
+from tld.workers.repository import Blocked, NeedsHuman
 
 TOOLS = ROOT / "tools" / "verify-seed"
 TOKEN = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
@@ -44,6 +47,8 @@ if sys.argv[1:] == ["--version"]:
 if sys.argv[1] == "session":
     export["info"]["id"] = sys.argv[3]
     export["info"]["location"]["directory"] = os.getcwd()
+    if os.path.exists(os.path.join(HERE, "unsettled-" + os.path.basename(os.getcwd()))):  # no idle message, ever
+        export["messages"] = export["messages"][:-1]
     if os.path.exists(os.path.join(HERE, "foreign")):  # a middle assistant message answered by another model
         export["messages"][1]["model"] = {"id": "big", "providerID": "cloud", "variant": "default"}
     json.dump(export, sys.stdout)
@@ -78,6 +83,9 @@ else:
     text = "The change is ready."
 out = sys.stdout
 out.write(lines[0].replace(OLD, sid))
+if script.get("fail"):  # the client ends with exit 1 after its first line: a failed turn with a session
+    out.flush()
+    sys.exit(1)
 if script.get("sleep"):  # a long turn: the test interrupts the controller once this file exists
     out.flush()
     open(os.path.join(HERE, "ready"), "w").write("1")
@@ -182,6 +190,16 @@ class Joined(Native):
         self.write_config(verify_path=self.path, verify_seed=str(self.seed),
                           verify_seed_sha256=verify_seed.digest(self.seed))
         (tmp_path / "home").mkdir()
+        # the settlement clock and sleep: a wait only moves this clock, so nothing here waits (plan 150, section 3.5)
+        self.settle = SimpleNamespace(now=0.0, waits=[])
+
+        def sleep(cancel, seconds):
+            self.settle.waits.append(seconds)
+            self.settle.now += seconds
+
+        self.sleep = sleep
+        monkeypatch.setattr(NativeController, "_settle_clock", staticmethod(lambda: self.settle.now))
+        monkeypatch.setattr(NativeController, "_settle_sleep", staticmethod(sleep))
 
     def probe(self):
         (self.tmp / "probe").write_text(self.path)
@@ -469,3 +487,73 @@ def test_a_failure_of_the_verification_environment_in_the_baseline_stops_before_
     assert not [row for row in unprepared.journal() if row["event"] in ("turn.start", "worktree")]
     assert ledger["head"] == ledger["anchor"]
     assert not (unprepared.dir / "supervision").exists()
+
+
+# -- Scenarios: Abnormal end before retry, Session does not settle -----------------------------------------------
+
+RECOVERY = "orphan session recovery"
+
+
+def example_calls(joined):
+    return [row["label"] for row in joined.calls() if row["label"].startswith("example")]
+
+
+def test_a_failed_turn_that_settled_is_retried_exactly_once(joined):
+    script(joined, "example-1", fail=True)
+    ledger = joined.declined()
+    attempts = ledger["phases"]["example"]["attempts"]
+    assert [(row["outcome"], row["settled"]) for row in attempts] == [("failed", True), ("completed", True)]
+    assert example_calls(joined) == ["example-1", "example-2"] and joined.settle.waits == []
+    assert [row["reason"] for row in ledger["orphan_sessions"]] == ["failed"]  # the failed turn is still listed
+
+
+def test_a_failed_turn_that_never_settles_stops_the_run_with_no_second_turn(joined):
+    script(joined, "example-1", fail=True)
+    (joined.tmp / "unsettled-example-1").write_text("1")
+    with pytest.raises(NeedsHuman, match=r"native session: the turn may still be running \(ses_"):
+        joined.run()
+    ledger = joined.ledger()
+    attempts = ledger["phases"]["example"]["attempts"]
+    assert ledger["state"] == "blocked" and ledger["interrupted"] is False and len(attempts) == 1
+    attempt = attempts[0]
+    assert attempt["outcome"] == "failed" and attempt["settled"] is False  # the cause stays visible
+    assert attempt["stop"].startswith("native session: the turn may still be running (ses_")
+    assert "result" not in attempt and "ref" not in attempt and ledger["head"] == ledger["anchor"]
+    assert joined.settle.waits == [2] * 15  # 30 s of the fake clock
+    assert example_calls(joined) == ["example-1"] and len(joined.calls()) == 1
+    assert [row["outcome"] for row in joined.journal() if row["event"] == "turn.end"] == ["failed"]
+    snapshot = json.loads((joined.dir / "supervision" / "example-1.json").read_text())
+    assert snapshot["settled"] is False and snapshot["stage"] == "end"
+    with pytest.raises(Blocked, match="this run stopped for a human decision"):
+        joined.run(resume=True)  # refused, and no turn starts
+    assert len(joined.calls()) == 1 and joined.ledger()["resumes"] == 0
+
+
+def test_a_controller_interrupted_while_polling_leaves_an_open_turn_and_the_resume_stops_at_the_gate(joined,
+                                                                                                    monkeypatch):
+    script(joined, "example-1", fail=True)
+    (joined.tmp / "unsettled-example-1").write_text("1")
+
+    def interrupt(cancel, seconds):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(NativeController, "_settle_sleep", staticmethod(interrupt))
+    with pytest.raises(KeyboardInterrupt):
+        joined.run()
+    ledger = joined.ledger()
+    assert ledger["state"] == "blocked" and ledger["interrupted"] is True
+    rows = [row for row in joined.journal() if row["task"] == "example-1"]
+    assert [row["event"] for row in rows] == ["worktree", "turn.start", "session"]  # the turn is open: no turn.end
+    monkeypatch.setattr(NativeController, "_settle_sleep", staticmethod(joined.sleep))
+    asked = []
+
+    def decline(gate, evidence):
+        asked.append((gate, evidence))
+        return gate not in ("publication", RECOVERY)
+
+    monkeypatch.setattr(joined, "confirm", decline)
+    calls = len(joined.calls())
+    with pytest.raises(NeedsHuman, match="example-1"):
+        joined.run(resume=True)
+    assert asked[-1][0] == RECOVERY and [row["label"] for row in asked[-1][1]["turns"]] == ["example-1"]
+    assert len(joined.calls()) == calls and joined.ledger()["resumes"] == 0  # no turn started

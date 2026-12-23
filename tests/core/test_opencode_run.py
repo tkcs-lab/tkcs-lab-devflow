@@ -196,3 +196,106 @@ def test_foreign_models_checks_a_compaction_that_names_a_model():
     data["messages"].insert(2, {"type": "compaction", "status": "completed",
                                 "model": {"id": "big", "providerID": "cloud"}})
     assert opencode_run.foreign_models(data, local) == ["cloud/big"]
+
+
+# -- settlement (plan 150, section 3.5) -----------------------------------------------------------------------
+
+TERMINAL = json.loads((FIXTURES / "session-export-terminal.json").read_text())
+WORKTREE = "/work/tree"
+
+
+def at(export, directory=WORKTREE):
+    """A captured export, shown as the server answers for the worktree `directory`."""
+    data = json.loads(json.dumps(export))
+    data["info"]["location"]["directory"] = directory
+    return data
+
+
+def is_settled(data, directory=WORKTREE):
+    return opencode_run.settled(data, data["info"]["id"], directory)
+
+
+def test_the_terminal_outcomes_are_only_those_a_captured_export_shows():
+    shown = {row["messages"][-1].get("outcome") for row in TERMINAL.values()} - {None}
+    assert set(opencode_run.TERMINAL_OUTCOMES) == shown == {"succeeded", "interrupted", "failed"}
+
+
+@pytest.mark.parametrize("name, outcome", [("succeeded", "succeeded"), ("interrupted_generation", "interrupted"),
+                                           ("interrupted_shell", "interrupted"), ("failed", "failed")])
+def test_a_captured_terminal_export_is_settled(name, outcome):
+    data = at(TERMINAL[name])
+    assert data["messages"][-1]["type"] == "idle" and data["messages"][-1]["outcome"] == outcome
+    assert is_settled(data)
+
+
+def test_a_client_killed_with_sigkill_left_no_marker_and_is_not_settled():
+    data = at(TERMINAL["killed"])
+    assert data["messages"][-1]["type"] == "user" and "outcome" not in data["info"]
+    assert not is_settled(data)
+
+
+def test_an_unknown_outcome_is_not_settled():
+    for value in ("running", "cancelled", "", None, 7, ["succeeded"], {"a": 1}):
+        data = at(TERMINAL["succeeded"])
+        data["messages"][-1]["outcome"] = value
+        data["info"]["outcome"] = value
+        assert not is_settled(data), value
+
+
+def test_the_wrong_session_id_is_not_settled():
+    data = at(TERMINAL["succeeded"])
+    assert opencode_run.settled(data, "ses_other", WORKTREE) is False
+    data["info"]["id"] = "ses_other"
+    assert not opencode_run.settled(data, TERMINAL["succeeded"]["info"]["id"], WORKTREE)
+
+
+def test_the_wrong_directory_is_not_settled():
+    data = at(TERMINAL["succeeded"], "/elsewhere")
+    assert not is_settled(data)
+    assert is_settled(data, "/elsewhere") and not is_settled(data, WORKTREE)
+    del data["info"]["location"]
+    assert not is_settled(data, "/elsewhere")
+
+
+def test_idle_before_busy_is_not_settled():
+    data = at(TERMINAL["succeeded"])
+    busy = data["info"]["time"]["busy"]
+    data["info"]["time"]["idle"] = busy - 1
+    assert not is_settled(data)
+    data["info"]["time"]["idle"] = busy  # not earlier: settled
+    assert is_settled(data)
+    for missing in ("busy", "idle"):
+        again = at(TERMINAL["succeeded"])
+        del again["info"]["time"][missing]
+        assert not is_settled(again)
+    for wrong in ("1", None, True):
+        again = at(TERMINAL["succeeded"])
+        again["info"]["time"]["idle"] = wrong
+        assert not is_settled(again)
+
+
+def test_a_last_message_that_is_not_idle_is_not_settled():
+    for kind in ("assistant", "user", "compaction", None):
+        data = at(TERMINAL["succeeded"])
+        data["messages"][-1]["type"] = kind
+        assert not is_settled(data), kind
+    data = at(TERMINAL["succeeded"])
+    data["messages"].append({"type": "assistant", "id": "msg_later"})  # an idle message that is not the last
+    assert not is_settled(data)
+    for messages in ([], None, "idle", [None]):
+        again = at(TERMINAL["succeeded"])
+        again["messages"] = messages
+        assert not is_settled(again)
+    assert not opencode_run.settled(None, SESSION, WORKTREE) and not opencode_run.settled([], SESSION, WORKTREE)
+
+
+def test_settled_data_and_confirm_still_need_a_succeeded_outcome():
+    data = at(TERMINAL["failed"])
+    assert is_settled(data) and not opencode_run.settled_data(data, data["info"]["id"], WORKTREE)
+    data = at(TERMINAL["succeeded"])
+    assert opencode_run.settled_data(data, data["info"]["id"], WORKTREE)
+
+
+def test_a_directory_that_cannot_be_a_path_is_not_this_turn():
+    for bad in ("/work/\x00tree", "/work/\ud800tree"):
+        assert not is_settled(at(TERMINAL["succeeded"], bad))

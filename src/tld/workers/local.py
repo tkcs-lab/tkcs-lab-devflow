@@ -129,6 +129,7 @@ class Result:
     outcome: str = ""
     stop: str = ""
     identity: str = ""  # native only: `verified` or `unverified`; empty on the legacy route
+    settled: bool = True  # native only: the server showed the turn finished (False: it may still be running)
 
 
 @dataclass(frozen=True)

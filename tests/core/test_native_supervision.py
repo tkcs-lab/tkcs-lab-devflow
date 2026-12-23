@@ -37,6 +37,8 @@ export = json.load(open(EXPORT_FILE))
 SID = export["info"]["id"]
 if sys.argv[1] == "session":
     export["info"]["location"]["directory"] = os.getcwd()
+    if os.path.exists(os.path.join(HERE, "unsettled")):  # the export never shows an idle message
+        export["messages"] = export["messages"][:-1]
     json.dump(export, sys.stdout)
     sys.exit(0)
 script = json.load(open(os.path.join(HERE, "script.json")))
@@ -442,3 +444,51 @@ def test_a_violation_is_kept_when_the_turn_is_cancelled_and_a_resume_refuses_it(
                                    "attempt": 1, "role": "implement", "phase": "rule", "outcome": "capability"})
     fake = SimpleNamespace(_journal_path=lambda: journal)
     assert Implementation._stopped(fake, {"phases": {}, "final": []}) is True
+
+
+# -- settlement of a stopped turn (plan 150, section 3.5) -------------------------------------------------------
+
+
+@pytest.fixture
+def settle(monkeypatch):
+    """The settlement clock and sleep of every controller: a wait only moves the clock."""
+    clock = SimpleNamespace(now=0.0, waits=[])
+
+    def sleep(cancel, seconds):
+        clock.waits.append(seconds)
+        clock.now += seconds
+
+    monkeypatch.setattr(NativeController, "_settle_clock", staticmethod(lambda: clock.now))
+    monkeypatch.setattr(NativeController, "_settle_sleep", staticmethod(sleep))
+    return clock
+
+
+FORBIDDEN = tool("webfetch", url="http://example.invalid")
+
+
+def test_a_settled_capability_violation_keeps_its_outcome(env, settle):
+    env.script(late=[FORBIDDEN], oneshot=True)
+    result = env.run()
+    violation(result)
+    snapshot = env.snapshot(result.job.label)
+    assert result.settled is True and snapshot["settled"] is True and snapshot["cause"] == ""
+    assert "the turn may still be running (" not in result.stop  # the doubt of an unsettled turn is not there
+    assert settle.waits == [] and [row["outcome"] for row in env.journal() if row["event"] == "turn.end"] == [
+        "capability_violation"]
+
+
+def test_a_capability_violation_that_is_not_shown_finished_becomes_unsettled_and_still_stops(env, settle):
+    (env.tmp / "unsettled").write_text("1")
+    env.script(late=[FORBIDDEN], oneshot=True)
+    result = env.run()
+    assert result.outcome == "unsettled" and result.settled is False and result.exit.state.value == "failed"
+    assert result.commit is None and result.changes == () and result.report == ""
+    # the violation stays in the stop, and the doubt about the turn is added to it
+    assert result.stop.startswith("native session: the turn completed a forbidden action (webfetch: forbidden tool")
+    assert result.stop.endswith(f"; native session: the turn may still be running ({result.session})")
+    assert settle.waits == [2] * 15
+    snapshot = env.snapshot(result.job.label)
+    assert snapshot["outcome"] == "unsettled" and snapshot["cause"] == "capability_violation"
+    assert snapshot["settled"] is False and snapshot["violation"]["tool"] == "webfetch" and snapshot["would_stop"]
+    assert [row["outcome"] for row in env.journal() if row["event"] == "turn.end"] == ["unsettled"]
+    assert ("supervision", "capability") in [(row["event"], row.get("outcome")) for row in env.journal()]

@@ -602,7 +602,7 @@ class Implementation:
         attempt["implementation"] = result_record(result, native)
         if native:
             attempt.update(session=result.session, worktree=result.workspace, outcome=result.outcome,
-                           identity=result.identity,
+                           identity=result.identity, settled=result.settled,
                            unexpected=[dict(row) for row in result.unexpected])
             for row in self.ledger.data["worktrees"]:
                 if row.get("phase") == phase.id and row.get("attempt") == attempt["number"]:

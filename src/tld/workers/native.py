@@ -27,6 +27,13 @@ from tld.workers.repository import Blocked, NeedsHuman, materialize
 from tld.workers.worktree import Workspace
 
 INVARIANTS = "native invariants:"
+SETTLE_SECONDS = 30  # how long an ended turn may take to show itself finished in the server's export
+SETTLE_INTERVAL = 2
+# the typed outcomes of a started implementation turn that did not end `completed`: each must settle before any retry
+SETTLE_OUTCOMES = ("failed", "timed_out", "stalled", "cancelled", "output_limit", "incomplete", "session_missing",
+                   "session_invalid", "compaction_failed", "no_progress", "limit_exceeded", "capability_violation")
+# a cause that is not itself a doubt about the server becomes `unsettled`; the others already say it
+UNSETTLED_CAUSES = ("no_progress", "limit_exceeded", "capability_violation", "compaction_failed")
 SNAPSHOT_SECONDS = 30  # the monitor writes its evidence at turn start, this often while the turn runs, and at its end
 DIGEST_BYTES = 8 * 1024 * 1024  # a larger edit-path file is digested by size and time only
 
@@ -67,9 +74,15 @@ class _Attempt:
         self.snapshot_failed = False
         self.provisional = False  # `stop` was set at detection, before the session was known
         self.logged = False  # the capability rule is already in the journal
+        self.settled = True  # the server showed the turn finished (an implementation turn that ended abnormally is checked)
+        self.cause = ""  # the typed outcome an `unsettled` turn had before it was not shown finished
 
 
 class NativeController(Controller):
+    # the clock and the wait of the settlement poll; a test replaces them so that nothing waits
+    _settle_clock = staticmethod(time.monotonic)
+    _settle_sleep = staticmethod(lambda cancel, seconds: cancel.wait(seconds))
+
     def __init__(self, repository, config, *, state: Path, run_id: str, parallelism: int, feature: str):
         if type(parallelism) is not int or parallelism < 1:
             raise Blocked("parallelism must be a positive integer")
@@ -182,6 +195,7 @@ class NativeController(Controller):
         try:
             record = {**at.monitor.report(), "v": 1, "run": self.run_id, "label": job.label, "stage": stage,
                       "session": at.session, "identity": at.identity, "outcome": at.typed, "turn_stop": at.stop,
+                      "settled": at.settled, "cause": at.cause,
                       "configured_mode": (self.config.supervision or progress.Limits()).mode,
                       "watch_errors": list(at.watch_errors)}
             directory = self.state / "supervision"
@@ -304,8 +318,8 @@ class NativeController(Controller):
             def started():
                 with run.lock:
                     run.record(State.RUNNING)
+                at.started = True  # before the journal write: a turn whose record failed is still a started turn
                 self._log(job, "turn.start")
-                at.started = True
                 self._snapshot(job, at, "start")
 
             try:
@@ -450,6 +464,45 @@ class NativeController(Controller):
             at.changes = proposal.changes
             at.commit = self.repo.stage(job.base, proposal.changes, "TLD local worker proposal")
 
+    # -- settlement (plan 150, section 3.5) -----------------------------------------------------
+
+    def _shows_finished(self, run, at):
+        """Poll the export of the session until it shows this turn finished: every 2 s for up to 30 s of the settlement
+        clock, and at once when the run is cancelled. A cancelled run takes one sample and no more."""
+        if not at.session or at.path is None:
+            return False
+        if at.data is not None and opencode_run.settled(at.data, at.session, at.path):
+            return True
+        env = opencode_run.environment(self.config)
+        start = self._settle_clock()
+        while True:
+            try:
+                left = max(1, int(SETTLE_SECONDS - (self._settle_clock() - start)))  # one export never outlasts the window
+                data = opencode_run.export(self.config, at.session, cwd=at.path, env=env, cancel=run.cancel,
+                                           seconds=min(opencode_run.EXPORT_SECONDS, left))
+            except (Blocked, OSError, subprocess.SubprocessError):
+                data = None
+            if data is not None and opencode_run.settled(data, at.session, at.path):
+                return True
+            if run.cancel.is_set() or self._settle_clock() - start >= SETTLE_SECONDS:
+                return False
+            self._settle_sleep(run.cancel, SETTLE_INTERVAL)
+            if run.cancel.is_set():
+                return False
+
+    def _settle(self, job, run, at):
+        """An implementation turn that ended abnormally must be shown finished before any further attempt. Otherwise the
+        turn may still be running: it stops for a human, with no retry and no salvage."""
+        if job.kind != Kind.IMPLEMENT or at.typed not in SETTLE_OUTCOMES:
+            return
+        at.settled = self._shows_finished(run, at)
+        if at.settled:
+            return
+        if at.typed in UNSETTLED_CAUSES:
+            at.cause, at.typed = at.typed, "unsettled"
+        doubt = f"native session: the turn may still be running ({at.session or 'unknown'})"
+        at.stop = f"{at.stop}; {doubt}" if at.stop and doubt not in at.stop else (at.stop or doubt)
+
     def _execute(self, run, job):
         outcome, at = Exit(State.FAILED), _Attempt()
         try:
@@ -470,6 +523,7 @@ class NativeController(Controller):
                     at.typed = "completed" if outcome.state == State.COMPLETED else "failed"
                 if at.started and not at.ended:
                     at.ended = True
+                    self._settle(job, run, at)  # before turn.end: a controller lost while waiting leaves an open turn
                     self._supervised(job, at)
                     self._log(job, "turn.end", session=at.session, outcome=at.typed)
             except Blocked as error:
@@ -484,7 +538,7 @@ class NativeController(Controller):
             report, changes, commit = "", (), None
         return Result(job, tuple(run.events), outcome, report, changes, commit, session=at.session,
                       workspace=str(at.path) if at.path else None, unexpected=tuple(at.unexpected),
-                      outcome=at.typed, stop=at.stop, identity=at.identity)
+                      outcome=at.typed, stop=at.stop, identity=at.identity, settled=at.settled)
 
     def _offline(self, tree, home, argv, run, extra=None):
         env = {"HOME": str(home), "PATH": str(self.config.verify_path), "LANG": "C.UTF-8", "TMPDIR": str(home),
