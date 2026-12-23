@@ -253,3 +253,23 @@ def test_preparation_failure_never_leaks_a_credential_into_the_stop(leaking):
     assert TOKEN not in ledger_text
     assert all(TOKEN not in line for line in (leaking.dir / "native-journal.jsonl").read_text().splitlines())
     assert leaking.calls() == []
+
+
+@pytest.mark.parametrize("stderr", [
+    b"token " + TOKEN.encode() + b" " + b"x" * 462,                    # the cut lands inside the prefix
+    b"\x1b[31m" + TOKEN.encode() + b"\x1b[0m",                         # coloured output
+    b"a\x00" + TOKEN.encode(),                                         # a control byte before the token
+    b"u " + b"y" * 470 + b" https://user:hunter2pass@example.com/x",  # a URL credential
+])
+def test_preparation_message_scans_the_whole_output_before_it_cuts(stderr):
+    from tld.workers.native import NativeController
+    from tld.workers.process import Exit, State
+    message = NativeController._tail(Exit(State.FAILED, 1, b"", stderr), "prepare-env")
+    assert message == "verification environment: prepare-env failed: output withheld: it may hold a credential"
+
+
+def test_preparation_message_keeps_a_plain_tail():
+    from tld.workers.native import NativeController
+    from tld.workers.process import Exit, State
+    message = NativeController._tail(Exit(State.FAILED, 1, b"", b"\x1b[31mpip\x1b[0m said\nno"), "prepare-env")
+    assert message == "verification environment: prepare-env failed: pip said no"
