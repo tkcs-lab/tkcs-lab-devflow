@@ -43,6 +43,7 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 - worker: a p6 test that asserted enforce mode only records was replaced, because enforcement now exists
 - review: left for the final review: events still in the pipe after a rule stop are not read, so a forbidden call right behind it can be typed no_progress; a crashed open turn can be charged from a snapshot up to 30 seconds old; cancelled can overwrite rejected_capability in a small window
+- scope: out-of-plan test-only fix at the owner request: an ordering race in the fake command of the supervision swap test; verified with that test file only, the next phase merge runs the full suite
 
 ## p9-phase-brief
 
