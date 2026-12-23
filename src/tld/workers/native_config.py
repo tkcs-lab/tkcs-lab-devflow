@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from tld.plan.local import Invalid, safe_text, unique
+from tld.workers.progress import Limits as SupervisionLimits
 from tld.workers.repository import Blocked
 
 MAX_CONFIG = 65536
@@ -17,7 +18,11 @@ LEVELS = ("fast", "standard", "strong")
 AGENT_KEYS = ("implement", "review")
 REQUIRED = ("version", "server", "executable", "opencode_version", "models", "local_models", "agents",
             "worktree_root", "assets_dir", "verify_path", "deadline_seconds", "stall_seconds", "verify_seconds")
-OPTIONAL = ("output_bytes", "max_parallel", "dir_flag", "verify_seed", "verify_seed_sha256")
+OPTIONAL = ("output_bytes", "max_parallel", "dir_flag", "verify_seed", "verify_seed_sha256", "supervision")
+SUPERVISION_MODES = ("record", "enforce")
+SUPERVISION_NUMBERS = ("no_progress_requests", "no_progress_seconds", "repeat_reads", "repeat_failures",
+                       "assess_seconds", "inspect_requests", "inspect_compactions", "oversized_read_bytes",
+                       "phase_max_requests", "phase_max_seconds", "phase_max_output_tokens")
 PATH_KEYS = ("executable", "worktree_root", "assets_dir")
 SECONDS_KEYS = ("deadline_seconds", "stall_seconds", "verify_seconds")
 
@@ -26,7 +31,7 @@ SECONDS_KEYS = ("deadline_seconds", "stall_seconds", "verify_seconds")
 # (incomplete, session_missing, session_invalid). A dead client says nothing about the server's turn.
 POSSIBLY_ACTIVE = ("cancelled", "timed_out", "stalled", "output_limit", "incomplete", "session_missing",
                    "session_invalid", "failed")
-EVENTS = ("worktree", "turn.start", "session", "turn.end", "attempt.abandoned", "resume")
+EVENTS = ("worktree", "turn.start", "session", "turn.end", "attempt.abandoned", "resume", "supervision")
 ROLES = ("implement", "review", "role", "helper")
 JOURNAL_KEYS = ("v", "ts", "event", "run", "task", "attempt", "role", "session", "phase", "outcome",
                 "revision", "worktree")
@@ -53,6 +58,7 @@ class NativeConfig:
     dir_flag: bool
     verify_seed: Path | None = None
     verify_seed_sha256: str | None = None
+    supervision: SupervisionLimits | None = None  # None: no `supervision` key, the monitor runs with its defaults
 
 
 def _invalid(key):
@@ -146,6 +152,33 @@ def _seed(data, project, state, worktree_root, verify_path):
     return Path(value), sha
 
 
+def _supervision(data, opencode_version):
+    """The optional `supervision` object (plan 150, section 3.6): `mode`, `probed_opencode_version` and positive integers.
+
+    `enforce` needs `probed_opencode_version` equal to the configured `opencode_version`."""
+    if not isinstance(data, dict):
+        raise _invalid("supervision")
+    for key in data:
+        if key not in ("mode", "probed_opencode_version", *SUPERVISION_NUMBERS):
+            raise _invalid(f"supervision.{key}")
+    mode = data.get("mode", "record")
+    if mode not in SUPERVISION_MODES:
+        raise _invalid("supervision.mode")
+    probed = data.get("probed_opencode_version")
+    if "probed_opencode_version" in data and not _text(probed):
+        raise _invalid("supervision.probed_opencode_version")
+    numbers = {}
+    for key in SUPERVISION_NUMBERS:
+        if key in data:
+            if not _int(data[key]) or data[key] < 1:
+                raise _invalid(f"supervision.{key}")
+            numbers[key] = data[key]
+    if mode == "enforce" and probed != opencode_version:
+        raise Blocked("native config: supervision mode enforce needs probed_opencode_version equal to "
+                      "opencode_version")
+    return SupervisionLimits(mode=mode, **numbers)
+
+
 def load(path, *, project, state):
     if not _outside(path, (project, state)):
         raise Blocked("native config: the file must lie outside the checkout and the controller state")
@@ -200,10 +233,11 @@ def load(path, *, project, state):
     if dir_flag and data["opencode_version"] == "2.6.4":
         raise Blocked("native config: dir_flag is not supported by OpenCode 2.6.4 (it has no --dir)")
     seed, seed_sha = _seed(data, project, state, paths["worktree_root"], verify_path)
+    supervision = _supervision(data["supervision"], data["opencode_version"]) if "supervision" in data else None
     return NativeConfig(1, server, paths["executable"], data["opencode_version"], dict(models), tuple(local),
                         dict(agents), paths["worktree_root"], paths["assets_dir"], verify_path,
                         seconds["deadline_seconds"], seconds["stall_seconds"], seconds["verify_seconds"],
-                        output_bytes, max_parallel, dir_flag, seed, seed_sha)
+                        output_bytes, max_parallel, dir_flag, seed, seed_sha, supervision)
 
 
 def _check(record):

@@ -417,7 +417,7 @@ class Implementation:
             return isinstance(value, list) and any(walk(item) for item in value)
         if walk(data.get("phases", {})) or walk(data.get("final", [])):
             return True
-        return any(row["event"] == "turn.end" and row.get("outcome") == "rejected_capability"
+        return any(row["event"] == "turn.end" and row.get("outcome") in ("rejected_capability", "capability_violation")
                    for row in native_config.read(self._journal_path()))
 
     def _resume(self, parallelism, plan=None):
@@ -512,8 +512,40 @@ class Implementation:
         if (self.ledger.path.parent / f"integration-{resumes}").exists():
             self.ledger.save(preserved_worktree=True)
 
+    def _baseline(self, phase, base):
+        """Native only: run the phase `verify` commands once on the phase base and keep each exit code (plan 150,
+        section 3.6). A command that timed out, was not reached or did not exit by itself is `unknown`. The result is
+        stored in the ledger, so a retry, a repair and a resume use it and never run the commands again. A failure of the
+        verification environment stops for a human before any turn."""
+        state = self.ledger.data["phases"][phase.id]
+        if self.native is None or not phase.verify or "baseline" in state:
+            return dict(state.get("baseline", {}).get("exit", {}))
+        rows = [dict(row) for row in phase.verify]
+        codes = {" ".join(row["run"].split()): "unknown" for row in rows}
+        trusted = [row for row in rows if phases.verify_key(row) in self.verify_allowed]
+        if trusted:
+            try:
+                evidence = self.workers.verify_commands(base, "baseline", trusted)
+            except NeedsHuman:
+                raise
+            except Blocked:  # for example a working directory the phase itself creates: nothing is known
+                evidence = ()
+            for row, found in zip(trusted, evidence):
+                exit = found.exit
+                if exit.state == State.COMPLETED:
+                    code = row.get("expect_exit", 0)
+                elif exit.state == State.FAILED and isinstance(exit.code, int) and exit.code != 0:
+                    code = exit.code
+                else:
+                    code = "unknown"
+                codes[" ".join(row["run"].split())] = code
+        state["baseline"] = {"base": base, "exit": codes}
+        self.ledger.save()
+        return codes
+
     def _start(self, phase, task, base, *, repair=False):
         state = self.ledger.data["phases"][phase.id]
+        baseline = self._baseline(phase, base) if phase.edits else {}
         if len(state["attempts"]) >= ATTEMPT_BUDGET:
             raise HumanRequired(f"phase {phase.id} used {ATTEMPT_BUDGET} attempts: a human decision is required")
         attempt = {"base": base, "state": "running", "number": len(state["attempts"]) + 1}
@@ -535,7 +567,9 @@ class Implementation:
                                                       "label": label, "path": path, "base": base,
                                                       "state": "planned", "inventory": None})
                 self.ledger.save()
-            job = Job(Kind.IMPLEMENT, base, task, phase.level, phase.edits, phase.reads - phase.edits, label=label)
+            job = Job(Kind.IMPLEMENT, base, task, phase.level, phase.edits, phase.reads - phase.edits, label=label,
+                      checks=tuple(row["run"] for row in phase.verify) if self.native is not None else (),
+                      baseline=tuple(sorted(baseline.items())))
             handle = self.workers.start(job)
             attempt["worker"] = handle.events[0].worker_id
             self.ledger.save()
@@ -599,6 +633,9 @@ class Implementation:
             if not wave:
                 raise Blocked("no dependency-ready phase can be scheduled")
             base = self.ledger.data["head"]
+            for phase in wave:  # before any worker of the wave holds a slot
+                if phase.edits:
+                    self._baseline(phase, base)
             running = [(phase, *self._start(phase, self._phase_task(phase, ""), base)) for phase in wave]
             for phase, attempt, handle in running:
                 self._collect(phase, attempt, handle)

@@ -217,3 +217,56 @@ def test_native_config_rejects_seed_keys(dirs, name):
     }[name]
     with pytest.raises(Blocked, match="native config: verify_seed"):
         load(write(dirs[2] / "c.json", data), dirs)
+
+
+# -- the supervision key (plan 150, section 3.6) ------------------------------------------------------------
+
+
+def test_native_config_supervision_defaults_to_none(dirs):
+    assert load(write(dirs[2] / "c.json", EXAMPLE), dirs).supervision is None
+
+
+def test_native_config_loads_supervision_in_record_mode(dirs):
+    keys = {"mode": "record", "no_progress_requests": 20, "no_progress_seconds": 600, "repeat_reads": 5,
+            "repeat_failures": 3, "assess_seconds": 3600, "inspect_requests": 200, "inspect_compactions": 4,
+            "oversized_read_bytes": 50000, "phase_max_requests": 300, "phase_max_seconds": 7200,
+            "phase_max_output_tokens": 100000}
+    limits = load(write(dirs[2] / "c.json", case(supervision=keys)), dirs).supervision
+    assert limits.mode == "record" and not limits.enforce
+    assert (limits.no_progress_requests, limits.phase_max_seconds, limits.oversized_read_bytes) == (20, 7200, 50000)
+    # an empty object is the defaults: record mode, every rule inert
+    empty = load(write(dirs[2] / "d.json", case(supervision={})), dirs).supervision
+    assert empty.mode == "record" and empty.phase_max_requests is None and empty.oversized_read_bytes == 40000
+
+
+def test_native_config_enforce_needs_the_probed_version(dirs):
+    refused = "native config: supervision mode enforce needs probed_opencode_version equal to opencode_version"
+    for supervision in ({"mode": "enforce"}, {"mode": "enforce", "probed_opencode_version": "2.6.3"}):
+        with pytest.raises(Blocked) as error:
+            load(write(dirs[2] / "c.json", case(supervision=supervision)), dirs)
+        assert str(error.value) == refused
+    ok = load(write(dirs[2] / "d.json", case(supervision={"mode": "enforce", "probed_opencode_version": "2.6.4"})), dirs)
+    assert ok.supervision.enforce
+    # the probed version alone does not enable anything
+    assert not load(write(dirs[2] / "e.json", case(supervision={"probed_opencode_version": "2.6.4"})), dirs).supervision.enforce
+
+
+@pytest.mark.parametrize("supervision, key", [
+    ("record", "supervision"), ([], "supervision"), ({"surprise": 1}, "supervision.surprise"),
+    ({"mode": "warn"}, "supervision.mode"), ({"mode": 1}, "supervision.mode"),
+    ({"probed_opencode_version": 264}, "supervision.probed_opencode_version"),
+    ({"probed_opencode_version": " 2.6.4"}, "supervision.probed_opencode_version"),
+    ({"repeat_reads": 0}, "supervision.repeat_reads"), ({"repeat_reads": -1}, "supervision.repeat_reads"),
+    ({"phase_max_requests": True}, "supervision.phase_max_requests"),
+    ({"assess_seconds": 1.5}, "supervision.assess_seconds"), ({"inspect_requests": "9"}, "supervision.inspect_requests"),
+])
+def test_native_config_rejects_supervision_keys(dirs, supervision, key):
+    with pytest.raises(Blocked) as error:
+        load(write(dirs[2] / "c.json", case(supervision=supervision)), dirs)
+    assert str(error.value) == f"native config: {key} is missing or invalid"
+
+
+def test_native_journal_accepts_the_supervision_event(tmp_path):
+    path = tmp_path / "native-journal.jsonl"
+    native_config.append(path, record(event="supervision", phase="rule", outcome="capability"))
+    assert [row["event"] for row in native_config.read(path)] == ["supervision"]
