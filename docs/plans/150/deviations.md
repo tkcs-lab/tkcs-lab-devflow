@@ -16,6 +16,8 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 ## p3-worktree-env
 
 - scope: outside the phases, at the owner request: the interrupted-resume tests in tests/adapters/opencode/test_native_entry.py failed when pytest was started with an ignored SIGINT; fixed in the test helper and merged into the feature branch, full suite 9679 passed
+- review: after four security review rounds the worktree preparation stop shows only the exit code, never script output; the same helper now also scans and limits the stderr shown by the verification check path from p1; a split credential can still show there and in verify_seed check, left for the final review
+- review: the worker had one full run hang in a native resume test and ran the suite in two parts; the orchestrator full run on the merge passed: 9693 passed, 16 skipped
 
 ## p4-turn-identity
 
