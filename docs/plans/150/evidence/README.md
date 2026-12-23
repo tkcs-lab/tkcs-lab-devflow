@@ -2,7 +2,7 @@
 
 Run by the owner with `mb1-probe.sh`, inside the deployment container as `coder`, model alias `bifrost/local-coder`. Data only. `summary.txt` is the script's own summary; the other files are its raw outputs (empty files left out, host, probe path and provider settings replaced).
 
-The script used its **own `opencode serve`** with a private `HOME` and a copy of the configuration. In that copy `compaction.keep.tokens` was 2000 (deployment: 15000), `compaction.buffer` was removed (deployment: `20%`) and three test models were added. The deployment server was not probed.
+The script used its **own `opencode serve`** with a private `HOME` and a copy of the configuration. In that copy `compaction.keep.tokens` was 2000 (deployment: 15000), `compaction.buffer` was removed (deployment: `20%`) and three test models were added. The deployment server was probed only for `p2term` below.
 
 ## 1. Server environment
 
@@ -19,12 +19,13 @@ Ran a shell script through the shell tool, with `MARKER`, `HOME` and `TMPDIR` se
 | `p2ok` | finished | 0 | `succeeded` | `idle` | set |
 | `p2cancelgen` | SIGINT during generation | 124 | `interrupted` | `idle` | set |
 | `p2cancelshell` | SIGINT during `sleep 240` | 124 | `interrupted` | `idle` | set |
+| `p2term` | SIGTERM, then SIGKILL after 0.5 s (as tld does), during generation | 124 | `interrupted` | `idle` | set |
 | `p2killed` | SIGKILL on the client | 137 | none | `user` | none |
 | `p2failed` | model that does not exist | 1 | `failed` | `idle` | set |
 
 - After SIGKILL the export did not change over three samples 30 s apart and never showed a terminal marker. The export cannot show whether the server kept generating.
 - After the cancelled shell call, no process with a command line starting `sleep 240` was found.
-- **Not probed: SIGTERM.** tld's controller ends a client with SIGTERM and then SIGKILL after 0.5 s (`src/tld/workers/process.py`).
+- `p2term` was run separately against the **deployment** server after the script (`p2term-output.txt`, the owner's pasted output of a grep over the export). It ends a client the way tld's controller does (`src/tld/workers/process.py`). The shell-call case was not repeated with SIGTERM.
 
 ## 3. Compaction
 
