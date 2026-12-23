@@ -1,6 +1,7 @@
 """Execute an authenticated, operator-scoped plan with the local worker runtime."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -11,12 +12,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from tld.guard.quick import canonical_path
-from tld.implementation import finish, git
+from tld.implementation import brief, finish, git
 from tld.ops import deps_checks
 from tld.plan import deviations, local, manifest, phases, scope
 from tld.roles import dispatch
 from tld.workers import native_config
-from tld.workers.local import Job, Kind, MAX_SCOPE, State
+from tld.workers.local import (FEEDBACK_ALLOWANCE, Job, Kind, MAX_PROMPT_BYTES, MAX_SCOPE, PROMPT_MARGIN, State,
+                               encode_prompt)
 from tld.workers.repository import Blocked, Change, File, NeedsHuman
 
 MAX_PARALLEL = 8
@@ -136,10 +138,27 @@ class Implementation:
             scopes = self._plan_file_scopes(scopes, catalog)
         self.phases = self._scopes(scopes)
         self.refs = []
+        self.briefs = {}
         if self.native is not None:
             for phase in self.phases:
                 if not LABEL.fullmatch(phase.id):
                     raise Blocked(f"native phase id is not label-safe: {phase.id}")
+            self._build_briefs()
+
+    def _build_briefs(self):
+        """One self-contained brief per phase (plan 150, section 3.4), refused before any ledger when the contract is
+        incomplete or a phase prompt cannot hold the brief, the retry feedback allowance and the margin."""
+        texts = brief.scenarios(self.candidate["files"])
+        fast = list(self.profile["verify"].get("fast", []))
+        rows = {row["id"]: row for row in self.data["phases"]}
+        for phase in self.phases:
+            text = brief.build(self.candidate["plan"], self.data, rows[phase.id], phase.edits,
+                               phase.reads - {self.plan_path}, [*fast, *phase.verify], texts)
+            size = len(encode_prompt(self.base, self._native_task(phase.id, text, ""), phase.edits).encode())
+            if size + PROMPT_MARGIN + FEEDBACK_ALLOWANCE > MAX_PROMPT_BYTES:
+                raise Blocked(f"brief: the prompt of phase {phase.id} needs {size} bytes plus {PROMPT_MARGIN} and "
+                              f"{FEEDBACK_ALLOWANCE} for retry feedback, over the limit of {MAX_PROMPT_BYTES}")
+            self.briefs[phase.id] = text
 
     def _plan_file_scopes(self, given, catalog):
         """A plan-file approval derives its scopes; a scope file is the manual route of a version 1 manifest."""
@@ -201,6 +220,13 @@ class Implementation:
         extra = ({} if self.native is None else
                  dict(runtime="native", native=self.native, interrupted=False, orphan_sessions=[], resumes=0,
                       worktrees=[]))
+        if self.native is not None:
+            folder = self.ledger.path.parent / "briefs"
+            folder.mkdir(mode=0o700, exist_ok=True)
+            for phase_id, text in self.briefs.items():
+                data = text.encode("utf-8")
+                (folder / f"{phase_id}.md").write_bytes(data)
+                phases[phase_id]["brief_sha256"] = hashlib.sha256(data).hexdigest()
         self.ledger.save(version=1, state="preparing", approval=approval, binding=self.binding, phases=phases,
                          final=[], preserved_refs=[], publication={}, **extra)
         for row in self.data.get("manual_before", []):
@@ -677,7 +703,72 @@ class Implementation:
                 self._retain(phase, attempt, result.commit)
         self.ledger.save()
 
+    @staticmethod
+    def _native_task(phase_id, text, feedback):
+        return json.dumps({"phase": phase_id, "brief": text, "feedback": feedback,
+                           "instructions": "Work from the brief. Report deviations and any protected change needed."},
+                          ensure_ascii=False)
+
+    def _stored_brief(self, phase):
+        """The stored brief of the phase, read back and checked against its digest and the rebuilt text: a changed
+        stored brief stops the run."""
+        path = self.ledger.path.parent / "briefs" / f"{phase.id}.md"
+        expected = self.ledger.data["phases"][phase.id].get("brief_sha256")
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+            with os.fdopen(fd, "rb") as handle:
+                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                    raise OSError("not a regular file")
+                data = handle.read(MAX_PROMPT_BYTES + 1)
+        except OSError:
+            data = None
+        if (data is None or not expected or hashlib.sha256(data).hexdigest() != expected
+                or data != self.briefs[phase.id].encode("utf-8")):
+            raise NeedsHuman(f"brief: the stored brief of phase {phase.id} is missing or changed: a human decision "
+                             "is required")
+        return data.decode("utf-8")
+
+    def _fit(self, phase, feedback):
+        """Cut retry feedback until the prompt fits: check output (its tail), then role messages, then the end of the
+        failure. The brief is never cut."""
+        base = self.ledger.data["head"]
+
+        def fits(value):
+            task = self._phase_task(phase, value)
+            return len(encode_prompt(base, task, phase.edits).encode()) <= MAX_PROMPT_BYTES
+
+        def checks(value, n):
+            rows = []
+            for row in value["failed_checks"]:
+                exit = dict(row["exit"], **{key: row["exit"][key][-n:] if n else "" for key in ("stdout", "stderr")})
+                rows.append({**row, "exit": exit})
+            return {**value, "failed_checks": rows}
+
+        def messages(value, n):
+            return {**value, "role_messages": [str(row)[:n] for row in value["role_messages"]]}
+
+        def failure(value, n):
+            return {**value, "failure": value["failure"][:n]}
+
+        longest = {"failed_checks": lambda v: max([len(row["exit"][k]) for row in v["failed_checks"]
+                                                   for k in ("stdout", "stderr")], default=0),
+                   "role_messages": lambda v: max([len(str(row)) for row in v["role_messages"]], default=0),
+                   "failure": lambda v: len(v["failure"])}
+        for key, cut in (("failed_checks", checks), ("role_messages", messages), ("failure", failure)):
+            if fits(feedback):
+                return feedback
+            low, high = 0, longest[key](feedback)
+            while low < high:
+                middle = (low + high + 1) // 2
+                low, high = (middle, high) if fits(cut(feedback, middle)) else (low, middle - 1)
+            feedback = cut(feedback, low)
+        if not fits(feedback):
+            raise Blocked("brief: the worker prompt exceeds the local byte limit even without retry feedback")
+        return feedback
+
     def _phase_task(self, phase, feedback):
+        if self.native is not None:
+            return self._native_task(phase.id, self._stored_brief(phase), feedback)
         return json.dumps({"phase": phase.id, "plan": self.plan_path, "brief": phase.brief,
                            "acceptance": phase.acceptance, "feedback": feedback,
                            "instructions": "Follow the approved plan. Report deviations and any protected change needed."},
@@ -799,6 +890,8 @@ class Implementation:
                             "failed_checks": [row for row in attempt.get("verification", [])
                                               if row["exit"]["state"] != State.COMPLETED][:3],
                             "role_messages": attempt.get("implement_phase", {}).get("messages", ())}
+                if self.native is not None:
+                    feedback = self._fit(phase, feedback)
                 attempt, handle = self._start(phase, self._phase_task(phase, feedback), self.ledger.data["head"])
                 self._collect(phase, attempt, handle)
             else:

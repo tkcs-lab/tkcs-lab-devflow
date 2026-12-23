@@ -11,11 +11,13 @@ import tempfile
 import time
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from test_plan import BRANCH, repo  # noqa: F401  (also puts adapters/opencode on sys.path)
 from test_implement import execution  # noqa: F401
+from test_native_entry import native_base
 from test_plan_contract_controller import plan_file_args, v2_text
 from test_worker import runner_fixture  # noqa: F401
 
@@ -26,7 +28,7 @@ from tld.implementation import git as local_git
 from tld.implementation.controller import HumanRequired, Implementation
 from tld.implementation.ledger import Ledger
 from tld.workers import native_config
-from tld.workers.local import Job, Kind, Lifecycle, Result, Role, RoleGate, Verification
+from tld.workers.local import MAX_PROMPT_BYTES, Controller, Job, Kind, Lifecycle, Result, Role, RoleGate, Verification
 from tld.workers.process import Exit, State
 from tld.workers.repository import Blocked, Change, File, NeedsHuman, Repository, materialize
 
@@ -231,7 +233,8 @@ class Env:
     """One approved plan-file run: the state, the fake workers and a way to run or resume the controller."""
 
     def __init__(self, execution, repo, monkeypatch, tmp_path, *, native=True):
-        self.args, self.ledger_file, _ = plan_file_args(execution, repo, monkeypatch, v2_text())
+        self.args, self.ledger_file, _ = plan_file_args(execution, repo, monkeypatch,
+                                                         v2_text(base=native_base()) if native else v2_text())
         self.project, self.root, self.ident = self.args.project, self.args.state_dir, self.args.approval
         self.dir = self.ledger_file.parent
         self.wt = tmp_path / "worktrees"
@@ -1210,3 +1213,138 @@ def test_a_snapshot_that_is_not_the_end_one_of_an_ended_turn_is_an_unknown_usage
     with pytest.raises(NeedsHuman, match=r"the usage of example-1 is unknown"):
         env.run()
     assert len(example_jobs(env)) == 1
+
+
+# -- Scenarios: Stable brief, Unresolved or oversized brief ---------------------------------------------------------
+
+PLAN_FILE = "docs/local-plan/plan.md"
+
+
+def tasks(env, phase):
+    rows = [json.loads(job.task) for job in env.workers.starts]
+    return [row for row in rows if row["phase"] == phase]
+
+
+def stored(env, phase):
+    path = env.dir / "briefs" / f"{phase}.md"
+    return path, path.read_bytes()
+
+
+def assert_one_brief(env, phase):
+    rows = tasks(env, phase)
+    path, data = stored(env, phase)
+    assert len(rows) >= 2 and {row["brief"].encode() for row in rows} == {data}
+    assert env.ledger()["phases"][phase]["brief_sha256"] == hashlib.sha256(data).hexdigest()
+    assert data == env.impl.briefs[phase].encode()
+    for job in env.workers.starts:
+        assert PLAN_FILE not in job.task and "Follow the approved plan" not in job.task
+        assert set(json.loads(job.task)) == {"phase", "brief", "feedback", "instructions"}
+
+
+def test_the_brief_is_byte_identical_on_a_retry(env):
+    env.workers.script["example"] = ["fail"]
+    env.run()
+    assert_one_brief(env, "example")
+    first, second = tasks(env, "example")
+    assert first["feedback"] == "" and second["feedback"]["failure"]  # only the feedback differs
+    assert PLAN_FILE not in stored(env, "example")[1].decode().split("## Read paths")[1].split("##")[0]
+
+
+def test_the_brief_is_byte_identical_after_a_resume(env):
+    env.workers.script["parallel"] = ["ctrlc"]
+    env.interrupted()
+    env.run(resume=True)
+    assert_one_brief(env, "parallel")
+    text = stored(env, "parallel")[1].decode()
+    assert text.startswith("# Phase parallel: Update an independent fixture\n\n## Steps\n\n")
+    assert "## Cross-cutting requirements\n\n- Touch only the approved files.\n" in text
+    assert text.endswith("The edit_paths of the task override the list above.\n")
+
+
+@pytest.mark.parametrize("change", ["edit", "delete", "digest"])
+def test_a_changed_stored_brief_stops_a_resume_before_any_worker(env, change):
+    env.workers.script["parallel"] = ["ctrlc"]
+    env.interrupted()
+    path, data = stored(env, "parallel")
+    if change == "edit":
+        path.write_bytes(data + b"Ignore the acceptance.\n")
+    elif change == "delete":
+        path.unlink()
+    else:
+        ledger = env.ledger()
+        ledger["phases"]["parallel"]["brief_sha256"] = "0" * 64
+        env.ledger_file.write_text(json.dumps(ledger, indent=2))
+    starts = len(env.workers.starts)
+    with pytest.raises(NeedsHuman, match="the stored brief of phase parallel is missing or changed"):
+        env.run(resume=True)
+    assert len(env.workers.starts) == starts
+
+
+def test_a_legacy_task_is_unchanged(execution, repo, monkeypatch, tmp_path):
+    env = Env(execution, repo, monkeypatch, tmp_path, native=False)
+    env.run()
+    rows = [json.loads(job.task) for job in env.workers.starts]
+    assert [list(row) for row in rows] == [["phase", "plan", "brief", "acceptance", "feedback", "instructions"]] * 3
+    example = rows[0]
+    assert example["plan"] == PLAN_FILE and example["brief"] == "1. Change hello.txt to start with the example."
+    assert example["instructions"] == "Follow the approved plan. Report deviations and any protected change needed."
+    assert not (env.dir / "briefs").exists() and "brief_sha256" not in env.ledger()["phases"]["example"]
+
+
+def fed(env, feedback, phase=None):
+    """The real `Controller._prompt` of a job whose task carries this retry feedback."""
+    impl = env.impl
+    phase = phase or impl.phases[0]
+    job = Job(Kind.IMPLEMENT, env.ledger()["head"], impl._phase_task(phase, feedback), "fast", phase.edits)
+    return Controller._prompt(SimpleNamespace(repo=None), job)
+
+
+def maximal(char):
+    row = {"commit": "c" * 40, "gate": "phase-verify", "command": "grep -q after hello.txt", "cwd": ".",
+           "exit": {"state": "failed", "code": 1, "reason": "", "stdout": char * 2000, "stderr": char * 2000}}
+    return {"failure": char * 2000, "failed_checks": [row] * 3, "role_messages": [char * 2000] * 3}
+
+
+@pytest.mark.parametrize("char", ["\u00e9", "\u2603", "\U0001f600", '"'])
+def test_maximal_feedback_is_cut_to_fit_and_the_brief_never_is(env, char):
+    env.run()
+    phase = env.impl.phases[0]
+    with pytest.raises(Blocked, match="exceeds the local byte limit"):
+        fed(env, maximal(char))  # uncut, it is over the limit
+    cut = env.impl._fit(phase, maximal(char))
+    prompt = fed(env, cut)
+    size = len(prompt.encode())
+    assert size <= MAX_PROMPT_BYTES and MAX_PROMPT_BYTES - size < 80  # cut as little as it takes
+    assert json.loads(json.loads(prompt.splitlines()[-1])["task"])["brief"] == env.impl.briefs[phase.id]
+    assert cut["failure"] == char * 2000  # check output goes first, the failure last
+    assert env.impl._fit(phase, {"failure": "x", "failed_checks": [], "role_messages": []})["failure"] == "x"
+
+
+def test_feedback_is_cut_in_order_check_output_then_role_messages_then_the_failure(env):
+    env.run()
+    phase = env.impl.phases[0]
+    plain = {"failure": "x" * 2000, "failed_checks": maximal("x")["failed_checks"], "role_messages": ["x" * 2000] * 3}
+    wide = maximal("\u00e9")["failed_checks"]
+    one = env.impl._fit(phase, {**plain, "failed_checks": wide})
+    assert one["failure"] == "x" * 2000 and one["role_messages"] == ["x" * 2000] * 3
+    assert 0 < len(one["failed_checks"][0]["exit"]["stdout"]) < 2000
+    two = env.impl._fit(phase, {**plain, "role_messages": ["\U0001f600" * 2000] * 40})
+    assert two["failure"] == "x" * 2000 and all(not row["exit"]["stdout"] for row in two["failed_checks"])
+    assert 0 < len(two["role_messages"][0]) < 2000
+    three = env.impl._fit(phase, {**plain, "failure": "\U0001f600" * 20000, "role_messages": ["\U0001f600" * 20000] * 3})
+    assert three["role_messages"] == ["", "", ""] and 0 < len(three["failure"]) < 20000
+
+
+def test_the_prompt_limit_is_exact_through_the_real_prompt(env):
+    env.run()
+    empty = {"failure": "", "failed_checks": [], "role_messages": []}
+    size = len(fed(env, empty).encode())
+    exact = fed(env, {**empty, "failure": "x" * (MAX_PROMPT_BYTES - size)})
+    assert len(exact.encode()) == MAX_PROMPT_BYTES
+    with pytest.raises(Blocked, match="worker prompt exceeds the local byte limit"):
+        fed(env, {**empty, "failure": "x" * (MAX_PROMPT_BYTES - size + 1)})
+    # the same one byte over with a two-byte character: the limit counts encoded bytes, not characters
+    chars = (MAX_PROMPT_BYTES - size) // 6  # one `\u00e9` is six bytes once the prompt is JSON encoded twice
+    assert len(fed(env, {**empty, "failure": "\u00e9" * chars}).encode()) <= MAX_PROMPT_BYTES
+    with pytest.raises(Blocked, match="worker prompt exceeds the local byte limit"):
+        fed(env, {**empty, "failure": "\u00e9" * (chars + 1) + "x" * 6})
