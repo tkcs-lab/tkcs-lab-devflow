@@ -27,6 +27,7 @@ SHELL_TOOLS = frozenset({"shell", "bash"})
 PATH_FIELDS = ("filePath", "file_path", "path")
 PENDING = frozenset({"pending", "running", "completed"})
 MAX_BUFFER = 16 * 1024 * 1024
+HEAD = 64 * 1024  # prefix of an overlong or unparsable line that is still scanned for a forbidden tool
 FAILURE_PREFIXES = ("FAILED ", "ERROR ")
 
 
@@ -97,6 +98,9 @@ class Monitor:
         self._fired: list[dict] = []
         self._stop = ""
         self._rule = ""
+        self._skipping = False
+        self._head = b""
+        self._unchecked_writes = 0
         self._observe_digest()  # the state at turn start is not a modification
 
     # ---- input -------------------------------------------------------------------------------------------------
@@ -105,17 +109,39 @@ class Monitor:
         """Consume a stdout chunk (`b""` when idle); return the outcome to stop with, or `""`."""
         if isinstance(chunk, str):
             chunk = chunk.encode("utf-8", "replace")
+        if self._skipping:  # inside an overlong line: drop it up to its newline, then scan what was kept of it
+            if b"\n" not in chunk:
+                self._evaluate()
+                return self._result()
+            chunk = chunk.split(b"\n", 1)[1]
+            self._skipping = False
+            self._fallback(self._head)
         data = self._buffer + chunk
         *lines, rest = data.split(b"\n")
-        self._buffer = rest if len(rest) <= MAX_BUFFER else b""
-        if self._buffer and self._line(self._buffer, final=True):
+        self._buffer = rest
+        if len(rest) > MAX_BUFFER:
+            self._head, self._buffer, self._skipping = rest[:HEAD], b"", True
+            self._malformed += 1
+        elif rest and (not chunk or rest.rstrip().endswith(b"}")) and self._line(rest, final=True):
             self._buffer = b""
         for line in lines:
             self._line(line)
         if not chunk:
             self._observe_digest_progress()
         self._evaluate()
+        return self._result()
+
+    def _result(self) -> str:
         return self._stop or (CAPABILITY_VIOLATION if self._violation else "")
+
+    def _fallback(self, raw: bytes) -> None:
+        """A line that cannot be parsed or held still stops the turn when its prefix plainly shows a completed
+        forbidden tool: an unreadable event must never hide one."""
+        head = raw[:HEAD].replace(b" ", b"")
+        if (self._violation is None and b'"status":"completed"' in head
+                and any(b'"tool":"' + name.encode() + b'"' in head.lower() for name in FORBIDDEN_TOOLS)):
+            self._violation = {"tool": "unknown", "why": "forbidden tool completed in an unreadable event"}
+            self._fire("capability", CAPABILITY_VIOLATION, always=True)
 
     def _line(self, line: bytes, final: bool = False) -> bool:
         if not line.strip():
@@ -125,11 +151,16 @@ class Monitor:
         except (ValueError, RecursionError):
             if not final:
                 self._malformed += 1
+                self._fallback(line)
             return False
         if not isinstance(event, dict):
             self._malformed += 1
             return True
-        self._event(event)
+        try:
+            self._event(event)
+        except Exception:  # one bad event never costs the rest of the chunk
+            self._malformed += 1
+            self._fallback(line)
         return True
 
     def _event(self, event: dict) -> None:
@@ -165,9 +196,11 @@ class Monitor:
         status = state.get("status")
         if not isinstance(tool, str) or not isinstance(status, str):
             return
+        tool = tool.lower()
         if status != "completed":
             if status not in PENDING and tool in FORBIDDEN_TOOLS | WRITE_TOOLS:
-                key = (part.get("partID") or part.get("id"), tool, status)
+                ident = part.get("partID") or part.get("id")
+                key = (ident if isinstance(ident, str) else "", tool, status)
                 if key not in self._denied_keys:
                     self._denied_keys.add(key)
                     self._denied.append({"tool": tool, "status": status})
@@ -199,15 +232,29 @@ class Monitor:
         if tool in FORBIDDEN_TOOLS:
             self._violation = {"tool": tool, "why": "forbidden tool completed"}
         elif tool in WRITE_TOOLS:
-            path = self._resolve(state)
-            if path is not None and not self._inside(path):
-                self._violation = {"tool": tool, "why": "write outside the worktree", "path": path}
+            input_ = _dict(state.get("input"))
+            paths = [v for f in PATH_FIELDS if isinstance(v := input_.get(f), str) and v]
+            if not paths:
+                self._unchecked_writes += 1
+            for raw in paths:  # every path field counts, so a decoy field hides nothing
+                if not self._inside(raw):
+                    self._violation = {"tool": tool, "why": "write outside the worktree", "path": raw[:500]}
+                    break
         if self._violation is not None:
             self._fire("capability", CAPABILITY_VIOLATION, always=True)
 
-    def _inside(self, path: str) -> bool:
-        real = os.path.realpath(path)
-        return real == self._root or real.startswith(self._root.rstrip(os.sep) + os.sep)
+    def _inside(self, raw: str) -> bool:
+        """Fail closed: a path that cannot be resolved, `~` and `file:` forms, and a path that is outside either
+        with `..` resolved lexically or through symlinks first are all outside."""
+        if raw.startswith(("~", "file:")):
+            return False
+        try:
+            joined = os.path.join(self.cwd, raw)
+            reals = {os.path.realpath(joined), os.path.realpath(os.path.normpath(joined))}
+        except (ValueError, OSError, UnicodeError):
+            return False
+        prefix = self._root.rstrip(os.sep) + os.sep
+        return all(r == self._root or r.startswith(prefix) for r in reals)
 
     def _read(self, tool: str, state: dict) -> bool:
         moved = False
@@ -333,7 +380,8 @@ class Monitor:
                 "unverified": not self._verified, "checkpoints": list(self._checkpoints),
                 "counters": {"requests": self._requests, "completed_calls": self._completed,
                              "calls": dict(self._calls), "compactions": self._compactions,
-                             "malformed_lines": self._malformed, "digest_errors": self._digest_errors},
+                             "malformed_lines": self._malformed, "digest_errors": self._digest_errors,
+                             "unchecked_writes": self._unchecked_writes},
                 "usage": {"requests": totals["requests"], "seconds": round(totals["seconds"], 3),
                           "output_tokens": totals["output_tokens"]},
                 "context": context, "oversized_reads": list(self._oversized), "denied": list(self._denied),

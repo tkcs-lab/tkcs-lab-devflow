@@ -367,6 +367,7 @@ def test_write_paths(tmp_path, where, outside, name):
 def test_edit_without_a_path_is_ignored_and_reads_never_violate(tmp_path):
     m, _ = make(tmp_path)
     assert m.feed(tool("edit") + tool("write", path=5) + tool("read", path="/etc/passwd")) == ""
+    assert m.report()["counters"]["unchecked_writes"] == 2
 
 
 def test_oversized_read_at_and_above_the_limit(tmp_path):
@@ -414,3 +415,55 @@ def test_report_is_json_serialisable(tmp_path):
     clock.tick(2)
     m.feed(step() + step() + tool("webfetch", status="error"))
     json.dumps(m.report())
+
+
+def test_a_bad_event_does_not_hide_a_forbidden_tool_later_in_the_chunk(tmp_path):
+    bad = [tool("write", filePath="/etc/\ud800x"), tool("write", filePath="a\x00b"),
+           line({"type": "tool_use", "part": {"partID": ["x"], "tool": "webfetch", "state": {"status": "error"}}})]
+    for event in bad:
+        m, _ = make(tmp_path)
+        got = m.feed(event + tool("webfetch"))
+        assert got == "capability_violation"
+
+
+def test_every_path_field_of_a_write_is_checked(tmp_path):
+    m, _ = make(tmp_path)
+    assert m.feed(tool("write", filePath="in.py", path="/etc/x")) == "capability_violation"
+
+
+def test_dotdot_after_a_symlink_is_judged_by_the_kernel_target_too(tmp_path):
+    cwd = tmp_path / "tree"
+    (tmp_path / "away" / "deep").mkdir(parents=True)
+    cwd.mkdir()
+    (cwd / "link").symlink_to(tmp_path / "away" / "deep")
+    m, _ = make(cwd)
+    assert m.feed(tool("write", path="link/../x")) == "capability_violation"
+    m, _ = make(cwd)
+    assert m.feed(tool("write", path="~/x")) == "capability_violation"
+
+
+def test_unreadable_lines_cannot_hide_a_completed_forbidden_tool(tmp_path):
+    event = b'{"type":"tool_use","part":{"tool":"webfetch","state":{"status":"completed","input":'
+    for bad in (event + b"[" * 20000 + b"]" * 20000 + b"}}}\n", event + b"9" * 6000 + b"}}}\n",
+                event + b"\xff}}}\n"):
+        m, _ = make(tmp_path)
+        assert m.feed(bad) == "capability_violation"
+
+
+def test_an_overlong_line_is_dropped_but_its_prefix_is_scanned(tmp_path, monkeypatch):
+    monkeypatch.setattr("tld.workers.progress.MAX_BUFFER", 1000)
+    head = b'{"type":"tool_use","part":{"tool":"task","state":{"status":"completed","input":{"x":"'
+    m, _ = make(tmp_path)
+    assert m.feed(head + b"a" * 2000) == ""
+    assert m.feed(b"a" * 500) == ""
+    assert m.feed(b'"}}}}\n') == "capability_violation"
+    m, _ = make(tmp_path)
+    m.feed(b"a" * 3000 + b"\n")
+    assert m.feed(tool("read", path="x")) == "" and m.report()["counters"]["completed_calls"] == 1
+
+
+def test_tool_names_are_case_folded_and_unchecked_writes_counted(tmp_path):
+    m, _ = make(tmp_path)
+    assert m.feed(tool("write", file="x")) == ""
+    assert m.report()["counters"]["unchecked_writes"] == 1
+    assert m.feed(tool("WebFetch")) == "capability_violation"
