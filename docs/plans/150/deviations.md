@@ -30,7 +30,8 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p6-observe
 
-- pending
+- worker: native.py calls process.run with watch directly instead of opencode_run.run_turn, which is outside the phase touches; supervision facts in native_preflight and capability_violation in POSSIBLY_ACTIVE are left for later phases
+- review: the full suite took 15 minutes on the merge instead of 11, mostly the new joined native tests (the native selection went from 2.5 to 6 minutes); two security review rounds each found one blocking finding before the third passed
 
 ## p7-settlement
 
