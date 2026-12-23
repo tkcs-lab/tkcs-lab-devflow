@@ -21,7 +21,7 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p4-turn-identity
 
-- pending
+- review: the model check also covers a completed compaction message that names a model, and a recorded stop or a rejected_capability turn blocks resume; both came from the security review and go beyond section 3.3; a compaction with no model and a failed compaction are not checked
 
 ## p5-progress-core
 
