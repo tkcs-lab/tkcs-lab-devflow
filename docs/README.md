@@ -17,6 +17,7 @@ Plans (`<n>/plan.md`) and `deviations.md` are kept history, transient and not li
 - [architecture/evals-implement.md](architecture/evals-implement.md) - the design of the stubbed-children /implement eval (not built) and its cost; read before building it.
 - [architecture/maintenance-spike.md](architecture/maintenance-spike.md) - historical record of what a cloud session can and cannot do; read before changing how the maintenance commands push or comment.
 - [architecture.md](architecture.md) - the architecture model and its diagram, generated from sysml/model; read when you change how the parts of the system relate.
+- [plans/150/evidence/README.md](plans/150/evidence/README.md) - what OpenCode 2.6.4 did in the probes of plan 150 (server environment, terminal states, compaction, large reads); read before changing native settlement, compaction recovery or read limits.
 
 ## Guides
 
