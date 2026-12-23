@@ -6,10 +6,12 @@ loses the work of the attempt.
 
 ## What Changes
 
-- An optional operator-provided, digest-pinned verification seed that is copied per command and per attempt.
+- An optional operator-provided, digest-pinned verification seed for offline checks and worker worktrees.
 - A check that every model turn used a configured local model, and a stop for forbidden completed actions.
 - A self-contained phase brief built from the approved plan.
-- Progress supervision that records by default and stops only when an operator enables limits.
+- Progress supervision that records by default, with cumulative phase budgets once an operator enables limits.
+- No new attempt until the earlier session is shown finished.
+- A single-phase evaluation mode that never publishes.
 - One retry seeded with the earlier changes after a compaction output-limit failure.
 - A reliability report that separates delivery from containment.
 
