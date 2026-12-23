@@ -9,6 +9,11 @@ if [ -z "$seed" ] || [ ! -d "$seed" ]; then
     exit 1
 fi
 
+if [ -e .git ] || [ -L .git ]; then
+    echo "prepare-repo: this directory is a Git repository already" >&2
+    exit 1
+fi
+
 git init -q -b main
 # `-f`: tracked files that the project's own ignore rules cover are part of the tree and stay in the commit.
 git add -A -f

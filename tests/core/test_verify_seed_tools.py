@@ -155,10 +155,42 @@ def test_verify_seed_tools_prepare_env_fails_when_a_wheel_is_missing(tmp):
     done = run([str(seed / "bin" / "prepare-env")], tree, env, check=False)
     assert done.returncode != 0
     shutil.rmtree(seed / "wheels")
+    shutil.rmtree(tree / ".venv")
     done = run([str(seed / "bin" / "prepare-env")], tree, env, check=False)
     assert done.returncode != 0 and "wheels" in done.stderr
     done = run([str(seed / "bin" / "prepare-env")], tree, {**env, "TLD_VERIFY_SEED": ""}, check=False)
     assert done.returncode != 0 and "TLD_VERIFY_SEED" in done.stderr
+
+
+@pytest.mark.parametrize("line", ["evil @ http://127.0.0.1:1/evil-1.0-py3-none-any.whl", "--find-links http://x/",
+                                  "-r other.txt", "./local", "evil --hash=sha256:00", "a==1 ; python_version>'2' @ x"])
+def test_verify_seed_tools_prepare_env_refuses_requirements_that_are_not_plain(tmp, line):
+    seed = make_seed(tmp)
+    tree = make_tree(tmp / "tree", requirements=f"tinypkg==1.0\n# comment\n\n{line}\n")
+    done = run([str(seed / "bin" / "prepare-env")], tree, hostile_env(tmp, TLD_VERIFY_SEED=str(seed)), check=False)
+    assert done.returncode != 0 and "plain name and version" in done.stderr
+    assert not (tree / ".venv").exists()
+
+
+def test_verify_seed_tools_prepare_env_accepts_extras_markers_and_comments(tmp):
+    seed = make_seed(tmp)
+    tree = make_tree(tmp / "tree", requirements="# pins\ntinypkg[x]>=1.0,<2 ; python_version >= '3'  # note\n")
+    run([str(seed / "bin" / "prepare-env")], tree, hostile_env(tmp, TLD_VERIFY_SEED=str(seed)))
+
+
+def test_verify_seed_tools_prepare_env_refuses_an_existing_venv_and_ignores_shadowing_modules(tmp):
+    seed = make_seed(tmp)
+    tree = make_tree(tmp / "tree")
+    (tree / "venv.py").write_text("raise SystemExit('shadowed')\n")
+    (tree / ".venv").mkdir()
+    env = hostile_env(tmp, TLD_VERIFY_SEED=str(seed))
+    done = run([str(seed / "bin" / "prepare-env")], tree, env, check=False)
+    assert done.returncode != 0 and "exists already" in done.stderr
+    (tree / ".venv").rmdir()
+    (tree / ".venv").symlink_to(tmp)
+    assert run([str(seed / "bin" / "prepare-env")], tree, env, check=False).returncode != 0
+    (tree / ".venv").unlink()
+    run([str(seed / "bin" / "prepare-env")], tree, env)  # venv.py in the tree did not run
 
 
 def test_verify_seed_tools_prepare_env_does_nothing_without_requirements(tmp):
@@ -188,7 +220,8 @@ def test_verify_seed_tools_prepare_repo_commits_ignored_tracked_files_and_copies
     assert git(tree, "status", "--porcelain") == ""
     assert (tree / ".git" / "tld" / "base" / "k.yaml").read_text() == "a: 1\n"
     assert (tree / ".git" / "tld" / "base" / "k.json").read_text() == "{}"
-    # a second run is refused by nothing but Git's own re-init, so the tree needs no cleanup between uses
+    again = run([str(seed / "bin" / "prepare-repo")], tree, env, check=False)
+    assert again.returncode != 0 and "Git repository already" in again.stderr
     missing = run([str(seed / "bin" / "prepare-repo")], tmp, {**env, "TLD_VERIFY_SEED": str(tmp / "none")}, check=False)
     assert missing.returncode != 0 and "TLD_VERIFY_SEED" in missing.stderr
 

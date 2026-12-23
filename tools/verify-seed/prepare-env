@@ -6,9 +6,27 @@ set -eu
 
 [ -f tests/requirements.txt ] || exit 0
 
+# The tree is worker-authored: its files never shadow the standard library for these interpreters.
+PYTHONSAFEPATH=1
+export PYTHONSAFEPATH
+
 seed=${TLD_VERIFY_SEED:-}
 if [ -z "$seed" ] || [ ! -d "$seed/wheels" ]; then
     echo "prepare-env: TLD_VERIFY_SEED must name a seed directory with wheels/" >&2
+    exit 1
+fi
+
+# `.venv` is created here, never reused: nothing it holds (a link included) is followed.
+if [ -e .venv ] || [ -L .venv ]; then
+    echo "prepare-env: .venv exists already" >&2
+    exit 1
+fi
+
+# Only plain `name[extras]<op>version` lines (optionally with a marker): no option, URL, path or variable, which
+# could bring content that is not in the seed's wheels.
+plain='^[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9._,-]+\])?[[:space:]]*([<>=!~]=?[A-Za-z0-9.*+!_,<>=~-]*)*[[:space:]]*(;[^@/:\\$]*)?[[:space:]]*(#.*)?$'
+if grep -Ev '^[[:space:]]*(#.*)?$' tests/requirements.txt | grep -Evq "$plain"; then
+    echo "prepare-env: tests/requirements.txt may hold only plain name and version requirements" >&2
     exit 1
 fi
 
@@ -24,8 +42,7 @@ wheels="$here/.venv/seed/wheels"
 # Creation and the pip upgrade of --upgrade-deps read the seed directly; later commands read pip.conf.
 PIP_NO_INDEX=1 PIP_FIND_LINKS="$seed/wheels" python3 -m venv --upgrade-deps .venv
 mkdir -p .venv/seed
-rm -rf .venv/seed/wheels
 cp -R "$seed/wheels" .venv/seed/wheels
 printf '[global]\nno-index = true\nfind-links = %s\n' "$wheels" > .venv/pip.conf
 
-.venv/bin/python -m pip install -q -r tests/requirements.txt
+.venv/bin/python -m pip install -q --only-binary=:all: -r tests/requirements.txt

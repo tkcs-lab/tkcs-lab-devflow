@@ -101,6 +101,7 @@ def check(config_path, project, commit) -> int:
         return 1
     profile = resolved.profile
     failed = False
+    ran = 0
     with tempfile.TemporaryDirectory(prefix="tld-verify-check-") as scratch:
         config = native_config.load(Path(config_path), project=project, state=Path(scratch))
         if config.verify_seed is None:
@@ -114,13 +115,17 @@ def check(config_path, project, commit) -> int:
                 if not rows:
                     continue
                 for item in controller.verify_commands(sha, gate, rows):
+                    ran += 1
                     done = item.exit.state == State.COMPLETED
                     failed = failed or not done
                     code = "" if item.exit.code is None else f" exit {item.exit.code}"
                     print(f"{'ok' if done else 'FAILED'} {gate}: {item.command} ({item.exit.state.value}{code})")
                     if not done:
                         tail = " ".join(item.exit.stderr.decode("utf-8", "replace")[-300:].split())
+                        tail = "".join(c for c in tail if c.isprintable())
                         print(f"  {item.exit.reason or tail}", file=sys.stderr)
+    if not ran:
+        raise Blocked("the resolved profile has no verify.fast or verify.dod command")
     return 1 if failed else 0
 
 
