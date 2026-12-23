@@ -292,8 +292,8 @@ class Implementation:
         if sum(1 for entry in data["final"] if entry.get("findings")) >= 2:
             raise Blocked("findings remain after the single scoped final review repair")
         if self._stopped(data):
-            raise Blocked("a turn used a model outside local_models: this run stopped for a human decision "
-                          "and is not resumed")
+            raise Blocked("a native turn recorded a stop for a human (a model outside local_models or another "
+                          "stop): the run is not resumed")
         inventory = self._inventory()
         ref = self.repo.git("rev-parse", "--verify", self.ref).decode().strip()
         head, moved = data["head"], "the feature ref moved since the interrupted run"

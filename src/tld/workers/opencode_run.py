@@ -136,8 +136,11 @@ def foreign_models(data, allowed) -> list[str]:
     messages = data.get("messages") if isinstance(data, dict) else None
     info = data.get("info") if isinstance(data, dict) else None
     models = [info.get("model")] if isinstance(info, dict) and info.get("model") is not None else []
+    # a compaction sends the history to a model of its own: a completed one that names a model is checked too
     models += [message.get("model") for message in messages if isinstance(message, dict)
-               and message.get("type") == "assistant"] if isinstance(messages, list) else []
+               and (message.get("type") == "assistant"
+                    or message.get("type") == "compaction" and message.get("model") is not None)
+               ] if isinstance(messages, list) else []
     found = []
     for model in models:
         provider, name = (model.get("providerID"), model.get("id")) if isinstance(model, dict) else (None, None)

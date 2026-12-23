@@ -982,5 +982,5 @@ def test_resume_refuses_a_recorded_foreign_model_stop(env):
     data = env.ledger()
     data["state"], data["interrupted"] = "blocked", True  # as if the controller was interrupted after the turn
     env.ledger_file.write_text(json.dumps(data))
-    with pytest.raises(Blocked, match="outside local_models: this run stopped for a human"):
+    with pytest.raises(Blocked, match="recorded a stop for a human"):
         env.run(resume=True)

@@ -186,3 +186,13 @@ def test_foreign_models_lists_every_assistant_message_outside_the_allowed_models
     data["messages"].append({"type": "user", "model": {"id": "y", "providerID": "z"}})
     assert opencode_run.foreign_models(data, local) == ["cloud/big", "unknown"]
     assert opencode_run.foreign_models({"messages": "x"}, local) == []
+
+
+def test_foreign_models_checks_a_compaction_that_names_a_model():
+    data = json.loads(EXPORT.read_text())
+    local = ["bifrost/local-coder"]
+    data["messages"].insert(2, {"type": "compaction", "status": "failed", "reason": "auto"})  # no model: ignored
+    assert opencode_run.foreign_models(data, local) == []
+    data["messages"].insert(2, {"type": "compaction", "status": "completed",
+                                "model": {"id": "big", "providerID": "cloud"}})
+    assert opencode_run.foreign_models(data, local) == ["cloud/big"]
