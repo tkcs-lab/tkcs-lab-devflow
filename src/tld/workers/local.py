@@ -91,6 +91,8 @@ class Job:
     against: str | None = None
     role: Role | None = None
     label: str = ""
+    checks: tuple[str, ...] = ()  # native only: the phase `verify` commands the monitor watches for
+    baseline: tuple[tuple[str, int | str], ...] = ()  # native only: command -> exit code on the phase base, or "unknown"
 
     @property
     def editable(self):

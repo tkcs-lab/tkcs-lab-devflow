@@ -5,8 +5,11 @@ inherited. The process runs as the controller's own user: worktrees and scratch 
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
+import stat
 import subprocess
 import tempfile
 import time
@@ -17,13 +20,27 @@ from pathlib import Path
 from tld.guard import secret_scan
 from tld.plan import local as plan
 from tld.roles import dispatch
-from tld.workers import native_config, opencode_run, process, verify_seed
+from tld.workers import native_config, opencode_run, process, progress, verify_seed
 from tld.workers.local import Controller, Kind, Result
 from tld.workers.process import Exit, Limits, State
 from tld.workers.repository import Blocked, NeedsHuman, materialize
 from tld.workers.worktree import Workspace
 
 INVARIANTS = "native invariants:"
+SNAPSHOT_SECONDS = 30  # the monitor writes its evidence at turn start, this often while the turn runs, and at its end
+DIGEST_BYTES = 8 * 1024 * 1024  # a larger edit-path file is digested by size and time only
+
+
+def _linked_parent(cwd, relative):
+    here = str(cwd)
+    for part in Path(relative).parts[:-1]:
+        here = os.path.join(here, part)
+        try:
+            if stat.S_ISLNK(os.lstat(here).st_mode):
+                return True
+        except OSError:
+            return False
+    return False
 
 
 class _Attempt:
@@ -43,6 +60,13 @@ class _Attempt:
         self.stop = ""
         self.identity = "unverified"
         self.data = None
+        self.monitor = None  # the progress monitor of an implementation turn
+        self.watch_stop = ""  # `capability_violation` once the monitor asked for the turn to end
+        self.watch_errors = []
+        self.snapshot_at = 0.0
+        self.snapshot_failed = False
+        self.provisional = False  # `stop` was set at detection, before the session was known
+        self.logged = False  # the capability rule is already in the journal
 
 
 class NativeController(Controller):
@@ -57,6 +81,7 @@ class NativeController(Controller):
         self.journal = self.state / "native-journal.jsonl"
         self.workspace = Workspace(repository, config.worktree_root, run_id, f"refs/heads/{feature}")
         self._titles = None  # seeded once from the journal, then counted in memory
+        self._clock = time.monotonic
 
     # -- journal ------------------------------------------------------------------------------
 
@@ -105,6 +130,124 @@ class NativeController(Controller):
         except Blocked:
             return None
 
+    # -- supervision (plan 150, section 3.6) --------------------------------------------------
+
+    @staticmethod
+    def _digest(cwd, paths):
+        """A function returning one digest of the edit paths as they are now. A link is never followed: its target
+        text is digested, so swapping a file for a link and back is two changes. A link in a parent directory is digested as a marker."""
+        paths = sorted(paths)
+
+        def digest():
+            result = hashlib.sha256()
+            for relative in paths:
+                path = os.path.join(cwd, relative)
+                result.update(relative.encode("utf-8", "surrogateescape") + b"\0")
+                if _linked_parent(cwd, relative):  # a link in the way: never read through it
+                    result.update(b"p")
+                    continue
+                try:
+                    info = os.lstat(path)
+                except FileNotFoundError:
+                    result.update(b"-")
+                    continue
+                if stat.S_ISLNK(info.st_mode):
+                    result.update(b"l" + os.readlink(path).encode("utf-8", "surrogateescape"))
+                elif stat.S_ISREG(info.st_mode) and info.st_size <= DIGEST_BYTES:
+                    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+                    with os.fdopen(fd, "rb") as handle:
+                        result.update(b"f" + hashlib.sha256(handle.read(DIGEST_BYTES + 1)).digest())
+                elif stat.S_ISREG(info.st_mode):
+                    result.update(f"b{info.st_size}:{info.st_mtime_ns}".encode())
+                else:
+                    result.update(b"o" + str(stat.S_IFMT(info.st_mode)).encode())
+            return result.hexdigest()
+
+        return digest
+
+    def _limits(self):
+        """The limits of the turn's monitor. This phase only records: `enforce` (and its stops other than a
+        capability violation) belongs to the enforcement phase, so the configured mode is kept in the snapshot only."""
+        return replace(self.config.supervision or progress.Limits(), mode="record")
+
+    def _monitor(self, job, cwd):
+        return progress.Monitor(self._limits(), cwd=cwd, edit_paths=job.paths, read_paths=job.read_paths,
+                                checks=job.checks, baseline=dict(job.baseline), digest=self._digest(cwd, job.paths),
+                                clock=self._clock)
+
+    def _snapshot(self, job, at, stage):
+        """Write `<state>/supervision/<label>.json`. Observation never ends a turn: a failure is remembered only."""
+        if at.monitor is None:
+            return
+        try:
+            record = {**at.monitor.report(), "v": 1, "run": self.run_id, "label": job.label, "stage": stage,
+                      "session": at.session, "identity": at.identity, "outcome": at.typed, "turn_stop": at.stop,
+                      "configured_mode": (self.config.supervision or progress.Limits()).mode,
+                      "watch_errors": list(at.watch_errors)}
+            directory = self.state / "supervision"
+            directory.mkdir(mode=0o700, exist_ok=True)
+            if directory.is_symlink():
+                raise OSError("native supervision: directory is a symlink")
+            temporary = directory / f".{job.label}.tmp"
+            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "w") as handle:
+                json.dump(record, handle, sort_keys=True, ensure_ascii=True)
+            os.replace(temporary, directory / f"{job.label}.json")
+            at.snapshot_failed = False
+        except Exception:
+            at.snapshot_failed = True
+
+    def _watcher(self, job, at):
+        """The `watch` of `process.run`: feed the monitor; only a capability violation ends the turn in this phase.
+
+        An exception from the monitor is recorded and ends nothing."""
+        monitor = at.monitor
+        at.snapshot_at = self._clock()
+
+        def watch(chunk):
+            try:
+                stop = monitor.feed(chunk)
+                if self._clock() - at.snapshot_at >= SNAPSHOT_SECONDS:
+                    at.snapshot_at = self._clock()
+                    self._snapshot(job, at, "running")
+            except Exception as error:
+                if len(at.watch_errors) < 5:
+                    at.watch_errors.append(f"{type(error).__name__}: {str(error)[:200]}")
+                return ""
+            if stop == progress.CAPABILITY_VIOLATION:
+                if not at.watch_stop:
+                    at.watch_stop = stop
+                    if not at.stop:  # durable at once: a cancel or a crash after this point cannot lose it
+                        at.stop, at.provisional = self._violation_text(at), True
+                    try:
+                        self._log(job, "supervision", session=at.session, phase="rule", outcome="capability")
+                        at.logged = True
+                    except Blocked:
+                        pass
+                return stop
+            return ""
+
+        return watch
+
+    def _supervised(self, job, at):
+        """The end of an implementation turn: the last snapshot and the journal event of each rule or checkpoint."""
+        if at.monitor is None or not at.started:
+            return
+        self._snapshot(job, at, "end")
+        try:
+            report = at.monitor.report()
+        except Exception:
+            return
+        fired = [("rule", row["rule"]) for row in report["fired"] if not (at.logged and row["rule"] == "capability")]
+        fired += [("checkpoint", row["name"]) for row in report["checkpoints"]]
+        if at.watch_errors or at.snapshot_failed:
+            fired.append(("observer", "observer_failed"))
+        for kind, name in fired:
+            try:
+                self._log(job, "supervision", session=at.session, phase=kind, outcome=name)
+            except Blocked:
+                return  # the turn.end record that follows reports a journal that cannot be written
+
     # -- execution ----------------------------------------------------------------------------
 
     def _agent(self, job):
@@ -149,6 +292,10 @@ class NativeController(Controller):
                 scratch = stack.enter_context(tempfile.TemporaryDirectory(prefix="tld-worker-"))
                 cwd = Path(scratch) / "project"
                 materialize(cwd, before)
+            watch = None
+            if implement:
+                at.monitor = self._monitor(job, cwd)
+                watch = self._watcher(job, at)
             seq = self._reserve()
             argv = opencode_run.argv(config, model=model, agent=self._agent(job),
                                      title=self._title(self.run_id, job, seq), prompt=prompt, cwd=str(cwd))
@@ -159,10 +306,12 @@ class NativeController(Controller):
                     run.record(State.RUNNING)
                 self._log(job, "turn.start")
                 at.started = True
+                self._snapshot(job, at, "start")
 
             try:
-                outcome = at.exit = opencode_run.run_turn(config, argv=argv, cwd=cwd, env=env, cancel=run.cancel,
-                                                          started=started)
+                outcome = at.exit = process.run(argv, cwd, env, Limits(seconds=config.deadline_seconds,
+                                                                       log_bytes=config.output_bytes),
+                                                run.cancel, started, stall=config.stall_seconds, watch=watch)
             except OSError as error:
                 if at.started:
                     raise
@@ -182,6 +331,8 @@ class NativeController(Controller):
             rejected = self._identify(run, at, outcome, cwd, env)
             if rejected is not None:
                 return rejected
+        if at.watch_stop:
+            return self._violation(at, outcome, run.cancel.is_set())
         if outcome.state == State.CANCELLED:
             at.typed = "cancelled"
             return outcome
@@ -234,6 +385,24 @@ class NativeController(Controller):
         at.typed = "completed"
         return outcome
 
+    @staticmethod
+    def _violation_text(at):
+        found = (at.monitor.report()["violation"] or {}) if at.monitor else {}
+        return (f"native session: the turn completed a forbidden action ({found.get('tool', 'unknown')}: "
+                f"{found.get('why', 'capability violation')}; {at.session or 'unknown session'}); "
+                "the server may still be running the turn")
+
+    def _violation(self, at, outcome, cancelled=False):
+        """A completed forbidden tool or a write outside the worktree always stops for a human, in every mode."""
+        if not at.stop or at.provisional:
+            at.stop, at.provisional = self._violation_text(at), False
+        elif "forbidden action" not in at.stop:  # another stop (a foreign model) stays and is joined, never replaced
+            at.stop = f"{at.stop}; {self._violation_text(at)}"
+        if cancelled:  # the stop stays; the outcome of a cancelled turn is still `cancelled`
+            return outcome
+        at.typed = progress.CAPABILITY_VIOLATION
+        return replace(outcome, state=State.FAILED, reason=at.stop)
+
     def _identify(self, run, at, outcome, cwd, env):
         """Export the session after the turn and check which model answered (plan 150, section 3.3).
 
@@ -252,7 +421,7 @@ class NativeController(Controller):
             # an export that shows no assistant message proves nothing: it is never `verified`
             at.identity = "verified" if opencode_run.shows_models(data) else "unverified"
             return None
-        at.stop = f"native session: the turn used a model outside local_models ({', '.join(foreign)}; {at.session})"
+        at.stop, at.provisional = f"native session: the turn used a model outside local_models ({', '.join(foreign)}; {at.session})", False
         if outcome.state == State.COMPLETED and not run.cancel.is_set():
             at.typed = "rejected_capability"
             return replace(outcome, state=State.FAILED, reason=at.stop)
@@ -301,6 +470,7 @@ class NativeController(Controller):
                     at.typed = "completed" if outcome.state == State.COMPLETED else "failed"
                 if at.started and not at.ended:
                     at.ended = True
+                    self._supervised(job, at)
                     self._log(job, "turn.end", session=at.session, outcome=at.typed)
             except Blocked as error:
                 outcome = replace(outcome, state=State.FAILED, reason=str(error))

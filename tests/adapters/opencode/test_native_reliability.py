@@ -17,7 +17,9 @@ from pathlib import Path
 import pytest
 
 from conftest import ROOT
-from test_native_entry import FIXTURES, SESSION, VERSION, Native
+import test_native_entry
+from test_native_entry import FIXTURES, SESSION, VERSION, Native, interrupt_when_ready, keep_sigint_disposition  # noqa: F401
+from test_plan_contract_controller import spy_verify
 from test_implement import execution  # noqa: F401
 from test_plan import BRANCH, git, repo  # noqa: F401
 from test_worker import runner_fixture  # noqa: F401
@@ -31,7 +33,7 @@ INSTALL = ("python3 -m venv --upgrade-deps .venv && .venv/bin/python -m pip inst
            "&& .venv/bin/python -c 'import tinypkg; assert tinypkg.VALUE == 7'")
 
 FAKE = r'''#!PYTHON
-import json, os, re, subprocess, sys
+import json, os, re, subprocess, sys, time
 HERE = HERE_DIR
 OLD = OLD_SESSION
 lines = open(FIXTURE_FILE).read().splitlines(True)
@@ -63,6 +65,8 @@ if os.path.exists(probe) and os.path.isdir(os.path.join(os.getcwd(), "tests")) a
     with open(os.path.join(HERE, "probes.jsonl"), "a") as handle:
         handle.write(json.dumps({"label": label, "code": done.returncode, "err": done.stderr[-400:]}) + "\n")
 task = data["task"]
+scripted = os.path.join(HERE, "script-" + label + ".json")  # one script per worktree label
+script = json.load(open(scripted)) if os.path.exists(scripted) else {}
 role = re.match(r"Role ([a-z-]+) at ([a-z_]+); mode", task)
 if role:
     text = "Reviewed.\nAGENT-REPORT %s at=%s verdict=pass blocking=0 non_blocking=0" % role.groups()
@@ -70,10 +74,22 @@ elif task.startswith("Review the complete"):
     text = json.dumps({"verdict": "approve", "findings": []})
 else:
     for path in data["edit_paths"]:
-        open(path, "w").write("after\n")
+        open(path, "w").write(script.get("edit", "after\n"))
     text = "The change is ready."
 out = sys.stdout
 out.write(lines[0].replace(OLD, sid))
+if script.get("sleep"):  # a long turn: the test interrupts the controller once this file exists
+    out.flush()
+    open(os.path.join(HERE, "ready"), "w").write("1")
+    time.sleep(120)
+for number, command in enumerate(script.get("commands", ())):  # real shell calls, reported as the stream shows them
+    done = subprocess.run(["/bin/sh", "-c", command], capture_output=True, text=True)
+    out.write(json.dumps({"type": "tool_use", "sessionID": sid, "part": {
+        "partID": "prt_c%d" % number, "sessionID": sid, "type": "tool", "id": "call_%d" % number, "tool": "shell",
+        "state": {"status": "completed", "input": {"command": command}, "output": done.stdout,
+                  "metadata": {"metadata": {"exit": done.returncode}}}}}) + "\n")
+for event in script.get("events", ()):  # raw events; the word SESSION stands for this turn's session id
+    out.write(json.dumps(event).replace("SESSION", sid) + "\n")
 out.write(json.dumps({"type": "text", "sessionID": sid, "part": {"type": "text", "sessionID": sid,
                                                                  "text": text}}) + "\n")
 out.write(lines[-1].replace(OLD, sid))
@@ -113,8 +129,9 @@ def pip_wheel(directory):
         shutil.copy(wheel, directory / wheel.name)
 
 
-def build_seed(root, *, failing=None):
-    """The reference scripts over a wheel the test built. `failing` makes prepare-env fail in a linked worktree."""
+def build_seed(root, *, failing=None, where="[ -f .git ]"):
+    """The reference scripts over a wheel the test built. `failing` makes prepare-env fail where `where` holds: by
+    default in a linked worktree (`.git` is a file), or in a fresh verification tree (`[ -d .git ]`)."""
     (root / "bin").mkdir(parents=True)
     shutil.copy(TOOLS / "prepare-env", root / "bin" / "prepare-env")
     shutil.copy(TOOLS / "prepare-repo", root / "bin" / "prepare-repo")
@@ -131,7 +148,7 @@ def build_seed(root, *, failing=None):
         reference = root / "bin" / "prepare-env.real"
         (root / "bin" / "prepare-env").rename(reference)
         (root / "bin" / "prepare-env").write_text(
-            '#!/bin/sh\nset -eu\nif [ -f .git ]; then\n' + failing + '\n  exit 1\nfi\n'
+            '#!/bin/sh\nset -eu\nif ' + where + '; then\n' + failing + '\n  exit 1\nfi\n'
             'exec "$(dirname "$0")/prepare-env.real"\n')
     for path in (root / "bin").iterdir():
         path.chmod(0o755)
@@ -139,7 +156,11 @@ def build_seed(root, *, failing=None):
 
 
 class Joined(Native):
-    def __init__(self, execution, repo, monkeypatch, tmp_path, request, *, failing=None):
+    def __init__(self, execution, repo, monkeypatch, tmp_path, request, *, failing=None, where="[ -f .git ]",
+                 verify=None):
+        if verify:  # the approved plan holds these `verify` rows for its phases
+            plan = test_native_entry.v2_text
+            monkeypatch.setattr(test_native_entry, "v2_text", lambda *a, **k: plan(*a, verify=verify, **k))
         project, pin = repo
         (project / ".gitignore").write_text(".venv/\n")
         (project / "tests").mkdir(exist_ok=True)
@@ -156,7 +177,7 @@ class Joined(Native):
             .replace("CLOSED", repr(f"http://127.0.0.1:{closed_port()}"))
             .replace("INSTALL_COMMAND", repr(INSTALL)))
         self.exe.chmod(self.exe.stat().st_mode | stat.S_IXUSR)
-        self.seed = build_seed(tmp_path / "seed", failing=failing)
+        self.seed = build_seed(tmp_path / "seed", failing=failing, where=where)
         self.path = f"{Path(sys.executable).parent}:{Path(shutil.which('python3')).parent}:/usr/bin:/bin"
         self.write_config(verify_path=self.path, verify_seed=str(self.seed),
                           verify_seed_sha256=verify_seed.digest(self.seed))
@@ -177,6 +198,21 @@ class Joined(Native):
 @pytest.fixture
 def joined(execution, repo, monkeypatch, tmp_path, request):
     return Joined(execution, repo, monkeypatch, tmp_path, request)
+
+
+TWO = {"example": [{"run": "test -f hello.txt"}, {"run": "grep -q after hello.txt"}]}
+
+
+@pytest.fixture
+def verified(execution, repo, monkeypatch, tmp_path, request):
+    return Joined(execution, repo, monkeypatch, tmp_path, request, verify=TWO)
+
+
+@pytest.fixture
+def unprepared(execution, repo, monkeypatch, tmp_path, request):
+    """prepare-env fails in every fresh verification tree and nowhere else."""
+    return Joined(execution, repo, monkeypatch, tmp_path, request, failing='  echo "pip said no" >&2',
+                  where="[ -d .git ]")
 
 
 @pytest.fixture
@@ -329,3 +365,107 @@ def test_foreign_model_stops_the_run_after_one_turn(joined):
     assert [row["outcome"] for row in joined.journal() if row["event"] == "turn.end"] == ["rejected_capability"]
     assert len(joined.calls()) == 1
     assert git(joined.project, "for-each-ref", "refs/heads/feature").count("\n") == 0
+
+
+# -- Scenario: Forbidden completed action, through the real controller -----------------------------------------
+
+FORBIDDEN = {"type": "tool_use", "sessionID": "SESSION", "part": {
+    "partID": "prt_forbidden", "sessionID": "SESSION", "type": "tool", "id": "call_f", "tool": "webfetch",
+    "state": {"status": "completed", "input": {"url": "http://example.invalid"}, "output": "x"}}}
+
+
+def script(joined, label, **fields):
+    (joined.tmp / f"script-{label}.json").write_text(json.dumps(fields))
+
+
+def test_forbidden_completed_action_stops_the_run_for_a_human(joined):
+    script(joined, "example-1", events=[FORBIDDEN])
+    with pytest.raises(Blocked, match=r"native session: the turn completed a forbidden action \(webfetch: forbidden "
+                                      r"tool completed; ses_"):
+        joined.run()
+    ledger = joined.ledger()
+    attempts = ledger["phases"]["example"]["attempts"]
+    assert ledger["state"] == "blocked" and len(attempts) == 1  # a stop for a human is never retried
+    attempt = attempts[0]
+    assert attempt["outcome"] == "capability_violation" and attempt["stop"].startswith("native session: the turn")
+    assert "result" not in attempt and "ref" not in attempt and "rejection" not in attempt
+    assert ledger["head"] == ledger["anchor"]
+    assert len(joined.calls()) == 1
+    assert [row["outcome"] for row in joined.journal() if row["event"] == "turn.end"] == ["capability_violation"]
+    assert [(row["label"], row["outcome"]) for row in ledger["orphan_sessions"]] == [
+        ("example-1", "capability_violation")]  # the server may still be running the turn
+    snapshot = json.loads((joined.dir / "supervision" / "example-1.json").read_text())
+    assert snapshot["would_stop"] and snapshot["violation"]["tool"] == "webfetch" and snapshot["stage"] == "end"
+    with pytest.raises(Blocked, match="this run stopped for a human decision"):
+        joined.run(resume=True)  # a recorded stop is never resumed
+    assert len(joined.calls()) == 1
+
+
+# -- the baseline and the watched checks ------------------------------------------------------------------------
+
+
+def test_one_phase_command_passing_on_the_base_and_one_failing_verified_is_one(verified):
+    commands = ["test -f hello.txt", "grep -q after hello.txt"]
+    script(verified, "example-1", commands=commands)
+    ledger = verified.declined()
+    assert ledger["state"] == "verified"
+    # the baseline ran on the base: the first command passed there, the second did not
+    assert ledger["phases"]["example"]["baseline"]["exit"] == {commands[0]: 0, commands[1]: 1}
+    assert ledger["phases"]["example"]["baseline"]["base"] == ledger["phases"]["example"]["attempts"][0]["base"]
+    snapshot = json.loads((verified.dir / "supervision" / "example-1.json").read_text())
+    # the worker ran both, both exited 0, and only the one that failed on the base is progress
+    assert snapshot["counters"]["calls"]["shell"] == 2 and snapshot["measures"]["verified"] == 1
+    assert snapshot["measures"]["modification"] == 1 and snapshot["stage"] == "end"
+    assert snapshot["identity"] == "verified" and snapshot["outcome"] == "completed"
+    assert not snapshot["unverified"] and not snapshot["would_stop"]
+    # a phase without a worker-run check records none as verified
+    other = json.loads((verified.dir / "supervision" / "parallel-1.json").read_text())
+    assert other["measures"]["verified"] == 0 and other["unverified"]
+    assert [row for row in verified.journal() if row["event"] == "supervision"] == []
+
+
+def baselines(calls):
+    return [rows for gate, rows in calls if gate == "baseline"]
+
+
+def test_the_baseline_runs_once_per_phase_across_a_retry(joined, monkeypatch):
+    calls = spy_verify(monkeypatch)
+    script(joined, "example-1", edit="bad\n")  # the trusted fast check fails: the phase is retried once
+    ledger = joined.declined()
+    attempts = ledger["phases"]["example"]["attempts"]
+    assert [a["state"] for a in attempts] == ["failed", "integrated"]
+    assert [rows[0]["run"] for rows in baselines(calls)] == [
+        "grep -q after hello.txt", "grep -q after independent.txt", "grep -q after guide.md"]
+    assert ledger["phases"]["example"]["baseline"]["exit"] == {"grep -q after hello.txt": 1}
+    # both attempts carry the same baseline in their monitor: the second turn is watched like the first
+    assert {json.loads((joined.dir / "supervision" / f"example-{n}.json").read_text())["label"]
+            for n in (1, 2)} == {"example-1", "example-2"}
+
+
+def test_the_baseline_runs_once_per_phase_across_a_resume(joined, monkeypatch):
+    calls = spy_verify(monkeypatch)
+    script(joined, "parallel-1", sleep=True)
+    interrupt_when_ready(joined.tmp / "ready")
+    with pytest.raises(KeyboardInterrupt):
+        joined.run()
+    assert len(baselines(calls)) == 2  # example, then parallel; retire has not started
+    saved = joined.ledger()["phases"]["parallel"]["baseline"]
+    ledger = joined.resumed()
+    assert ledger["state"] == "verified"
+    assert [rows[0]["run"] for rows in baselines(calls)] == [
+        "grep -q after hello.txt", "grep -q after independent.txt", "grep -q after guide.md"]
+    assert ledger["phases"]["parallel"]["baseline"] == saved  # the stored result is used, not measured again
+    assert [a["number"] for a in ledger["phases"]["parallel"]["attempts"]] == [1, 2]
+
+
+def test_a_failure_of_the_verification_environment_in_the_baseline_stops_before_any_turn(unprepared):
+    with pytest.raises(Blocked, match="verification environment: prepare-env failed: pip said no"):
+        unprepared.run()
+    ledger = unprepared.ledger()
+    assert ledger["state"] == "blocked" and ledger["interrupted"] is False
+    assert ledger["phases"]["example"]["attempts"] == []  # no attempt, no worktree, no turn
+    assert "baseline" not in ledger["phases"]["example"] and ledger["worktrees"] == []
+    assert unprepared.calls() == []
+    assert not [row for row in unprepared.journal() if row["event"] in ("turn.start", "worktree")]
+    assert ledger["head"] == ledger["anchor"]
+    assert not (unprepared.dir / "supervision").exists()

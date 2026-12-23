@@ -66,13 +66,31 @@ def _exited(process):
     return os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
 
 
-def run(argv, home: Path, env, limits: Limits, cancel: Event, started, *, stall: int | None = None) -> Exit:
-    """Supervise a Linux runner and cap combined stdout/stderr without deadlocking pipes."""
+IDLE_WATCH = 1.0  # seconds between the empty idle calls of `watch`
+
+
+def _watched(watch, chunk):
+    """The answer of `watch`, or "" when it raises: a failing observer never costs the process."""
+    try:
+        answer = watch(chunk)
+    except Exception:
+        return ""
+    return answer if isinstance(answer, str) else ""
+
+
+def run(argv, home: Path, env, limits: Limits, cancel: Event, started, *, stall: int | None = None,
+        watch=None) -> Exit:
+    """Supervise a Linux runner and cap combined stdout/stderr without deadlocking pipes.
+
+    `watch(chunk: bytes) -> str` sees every stdout chunk, the last one before the pipes close included, `b""` about
+    once a second while the process is idle, and `b""` once more after the end of output. A non-empty answer ends the
+    process: the exit is `FAILED` with the answer as its reason."""
     if cancel.is_set():
         return Exit(State.CANCELLED)
     deadline = time.monotonic() + limits.seconds
     logs = {"stdout": bytearray(), "stderr": bytearray()}
     state, reason = State.COMPLETED, ""
+    watched = time.monotonic()
     with subprocess.Popen(argv, cwd=home, env=env, stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True) as process:
         try:
@@ -97,7 +115,8 @@ def run(argv, home: Path, env, limits: Limits, cancel: Event, started, *, stall:
                         _signal_group(process, signal.SIGKILL)
                     if not pipes.get_map() and exited:
                         break
-                    for key, _ in pipes.select(min(remaining, 0.05)):
+                    ready = pipes.select(min(remaining, 0.05))
+                    for key, _ in ready:
                         chunk = os.read(key.fd, 65536)
                         if not chunk:
                             pipes.unregister(key.fd)
@@ -105,11 +124,21 @@ def run(argv, home: Path, env, limits: Limits, cancel: Event, started, *, stall:
                         last = time.monotonic()
                         available = limits.log_bytes - sum(map(len, logs.values()))
                         logs[key.data].extend(chunk[:available])
+                        if watch is not None and key.data == "stdout" and (stop := _watched(watch, chunk)):
+                            state, reason = State.FAILED, stop
+                            break
                         if len(chunk) > available:
                             state, reason = State.FAILED, OUTPUT_LIMIT
                             break
                     if state == State.FAILED:
                         break
+                    if watch is not None and not ready and time.monotonic() - watched >= IDLE_WATCH:
+                        watched = time.monotonic()
+                        if stop := _watched(watch, b""):
+                            state, reason = State.FAILED, stop
+                            break
+            if watch is not None and (stop := _watched(watch, b"")) and state == State.COMPLETED:
+                state, reason = State.FAILED, stop  # the last call: an unterminated final line is judged only now
         finally:
             # The runner owns cleanup of the OS isolation unit, including descendants
             # that started another session. SIGTERM allows its cleanup handler to run.
