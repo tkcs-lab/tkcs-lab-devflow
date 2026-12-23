@@ -37,6 +37,7 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 - worker: three existing stop assertions changed because an unsettled turn now sets a stop; no outcome assertion changed; a cancelled turn takes one export sample, where section 3.5 says polling ends at once
 - review: three non-blocking security findings left: the outcome and time checks of settlement, confirm not requiring settled, and rejected_capability not being settlement-checked; the full suite took 16 minutes 24 seconds, mostly five joined native tests of about 55 seconds each
+- scope: out-of-plan fix at the owner request: two flaky board tests; the board server now frees the report upload slot before it writes the reply (product code, needs a changelog Fixed entry); the full run on the merge had one other timing failure in a supervision symlink test, fixed in its own session
 
 ## p8-enforce-budgets
 
