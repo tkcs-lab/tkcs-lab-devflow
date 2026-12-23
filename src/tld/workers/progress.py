@@ -107,7 +107,10 @@ class Monitor:
     # ---- input -------------------------------------------------------------------------------------------------
 
     def feed(self, chunk: bytes | str) -> str:
-        """Consume a stdout chunk (`b""` when idle); return the outcome to stop with, or `""`."""
+        """Consume a stdout chunk (`b""` when idle); return the outcome to stop with, or `""`.
+
+        The caller must send a final `feed(b"")` after end of output and act on its result: an unterminated last
+        line is judged only then."""
         if isinstance(chunk, str):
             chunk = chunk.encode("utf-8", "replace")
         if self._skipping:  # inside an overlong line: drop it up to its newline, then scan what was kept of it
