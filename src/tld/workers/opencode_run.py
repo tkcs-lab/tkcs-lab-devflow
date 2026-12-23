@@ -130,7 +130,10 @@ def this_turn(data, session, cwd) -> bool:
         return False
     location = info.get("location")
     directory = location.get("directory") if isinstance(location, dict) else None
-    return isinstance(directory, str) and bool(directory) and os.path.realpath(directory) == os.path.realpath(cwd)
+    try:
+        return isinstance(directory, str) and bool(directory) and os.path.realpath(directory) == os.path.realpath(cwd)
+    except (ValueError, OSError):  # a NUL byte or a lone surrogate in the path
+        return False
 
 
 def foreign_models(data, allowed) -> list[str]:

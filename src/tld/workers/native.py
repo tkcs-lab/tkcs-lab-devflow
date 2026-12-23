@@ -318,8 +318,8 @@ class NativeController(Controller):
             def started():
                 with run.lock:
                     run.record(State.RUNNING)
+                at.started = True  # before the journal write: a turn whose record failed is still a started turn
                 self._log(job, "turn.start")
-                at.started = True
                 self._snapshot(job, at, "start")
 
             try:
@@ -477,7 +477,9 @@ class NativeController(Controller):
         start = self._settle_clock()
         while True:
             try:
-                data = opencode_run.export(self.config, at.session, cwd=at.path, env=env, cancel=run.cancel)
+                left = max(1, int(SETTLE_SECONDS - (self._settle_clock() - start)))  # one export never outlasts the window
+                data = opencode_run.export(self.config, at.session, cwd=at.path, env=env, cancel=run.cancel,
+                                           seconds=min(opencode_run.EXPORT_SECONDS, left))
             except (Blocked, OSError, subprocess.SubprocessError):
                 data = None
             if data is not None and opencode_run.settled(data, at.session, at.path):

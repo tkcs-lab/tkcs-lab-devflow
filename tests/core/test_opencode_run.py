@@ -294,3 +294,8 @@ def test_settled_data_and_confirm_still_need_a_succeeded_outcome():
     assert is_settled(data) and not opencode_run.settled_data(data, data["info"]["id"], WORKTREE)
     data = at(TERMINAL["succeeded"])
     assert opencode_run.settled_data(data, data["info"]["id"], WORKTREE)
+
+
+def test_a_directory_that_cannot_be_a_path_is_not_this_turn():
+    for bad in ("/work/\x00tree", "/work/\ud800tree"):
+        assert not is_settled(at(TERMINAL["succeeded"], bad))
