@@ -71,11 +71,10 @@ else:
             if os.path.exists(os.path.join(HERE, "seen-link")):
                 break
             time.sleep(0.01)
+        os.remove("a.txt")  # the file is back before the stop step is printed: the controller cannot read the link then
+        os.rename("aside.txt", "a.txt")
     sys.stdout.write(last)
     sys.stdout.flush()
-if script.get("swap") == "wait":
-    os.remove("a.txt")
-    os.rename("aside.txt", "a.txt")
 '''
 
 
@@ -199,9 +198,11 @@ def test_forbidden_completed_action_after_a_swap_to_a_symlink_and_back(env, newl
         inner = real(cwd, paths)
 
         def digest():
-            if os.path.islink(os.path.join(cwd, "a.txt")):
+            linked = os.path.islink(os.path.join(cwd, "a.txt"))
+            value = inner()
+            if linked:  # the marker only after the digest read the link: the fake CLI puts the file back on it
                 (env.tmp / "seen-link").write_text("1")
-            return inner()
+            return value
 
         return digest
 
