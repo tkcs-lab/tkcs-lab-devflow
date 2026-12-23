@@ -418,6 +418,7 @@ class Implementation:
         if walk(data.get("phases", {})) or walk(data.get("final", [])):
             return True
         return any(row["event"] == "turn.end" and row.get("outcome") in ("rejected_capability", "capability_violation")
+                   or row["event"] == "supervision" and row.get("phase") == "rule" and row.get("outcome") == "capability"
                    for row in native_config.read(self._journal_path()))
 
     def _resume(self, parallelism, plan=None):
@@ -522,6 +523,7 @@ class Implementation:
             return dict(state.get("baseline", {}).get("exit", {}))
         rows = [dict(row) for row in phase.verify]
         codes = {" ".join(row["run"].split()): "unknown" for row in rows}
+        seen = set()
         trusted = [row for row in rows if phases.verify_key(row) in self.verify_allowed]
         if trusted:
             try:
@@ -534,11 +536,15 @@ class Implementation:
                 exit = found.exit
                 if exit.state == State.COMPLETED:
                     code = row.get("expect_exit", 0)
-                elif exit.state == State.FAILED and isinstance(exit.code, int) and exit.code != 0:
+                elif (exit.state == State.FAILED and isinstance(exit.code, int) and exit.code > 0
+                      and exit.reason == "sandbox command exited unsuccessfully"):
                     code = exit.code
                 else:
                     code = "unknown"
-                codes[" ".join(row["run"].split())] = code
+                key = " ".join(row["run"].split())
+                # one command text with different results (another cwd) is not known
+                codes[key] = "unknown" if key in seen and codes[key] != code else code
+                seen.add(key)
         state["baseline"] = {"base": base, "exit": codes}
         self.ledger.save()
         return codes

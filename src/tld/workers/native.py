@@ -31,6 +31,18 @@ SNAPSHOT_SECONDS = 30  # the monitor writes its evidence at turn start, this oft
 DIGEST_BYTES = 8 * 1024 * 1024  # a larger edit-path file is digested by size and time only
 
 
+def _linked_parent(cwd, relative):
+    here = str(cwd)
+    for part in Path(relative).parts[:-1]:
+        here = os.path.join(here, part)
+        try:
+            if stat.S_ISLNK(os.lstat(here).st_mode):
+                return True
+        except OSError:
+            return False
+    return False
+
+
 class _Attempt:
     """What one attempt learned, kept outside the try block so the journal and the result can use it."""
 
@@ -53,6 +65,8 @@ class _Attempt:
         self.watch_errors = []
         self.snapshot_at = 0.0
         self.snapshot_failed = False
+        self.provisional = False  # `stop` was set at detection, before the session was known
+        self.logged = False  # the capability rule is already in the journal
 
 
 class NativeController(Controller):
@@ -121,7 +135,7 @@ class NativeController(Controller):
     @staticmethod
     def _digest(cwd, paths):
         """A function returning one digest of the edit paths as they are now. A link is never followed: its target
-        text is digested, so swapping a file for a link and back is two changes and never reads outside."""
+        text is digested, so swapping a file for a link and back is two changes. A link in a parent directory is digested as a marker."""
         paths = sorted(paths)
 
         def digest():
@@ -129,6 +143,9 @@ class NativeController(Controller):
             for relative in paths:
                 path = os.path.join(cwd, relative)
                 result.update(relative.encode("utf-8", "surrogateescape") + b"\0")
+                if _linked_parent(cwd, relative):  # a link in the way: never read through it
+                    result.update(b"p")
+                    continue
                 try:
                     info = os.lstat(path)
                 except FileNotFoundError:
@@ -198,7 +215,15 @@ class NativeController(Controller):
                     at.watch_errors.append(f"{type(error).__name__}: {str(error)[:200]}")
                 return ""
             if stop == progress.CAPABILITY_VIOLATION:
-                at.watch_stop = stop
+                if not at.watch_stop:
+                    at.watch_stop = stop
+                    if not at.stop:  # durable at once: a cancel or a crash after this point cannot lose it
+                        at.stop, at.provisional = self._violation_text(at), True
+                    try:
+                        self._log(job, "supervision", session=at.session, phase="rule", outcome="capability")
+                        at.logged = True
+                    except Blocked:
+                        pass
                 return stop
             return ""
 
@@ -213,8 +238,10 @@ class NativeController(Controller):
             report = at.monitor.report()
         except Exception:
             return
-        fired = [("rule", row["rule"]) for row in report["fired"]] + [("checkpoint", row["name"])
-                                                                       for row in report["checkpoints"]]
+        fired = [("rule", row["rule"]) for row in report["fired"] if not (at.logged and row["rule"] == "capability")]
+        fired += [("checkpoint", row["name"]) for row in report["checkpoints"]]
+        if at.watch_errors or at.snapshot_failed:
+            fired.append(("observer", "observer_failed"))
         for kind, name in fired:
             try:
                 self._log(job, "supervision", session=at.session, phase=kind, outcome=name)
@@ -304,8 +331,8 @@ class NativeController(Controller):
             rejected = self._identify(run, at, outcome, cwd, env)
             if rejected is not None:
                 return rejected
-        if at.watch_stop and not run.cancel.is_set():
-            return self._violation(at, outcome)
+        if at.watch_stop:
+            return self._violation(at, outcome, run.cancel.is_set())
         if outcome.state == State.CANCELLED:
             at.typed = "cancelled"
             return outcome
@@ -359,12 +386,19 @@ class NativeController(Controller):
         return outcome
 
     @staticmethod
-    def _violation(at, outcome):
-        """A completed forbidden tool or a write outside the worktree always stops for a human, in every mode."""
+    def _violation_text(at):
         found = (at.monitor.report()["violation"] or {}) if at.monitor else {}
+        return (f"native session: the turn completed a forbidden action ({found.get('tool', 'unknown')}: "
+                f"{found.get('why', 'capability violation')}; {at.session or 'unknown session'}); "
+                "the server may still be running the turn")
+
+    def _violation(self, at, outcome, cancelled=False):
+        """A completed forbidden tool or a write outside the worktree always stops for a human, in every mode."""
+        if not at.stop or at.provisional:
+            at.stop, at.provisional = self._violation_text(at), False
+        if cancelled:  # the stop stays; the outcome of a cancelled turn is still `cancelled`
+            return outcome
         at.typed = progress.CAPABILITY_VIOLATION
-        at.stop = at.stop or (f"native session: the turn completed a forbidden action ({found.get('tool', 'unknown')}: "
-                              f"{found.get('why', 'capability violation')}; {at.session or 'unknown session'})")
         return replace(outcome, state=State.FAILED, reason=at.stop)
 
     def _identify(self, run, at, outcome, cwd, env):

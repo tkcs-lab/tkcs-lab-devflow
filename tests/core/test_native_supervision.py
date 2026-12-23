@@ -160,7 +160,7 @@ def test_forbidden_completed_action_in_one_write_before_exit_0(env, newline, sup
     assert snapshot["outcome"] == "capability_violation" and snapshot["stage"] == "end"
     assert snapshot["would_stop"] and snapshot["rule"] == "capability"
     events = [(row["event"], row.get("outcome")) for row in env.journal()]
-    assert ("turn.end", "capability_violation") in events and ("supervision", "capability") in events
+    assert ("turn.end", "capability_violation") in events and events.count(("supervision", "capability")) == 1
 
 
 @pytest.mark.parametrize("newline", [True, False])
@@ -349,6 +349,8 @@ def test_an_exception_from_watch_is_recorded_and_ends_nothing(env, monkeypatch):
     snapshot = env.snapshot(result.job.label)
     assert snapshot["watch_errors"] == ["RuntimeError: monitor bug"]
     assert snapshot["stage"] == "end" and len(seen) >= 2  # the monitor keeps being fed
+    assert [(r["phase"], r["outcome"]) for r in env.journal() if r["event"] == "supervision"] == [
+        ("observer", "observer_failed")]  # a blind monitor leaves a trace beyond the snapshot
 
 
 def test_a_monitor_that_always_raises_cannot_stop_the_turn(env, monkeypatch):
@@ -398,3 +400,31 @@ def test_non_implementation_turns_have_no_monitor(env):
         result = c.execute(Job(Kind.REVIEW, env.base, "Review it", "standard"))
     assert result.outcome != "capability_violation"
     assert not (env.state / "supervision").exists()
+
+
+def test_the_digest_never_reads_through_a_link_in_a_parent_directory(env, tmp_path):
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "x.txt").write_text("one\n")
+    (env.project / "pkg" / "x.txt").unlink()
+    (env.project / "pkg").rmdir()
+    (env.project / "pkg").symlink_to(outside)
+    digest = NativeController._digest(env.project, {"pkg/x.txt"})
+    first = digest()
+    (outside / "x.txt").write_text("two\n")
+    assert digest() == first  # a change behind the link is not progress
+
+
+def test_a_violation_is_kept_when_the_turn_is_cancelled_and_a_resume_refuses_it(env):
+    from tld.implementation.controller import Implementation
+    from tld.workers.process import Exit, State
+    at = SimpleNamespace(monitor=None, stop="native session: the turn completed a forbidden action (x; unknown session)",
+                         provisional=True, session="ses_a", typed="")
+    kept = NativeController._violation(NativeController.__new__(NativeController), at, Exit(State.CANCELLED), True)
+    assert kept.state == State.CANCELLED and at.stop and at.typed == ""
+    # the journal row written at detection is enough for a resume to refuse
+    journal = env.state / "native-journal.jsonl"
+    native_config.append(journal, {"v": 1, "ts": 1, "event": "supervision", "run": "run1", "task": "p1-1",
+                                   "attempt": 1, "role": "implement", "phase": "rule", "outcome": "capability"})
+    fake = SimpleNamespace(_journal_path=lambda: journal)
+    assert Implementation._stopped(fake, {"phases": {}, "final": []}) is True
