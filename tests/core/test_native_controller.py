@@ -593,3 +593,29 @@ def _denied(command):
 def test_implement_deny_list_stops_only_the_literal_commands():
     assert all(_denied(command) for command in DENIED)
     assert not any(_denied(command) for command in BYPASSES)
+
+
+def test_native_needs_human_sets_stop_and_is_never_delivery(env, monkeypatch):
+    from tld.workers.repository import NeedsHuman
+    message = "verification environment: prepare-env failed: boom"
+
+    def stop(*args, **kwargs):
+        raise NeedsHuman(message)
+
+    with env.make() as controller:
+        monkeypatch.setattr(controller, "_work", stop)
+        result = controller.execute(env.job())
+    assert result.stop == message and result.exit.state == State.FAILED and result.exit.reason == message
+    assert result.commit is None and result.changes == () and result.outcome == "failed"
+    assert env.calls() == []
+    ordinary = run_one(env, "report", env.review())
+    assert ordinary.stop == ""
+
+
+def test_native_accept_phase_raises_the_recorded_stop():
+    from tld.implementation.controller import Implementation
+    from tld.workers.repository import NeedsHuman
+    stub = object.__new__(Implementation)
+    stub.ledger = SimpleNamespace(data={"head": "h"})
+    with pytest.raises(NeedsHuman, match="verify seed: digest differs"):
+        stub._accept_phase(None, None, {"base": "b", "stop": "verify seed: digest differs"})

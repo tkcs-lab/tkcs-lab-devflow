@@ -179,3 +179,41 @@ def test_native_journal_append_only(tmp_path):
     path.write_text(path.read_text() + "not json\n")
     with pytest.raises(Blocked, match="native journal: malformed line 4"):
         native_config.read(path)
+
+
+SHA = "ab" * 32
+
+
+def seeded(dirs, **changes):
+    return case(verify_seed=str(dirs[2] / "seed"), verify_seed_sha256=SHA, **changes)
+
+
+def test_native_config_seed_defaults_to_none(dirs):
+    config = load(write(dirs[2] / "c.json", EXAMPLE), dirs)
+    assert config.verify_seed is None and config.verify_seed_sha256 is None
+
+
+def test_native_config_loads_a_seed(dirs):
+    config = load(write(dirs[2] / "c.json", seeded(dirs)), dirs)
+    assert config.verify_seed == dirs[2] / "seed" and config.verify_seed_sha256 == SHA
+
+
+@pytest.mark.parametrize("name", ["only_path", "only_sha", "relative", "inside_project", "inside_state", "inside_worktree_root",
+                                  "inside_verify_path", "ancestor_of_state", "bad_sha", "upper_sha", "not_text"])
+def test_native_config_rejects_seed_keys(dirs, name):
+    seed = str(dirs[2] / "seed")
+    data = {
+        "only_path": case(verify_seed=seed),
+        "only_sha": case(verify_seed_sha256=SHA),
+        "relative": case(verify_seed="seed", verify_seed_sha256=SHA),
+        "inside_project": case(verify_seed=str(dirs[0] / "seed"), verify_seed_sha256=SHA),
+        "inside_state": case(verify_seed=str(dirs[1] / "seed"), verify_seed_sha256=SHA),
+        "inside_worktree_root": case(verify_seed="/workspace/tld-worktrees/seed", verify_seed_sha256=SHA),
+        "inside_verify_path": case(verify_seed="/opt/tkcs-python/bin/seed", verify_seed_sha256=SHA),
+        "ancestor_of_state": case(verify_seed=str(dirs[1].parent), verify_seed_sha256=SHA),
+        "bad_sha": case(verify_seed=seed, verify_seed_sha256="abc"),
+        "upper_sha": case(verify_seed=seed, verify_seed_sha256=SHA.upper()),
+        "not_text": case(verify_seed=7, verify_seed_sha256=SHA),
+    }[name]
+    with pytest.raises(Blocked, match="native config: verify_seed"):
+        load(write(dirs[2] / "c.json", data), dirs)

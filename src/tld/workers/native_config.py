@@ -17,7 +17,7 @@ LEVELS = ("fast", "standard", "strong")
 AGENT_KEYS = ("implement", "review")
 REQUIRED = ("version", "server", "executable", "opencode_version", "models", "local_models", "agents",
             "worktree_root", "assets_dir", "verify_path", "deadline_seconds", "stall_seconds", "verify_seconds")
-OPTIONAL = ("output_bytes", "max_parallel", "dir_flag")
+OPTIONAL = ("output_bytes", "max_parallel", "dir_flag", "verify_seed", "verify_seed_sha256")
 PATH_KEYS = ("executable", "worktree_root", "assets_dir")
 SECONDS_KEYS = ("deadline_seconds", "stall_seconds", "verify_seconds")
 
@@ -51,6 +51,8 @@ class NativeConfig:
     output_bytes: int
     max_parallel: int
     dir_flag: bool
+    verify_seed: Path | None = None
+    verify_seed_sha256: str | None = None
 
 
 def _invalid(key):
@@ -127,6 +129,23 @@ def _range(data, key, low, high, default=None):
     return value
 
 
+def _seed(data, project, state, worktree_root, verify_path):
+    """`verify_seed` and `verify_seed_sha256`: both or neither; the directory lies apart from every controller path."""
+    if ("verify_seed" in data) != ("verify_seed_sha256" in data):
+        raise Blocked("native config: verify_seed and verify_seed_sha256 are given together or not at all")
+    if "verify_seed" not in data:
+        return None, None
+    value, sha = data["verify_seed"], data["verify_seed_sha256"]
+    roots = (project, state, worktree_root, *verify_path.split(":"))
+    if (not isinstance(value, str) or not value or "\0" in value or not os.path.isabs(value)
+            or not _apart(value, roots)):
+        raise Blocked("native config: verify_seed must be an absolute directory outside the checkout, the controller "
+                      "state, the worktree root and verify_path")
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha):
+        raise _invalid("verify_seed_sha256")
+    return Path(value), sha
+
+
 def load(path, *, project, state):
     if not _outside(path, (project, state)):
         raise Blocked("native config: the file must lie outside the checkout and the controller state")
@@ -180,10 +199,11 @@ def load(path, *, project, state):
         raise _invalid("dir_flag")
     if dir_flag and data["opencode_version"] == "2.6.4":
         raise Blocked("native config: dir_flag is not supported by OpenCode 2.6.4 (it has no --dir)")
+    seed, seed_sha = _seed(data, project, state, paths["worktree_root"], verify_path)
     return NativeConfig(1, server, paths["executable"], data["opencode_version"], dict(models), tuple(local),
                         dict(agents), paths["worktree_root"], paths["assets_dir"], verify_path,
                         seconds["deadline_seconds"], seconds["stall_seconds"], seconds["verify_seconds"],
-                        output_bytes, max_parallel, dir_flag)
+                        output_bytes, max_parallel, dir_flag, seed, seed_sha)
 
 
 def _check(record):
