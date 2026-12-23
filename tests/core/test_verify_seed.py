@@ -299,3 +299,14 @@ def test_verify_seed_needs_human_is_a_blocked_and_humanrequired_is_one():
     from tld.implementation.controller import HumanRequired
     assert issubclass(NeedsHuman, Blocked) and issubclass(HumanRequired, NeedsHuman)
     assert native_config.NativeConfig.__dataclass_fields__["verify_seed"].default is None
+
+
+def test_verify_seed_faults_during_verification_stop_for_a_human(env):
+    (env.seed / "late-link").symlink_to("bin")
+    with pytest.raises(NeedsHuman, match="verify seed"):
+        env.verify(["true"], sha=verify_seed.digest(make_seed(env.tmp / "other")))
+    (env.seed / "late-link").unlink()
+    sha = pin(env.seed)
+    (env.seed / "bin" / "prepare-env").unlink()
+    with pytest.raises(NeedsHuman):
+        env.verify(["true"], sha=sha)

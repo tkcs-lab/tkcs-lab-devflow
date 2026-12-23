@@ -290,11 +290,19 @@ class NativeController(Controller):
         if config.verify_seed is None:
             return self._offline(tree, home, argv, run)
         seed = home / "seed"
-        verify_seed.copy(config.verify_seed, seed, config.verify_seed_sha256)
+        try:
+            verify_seed.copy(config.verify_seed, seed, config.verify_seed_sha256)
+        except NeedsHuman:
+            raise
+        except (Blocked, OSError, ValueError) as error:
+            raise NeedsHuman(f"verify seed: {error}") from error
         extra = {"TLD_VERIFY_SEED": str(seed), "TLD_CACHE_DIR": str(seed / "cache"), "PIP_NO_INDEX": "1",
                  "PIP_FIND_LINKS": str(seed / "wheels"), "GIT_ALLOW_PROTOCOL": "file"}
         for script in ("prepare-repo", "prepare-env"):
-            done = self._offline(tree, home, [str(seed / "bin" / script)], run, extra)
+            try:
+                done = self._offline(tree, home, [str(seed / "bin" / script)], run, extra)
+            except OSError as error:
+                raise NeedsHuman(f"verification environment: {script} failed: {error.strerror or error}") from error
             if done.state == State.CANCELLED:
                 return done
             if done.state != State.COMPLETED:
@@ -302,5 +310,8 @@ class NativeController(Controller):
                 tail = "".join(c for c in tail if c.isprintable()) or done.reason or done.state.value
                 raise NeedsHuman(f"verification environment: {script} failed: {tail}")
         # a preparation script cannot leave the exit marker that `expect_exit` reads
-        (home / "exit-code").unlink(missing_ok=True)
+        try:
+            (home / "exit-code").unlink(missing_ok=True)
+        except OSError as error:
+            raise NeedsHuman(f"verification environment: cannot clear the exit marker: {error.strerror or error}") from error
         return self._offline(tree, home, argv, run, extra)

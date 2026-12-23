@@ -38,7 +38,7 @@ def _files(root):
 
 
 def _sha(path):
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     with os.fdopen(fd, "rb") as handle:
         if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
             raise Blocked("verify seed: a file changed while it was read")
@@ -64,7 +64,7 @@ def copy(source, target, expected) -> None:
     for relative, mode, absolute in files:
         destination = target / relative
         destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd = os.open(absolute, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        fd = os.open(absolute, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
         with os.fdopen(fd, "rb") as handle:
             if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
                 raise Blocked(f"verify seed: {relative} is a link or special file")

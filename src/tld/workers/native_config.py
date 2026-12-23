@@ -130,7 +130,7 @@ def _range(data, key, low, high, default=None):
 
 
 def _seed(data, project, state, worktree_root, verify_path):
-    """`verify_seed` and `verify_seed_sha256`: both or neither; the directory lies apart from every controller path."""
+    """`verify_seed` and `verify_seed_sha256`: both or neither; the directory lies apart from the checkout, the state, the worktree root and verify_path."""
     if ("verify_seed" in data) != ("verify_seed_sha256" in data):
         raise Blocked("native config: verify_seed and verify_seed_sha256 are given together or not at all")
     if "verify_seed" not in data:
