@@ -299,10 +299,17 @@ def run_main(env_extra, *args):
                           text=True, timeout=30)
 
 
-def start_main(tmp_path, *args, env=None):
+def _default_sigint() -> None:
+    # A test run started with `&` (or under nohup) ignores SIGINT, and Python then never raises KeyboardInterrupt
+    # in the child: restore the default so the interrupt test does not depend on how pytest was started.
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+
+
+def start_main(tmp_path, *args, env=None, default_sigint=False):
     """Start the board; (process, {role: port}) once both listening lines were printed."""
     proc = subprocess.Popen([*SCRIPT_CMD, "--port", "0", *args, "--insecure-cookie", "--db",
-                             str(tmp_path / "b.sqlite3")], env=_env(env or {}), stderr=subprocess.PIPE, text=True)
+                             str(tmp_path / "b.sqlite3")], env=_env(env or {}), stderr=subprocess.PIPE, text=True,
+                            preexec_fn=_default_sigint if default_sigint else None)
     ports = {}
     try:
         while len(ports) < 2:
@@ -350,7 +357,7 @@ def test_api_port_from_the_environment(tmp_path):
 
 
 def test_main_stops_both_listeners_on_interrupt(tmp_path):
-    proc, ports = start_main(tmp_path, "--api-port", "0")
+    proc, ports = start_main(tmp_path, "--api-port", "0", default_sigint=True)
     proc.send_signal(signal.SIGINT)
     assert proc.wait(10) == 0
     for port in ports.values():
