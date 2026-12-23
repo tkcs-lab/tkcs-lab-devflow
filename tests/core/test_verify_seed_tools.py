@@ -176,26 +176,19 @@ def test_verify_seed_tools_prepare_env_refuses_requirements_that_are_not_plain(t
     "# note\revil @ http://127.0.0.1:1/evil-1.0-py3-none-any.whl\n",
     "# note\r--find-links http://127.0.0.1:1/\nevil==1.0\n",
     "# note\fevil @ http://127.0.0.1:1/x.whl\n",
-    "evil-1.0-py3-none-any.whl\n", "foo#/\n", "evil==1.0.zip\n", "evil==1.0.tar.gz\n"])
+    "evil-1.0-py3-none-any.whl\n", "foo#/\n", "evil.zip[x]\n", "nul\n", "a ; -e x\n", "# coding: utf-7\n# x+AAo-evil\n", "evil==1.0.zip\n", "evil==1.0.tar.gz\n"])
 def test_verify_seed_tools_prepare_env_never_lets_pip_read_a_hidden_or_local_requirement(tmp, text):
     seed = make_seed(tmp)
     tree = make_tree(tmp / "tree", requirements=text.encode().decode())
     (tree / "tests" / "requirements.txt").write_bytes(b"tinypkg==1.0\n" + text.encode())
+    if "nul" in text:
+        (tree / "tests" / "requirements.txt").write_bytes(b"--trusted-host a\0b\nevil @ http://127.0.0.1:1/x.whl\n")
     (tree / "evil-1.0-py3-none-any.whl").write_bytes(b"not a wheel")
     (tree / "evil==1.0.zip").write_bytes(b"x")
     (tree / "foo#").mkdir()
     (tree / "foo#" / "setup.py").write_text("raise SystemExit('ran')\n")
     done = run([str(seed / "bin" / "prepare-env")], tree, hostile_env(tmp, TLD_VERIFY_SEED=str(seed)), check=False)
     assert done.returncode != 0 and "plain name and version" in done.stderr and not (tree / ".venv").exists()
-
-
-def test_verify_seed_tools_prepare_env_passes_pip_only_the_checked_lines(tmp):
-    seed = make_seed(tmp)
-    tree = make_tree(tmp / "tree")
-    (tree / "tests" / "requirements.txt").write_text(
-        "# coding: utf-7\n# x+AAo-evil @ http://127.0.0.1:1/x.whl\ntinypkg==1.0\n")
-    run([str(seed / "bin" / "prepare-env")], tree, hostile_env(tmp, TLD_VERIFY_SEED=str(seed)))
-    assert (tree / ".venv" / "seed" / "requirements.txt").read_text() == "tinypkg==1.0\n"
 
 
 def test_verify_seed_tools_prepare_env_accepts_extras_markers_and_comments(tmp):
