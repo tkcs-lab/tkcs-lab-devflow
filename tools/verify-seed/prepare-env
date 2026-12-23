@@ -22,10 +22,20 @@ if [ -e .venv ] || [ -L .venv ]; then
     exit 1
 fi
 
-# Only plain `name[extras]<op>version` lines (optionally with a marker): no option, URL, path or variable, which
-# could bring content that is not in the seed's wheels.
-plain='^[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9._,-]+\])?[[:space:]]*([<>=!~]=?[A-Za-z0-9.*+!_,<>=~-]*)*[[:space:]]*(;[^@/:\\$]*)?[[:space:]]*(#.*)?$'
-if grep -Ev '^[[:space:]]*(#.*)?$' tests/requirements.txt | grep -Evq "$plain"; then
+# pip parses the file differently from sh (it also splits at CR and FF and honours an encoding line), so pip never
+# reads the worker's file: only ASCII text is accepted, comments are removed here, and every remaining line must be
+# a plain `name[extras]<op>version` requirement (optionally with a marker): no option, URL, path, archive or
+# variable, which could bring content that is not in the seed's wheels. The checked lines are what pip gets.
+export LC_ALL=C
+tab=$(printf '\t')
+if grep -q "[^ -~$tab]" tests/requirements.txt; then
+    echo "prepare-env: tests/requirements.txt may hold only plain name and version requirements (ASCII text)" >&2
+    exit 1
+fi
+reqs=$(sed -E 's/^[[:space:]]*#.*$//; s/[[:space:]]+#.*$//' tests/requirements.txt | grep -Ev '^[[:space:]]*$') || true
+plain='^[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9._,-]+\])?[[:space:]]*([<>=!~]=?[A-Za-z0-9.*+!_,<>=~-]*)*[[:space:]]*(;[^@/:\\$#]*)?[[:space:]]*$'
+archive='\.(whl|zip|tar|tgz|tbz|txz|tlz|gz|bz2|xz|lz|lzma)([[:space:]]|;|,|$)'
+if [ -n "$reqs" ] && { printf '%s\n' "$reqs" | grep -Evq "$plain" || printf '%s\n' "$reqs" | grep -Eiq "$archive"; }; then
     echo "prepare-env: tests/requirements.txt may hold only plain name and version requirements" >&2
     exit 1
 fi
@@ -43,6 +53,8 @@ wheels="$here/.venv/seed/wheels"
 PIP_NO_INDEX=1 PIP_FIND_LINKS="$seed/wheels" python3 -m venv --upgrade-deps .venv
 mkdir -p .venv/seed
 cp -R "$seed/wheels" .venv/seed/wheels
+printf '%s\n' "$reqs" > .venv/seed/requirements.txt
 printf '[global]\nno-index = true\nfind-links = %s\n' "$wheels" > .venv/pip.conf
 
-.venv/bin/python -m pip install -q --only-binary=:all: -r tests/requirements.txt
+# from a directory the controller made, so that no file of the tree is a candidate for a bare name
+(cd .venv/seed && "$here/.venv/bin/python" -m pip install -q --only-binary=:all: -r "$here/.venv/seed/requirements.txt")
