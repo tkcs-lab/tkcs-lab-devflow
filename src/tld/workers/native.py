@@ -41,6 +41,8 @@ class _Attempt:
         self.changes = ()
         self.commit = None
         self.stop = ""
+        self.identity = "unverified"
+        self.data = None
 
 
 class NativeController(Controller):
@@ -177,6 +179,9 @@ class NativeController(Controller):
         at.session = self._lenient(outcome.stdout)
         if at.session:
             self._log(job, "session", session=at.session)
+            rejected = self._identify(run, at, outcome, cwd, env)
+            if rejected is not None:
+                return rejected
         if outcome.state == State.CANCELLED:
             at.typed = "cancelled"
             return outcome
@@ -200,12 +205,17 @@ class NativeController(Controller):
         if at.session is None:
             at.session = decoded.session
             self._log(job, "session", session=at.session)
+            rejected = self._identify(run, at, outcome, cwd, env)
+            if rejected is not None:
+                return rejected
         if not decoded.complete:
             # exit 0 with no closing `step_finish`/`stop`: a truncated or unfinished turn is never a proposal
             at.typed = "incomplete"
             return replace(outcome, state=State.FAILED, reason="the turn did not end with a stop step")
         try:
-            opencode_run.confirm(config, decoded.session, cwd=cwd, env=env)
+            if at.data is None or at.identity != "verified":
+                raise opencode_run.SessionInvalid("the server did not confirm the session")
+            opencode_run.confirm(config, decoded.session, cwd=cwd, env=env, data=at.data)
         except (Blocked, subprocess.SubprocessError) as error:
             at.typed = "session_invalid"
             return replace(outcome, state=State.FAILED, reason=str(error))
@@ -223,6 +233,30 @@ class NativeController(Controller):
             at.report = report
         at.typed = "completed"
         return outcome
+
+    def _identify(self, run, at, outcome, cwd, env):
+        """Export the session after the turn and check which model answered (plan 150, section 3.3).
+
+        Identity is `verified` only when the export is this turn's and every assistant message names a local model.
+        A foreign model sets `stop`; a finished turn then also ends `rejected_capability` and returns its failed exit.
+        An export that is missing or is not this turn's is `unverified` and proves nothing else."""
+        try:
+            data = opencode_run.export(self.config, at.session, cwd=cwd, env=env, cancel=run.cancel)
+        except (Blocked, subprocess.SubprocessError):
+            return None
+        if not opencode_run.this_turn(data, at.session, cwd):
+            return None
+        at.data = data
+        foreign = opencode_run.foreign_models(data, self.config.local_models)
+        if not foreign:
+            # an export that shows no assistant message proves nothing: it is never `verified`
+            at.identity = "verified" if opencode_run.shows_models(data) else "unverified"
+            return None
+        at.stop = f"native session: the turn used a model outside local_models ({', '.join(foreign)}; {at.session})"
+        if outcome.state == State.COMPLETED and not run.cancel.is_set():
+            at.typed = "rejected_capability"
+            return replace(outcome, state=State.FAILED, reason=at.stop)
+        return None
 
     def _proposal(self, job, at, path, state_before, refs_before):
         workspace = self.workspace
@@ -280,7 +314,7 @@ class NativeController(Controller):
             report, changes, commit = "", (), None
         return Result(job, tuple(run.events), outcome, report, changes, commit, session=at.session,
                       workspace=str(at.path) if at.path else None, unexpected=tuple(at.unexpected),
-                      outcome=at.typed, stop=at.stop)
+                      outcome=at.typed, stop=at.stop, identity=at.identity)
 
     def _offline(self, tree, home, argv, run, extra=None):
         env = {"HOME": str(home), "PATH": str(self.config.verify_path), "LANG": "C.UTF-8", "TMPDIR": str(home),

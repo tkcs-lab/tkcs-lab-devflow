@@ -42,6 +42,8 @@ if sys.argv[1:] == ["--version"]:
 if sys.argv[1] == "session":
     export["info"]["id"] = sys.argv[3]
     export["info"]["location"]["directory"] = os.getcwd()
+    if os.path.exists(os.path.join(HERE, "foreign")):  # a middle assistant message answered by another model
+        export["messages"][1]["model"] = {"id": "big", "providerID": "cloud", "variant": "default"}
     json.dump(export, sys.stdout)
     sys.exit(0)
 label = os.path.basename(os.getcwd())
@@ -305,3 +307,25 @@ def test_worktree_preparation_message_never_shows_script_output():
     err = b"clone failed\n" + TOKEN.encode()[:12] + b"\n  " + TOKEN.encode()[12:] + b"\nfailed"
     message = NativeController._tail(Exit(State.FAILED, 3, b"", err), "prepare-env", output=False)
     assert message == "verification environment: prepare-env failed: exit 3"
+
+
+# -- Scenario: Foreign model ---------------------------------------------------------------------------------
+
+
+def test_foreign_model_stops_the_run_after_one_turn(joined):
+    (joined.tmp / "foreign").write_text("1")
+    with pytest.raises(Blocked, match=r"native session: the turn used a model outside local_models \(cloud/big; ses_"):
+        joined.run()
+    ledger = joined.ledger()
+    assert ledger["state"] == "blocked"
+    attempts = ledger["phases"]["example"]["attempts"]
+    assert len(attempts) == 1  # a stop for a human is never retried
+    attempt = attempts[0]
+    assert attempt["outcome"] == "rejected_capability" and attempt["identity"] == "unverified"
+    assert attempt["stop"].startswith("native session: the turn used a model outside local_models (cloud/big; ")
+    assert "result" not in attempt and "ref" not in attempt and "rejection" not in attempt
+    assert ledger["head"] == ledger["anchor"]
+    assert [row["event"] for row in joined.journal()].count("turn.start") == 1
+    assert [row["outcome"] for row in joined.journal() if row["event"] == "turn.end"] == ["rejected_capability"]
+    assert len(joined.calls()) == 1
+    assert git(joined.project, "for-each-ref", "refs/heads/feature").count("\n") == 0

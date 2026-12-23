@@ -143,3 +143,56 @@ def test_confirm_refuses_unknown_session_or_failed_export(tmp_path):
     broken = SimpleNamespace(**{**vars(config), "executable": tmp_path / "missing"})
     with pytest.raises(opencode_run.SessionInvalid):
         opencode_run.confirm(broken, SESSION, cwd=str(tmp_path), env=env)
+
+
+def test_export_returns_the_data_and_this_turn_is_decided_by_id_and_directory(tmp_path):
+    config = fake(tmp_path)
+    env = opencode_run.environment(config)
+    data = opencode_run.export(config, SESSION, cwd=str(tmp_path), env=env, cancel=threading.Event())
+    assert opencode_run.this_turn(data, SESSION, str(tmp_path))
+    assert not opencode_run.this_turn(data, "ses_other", str(tmp_path))
+    assert not opencode_run.this_turn(data, SESSION, "/elsewhere")
+    assert not opencode_run.this_turn({"info": {"id": SESSION}}, SESSION, str(tmp_path))
+    assert not opencode_run.this_turn([], SESSION, str(tmp_path))
+    with pytest.raises(opencode_run.SessionInvalid):
+        opencode_run.export(config, "ses_unknown", cwd=str(tmp_path), env=env, cancel=threading.Event())
+
+
+def test_export_after_a_cancel_is_bounded_to_five_seconds(tmp_path, monkeypatch):
+    seen = {}
+
+    def run(argv, cwd, env, limits, cancel, started, **kw):
+        seen.update(seconds=limits.seconds, cancelled=cancel.is_set())
+        return opencode_run.Exit(State.COMPLETED, 0, b"{}", b"")
+
+    monkeypatch.setattr(opencode_run.process, "run", run)
+    cancel = threading.Event()
+    cancel.set()
+    opencode_run.export(fake(tmp_path), SESSION, cwd=str(tmp_path), env={}, cancel=cancel)
+    assert seen == {"seconds": 5, "cancelled": False}
+    opencode_run.export(fake(tmp_path), SESSION, cwd=str(tmp_path), env={}, cancel=threading.Event())
+    assert seen == {"seconds": opencode_run.EXPORT_SECONDS, "cancelled": False}
+
+
+def test_foreign_models_lists_every_assistant_message_outside_the_allowed_models():
+    data = json.loads(EXPORT.read_text())
+    local = ["bifrost/local-coder"]
+    assert opencode_run.foreign_models(data, local) == []
+    data["messages"][1]["model"] = {"id": "big", "providerID": "cloud", "variant": "default"}
+    assert data["info"]["model"]["id"] == "local-coder" and data["messages"][-1]["type"] == "idle"
+    assert opencode_run.foreign_models(data, local) == ["cloud/big"]
+    data["messages"][2]["model"] = {"id": "big", "providerID": "cloud"}
+    data["messages"].append({"type": "assistant", "model": {"id": "x"}})
+    data["messages"].append({"type": "user", "model": {"id": "y", "providerID": "z"}})
+    assert opencode_run.foreign_models(data, local) == ["cloud/big", "unknown"]
+    assert opencode_run.foreign_models({"messages": "x"}, local) == []
+
+
+def test_foreign_models_checks_a_compaction_that_names_a_model():
+    data = json.loads(EXPORT.read_text())
+    local = ["bifrost/local-coder"]
+    data["messages"].insert(2, {"type": "compaction", "status": "failed", "reason": "auto"})  # no model: ignored
+    assert opencode_run.foreign_models(data, local) == []
+    data["messages"].insert(2, {"type": "compaction", "status": "completed",
+                                "model": {"id": "big", "providerID": "cloud"}})
+    assert opencode_run.foreign_models(data, local) == ["cloud/big"]

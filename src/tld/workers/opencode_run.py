@@ -13,6 +13,7 @@ from tld.workers.repository import Blocked
 ENVIRONMENT = ("HOME", "PATH", "LANG", "LC_ALL", "TMPDIR",
                "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME")
 EXPORT_SECONDS = 60
+MODEL_LABEL = re.compile(r"[A-Za-z0-9._:@+-]{1,64}/[A-Za-z0-9._:@+/-]{1,96}")
 SESSION_ID = re.compile(r"ses_[A-Za-z0-9]{1,64}")
 
 
@@ -93,12 +94,18 @@ def _finished(last) -> bool:
     return bool(last) and last.get("type") == "step_finish" and isinstance(part, dict) and part.get("reason") == "stop"
 
 
-def confirm(config, session, *, cwd, env):
+CANCEL_EXPORT_SECONDS = 5
+
+
+def export(config, session, *, cwd, env, cancel, seconds=EXPORT_SECONDS) -> dict:
+    """The server's export of one session as a dict. After a cancel it is bounded to 5 s and no longer cancellable."""
     invalid = SessionInvalid("the server did not confirm the session")
+    if cancel.is_set():
+        cancel, seconds = threading.Event(), min(seconds, CANCEL_EXPORT_SECONDS)
     try:
         done = process.run([str(config.executable), "session", "export", session, "--server", config.server],
-                           cwd, env, Limits(seconds=EXPORT_SECONDS, log_bytes=config.output_bytes),
-                           threading.Event(), lambda: None)
+                           cwd, env, Limits(seconds=seconds, log_bytes=config.output_bytes),
+                           cancel, lambda: None)
     except (OSError, subprocess.SubprocessError, ValueError):
         raise invalid from None
     if done.state != State.COMPLETED or done.code != 0:
@@ -107,14 +114,63 @@ def confirm(config, session, *, cwd, env):
         data = json.loads(done.stdout)
     except (ValueError, RecursionError):
         raise invalid from None
+    if not isinstance(data, dict):
+        raise invalid
+    return data
+
+
+def this_turn(data, session, cwd) -> bool:
+    """An export is this turn's only when its session id is `session` and its directory is the worktree `cwd`."""
     info = data.get("info") if isinstance(data, dict) else None
     if not isinstance(info, dict) or info.get("id") != session:
-        raise invalid
-    if info.get("outcome") != "succeeded":  # the captured export of a completed turn reads `succeeded`
-        raise invalid
+        return False
     location = info.get("location")
     directory = location.get("directory") if isinstance(location, dict) else None
-    if not isinstance(directory, str) or os.path.realpath(directory) != os.path.realpath(cwd):
+    return isinstance(directory, str) and bool(directory) and os.path.realpath(directory) == os.path.realpath(cwd)
+
+
+def foreign_models(data, allowed) -> list[str]:
+    """Every assistant message model outside `allowed` (`provider/id`), in order and without repeats.
+
+    A model the message does not name properly is listed as `unknown`: it is not shown to be local."""
+    messages = data.get("messages") if isinstance(data, dict) else None
+    info = data.get("info") if isinstance(data, dict) else None
+    models = [info.get("model")] if isinstance(info, dict) and info.get("model") is not None else []
+    # a compaction sends the history to a model of its own: a completed one that names a model is checked too
+    models += [message.get("model") for message in messages if isinstance(message, dict)
+               and (message.get("type") == "assistant"
+                    or message.get("type") == "compaction" and message.get("model") is not None)
+               ] if isinstance(messages, list) else []
+    found = []
+    for model in models:
+        provider, name = (model.get("providerID"), model.get("id")) if isinstance(model, dict) else (None, None)
+        label = f"{provider}/{name}"
+        if not (isinstance(provider, str) and isinstance(name, str) and MODEL_LABEL.fullmatch(label)):
+            label = "unknown"
+        if label not in allowed and label not in found and len(found) < 8:
+            found.append(label)
+    return found
+
+
+def shows_models(data) -> bool:
+    """The export holds a list of messages, all objects, with at least one assistant message: models can be read."""
+    messages = data.get("messages") if isinstance(data, dict) else None
+    return (isinstance(messages, list) and all(isinstance(m, dict) for m in messages)
+            and any(m.get("type") == "assistant" for m in messages))
+
+
+def settled_data(data, session, cwd) -> bool:
+    """The export of this turn shows a finished turn: outcome `succeeded`."""
+    info = data.get("info") if isinstance(data, dict) else None
+    return this_turn(data, session, cwd) and isinstance(info, dict) and info.get("outcome") == "succeeded"
+
+
+def confirm(config, session, *, cwd, env, data=None):
+    """Raise SessionInvalid unless the server shows this turn's session finished. `data` is an export already read."""
+    invalid = SessionInvalid("the server did not confirm the session")
+    if data is None:
+        data = export(config, session, cwd=cwd, env=env, cancel=threading.Event())
+    if not settled_data(data, session, cwd):  # the captured export of a completed turn reads `succeeded`
         raise invalid
 
 

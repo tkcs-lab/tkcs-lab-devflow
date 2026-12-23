@@ -26,14 +26,15 @@ from tld.implementation import git as local_git
 from tld.implementation.controller import HumanRequired, Implementation
 from tld.implementation.ledger import Ledger
 from tld.workers import native_config
-from tld.workers.local import Kind, Lifecycle, Result, RoleGate, Verification
+from tld.workers.local import Job, Kind, Lifecycle, Result, Role, RoleGate, Verification
 from tld.workers.process import Exit, State
-from tld.workers.repository import Blocked, Change, File, Repository, materialize
+from tld.workers.repository import Blocked, Change, File, NeedsHuman, Repository, materialize
 
 REF = f"refs/heads/{BRANCH}"
 FINDING = {"phase": "example", "path": "hello.txt", "detail": "line 1: fix the example", "blocking": True}
 LEGACY_ABSENT = {"runtime", "native", "orphan_sessions", "resumes", "worktrees", "session", "worktree", "outcome",
-                 "unexpected", "label", "title", "interrupted"}
+                 "unexpected", "label", "title", "interrupted", "identity"}
+FOREIGN = "native session: the turn used a model outside local_models (cloud/big; {session})"
 REFUSED_STOP = "this run stopped for a human decision: it is not resumed"
 
 
@@ -74,6 +75,7 @@ class FakeWorkers:
         self.script, self.reviews, self.interrupts = {}, [], set()
         self.calls, self.ordinals, self.starts = Counter(), Counter(), []
         self.on_start, self.unexpected, self.review_calls = None, (), 0
+        self.review_foreign, self.role_foreign = False, False
 
     # -- journal ------------------------------------------------------------------------------
 
@@ -129,14 +131,16 @@ class FakeWorkers:
             raise KeyboardInterrupt
         failures = {"output_limit": (State.FAILED, "output_limit", session),
                     "fail": (State.FAILED, "failed", session), "cancelled": (State.CANCELLED, "cancelled", session),
-                    "timeout": (State.TIMED_OUT, "timed_out", None), "stalled": (State.TIMED_OUT, "stalled", session)}
+                    "timeout": (State.TIMED_OUT, "timed_out", None), "stalled": (State.TIMED_OUT, "stalled", session),
+                    "foreign": (State.FAILED, "rejected_capability", session)}
         if session and action != "timeout":
             self.log("session", label, n, job.base, session=session)
         if action in failures:
             state, outcome, found = failures[action]
             self.log("turn.end", label, n, job.base, session=found, outcome=outcome)
+            stop = FOREIGN.format(session=found) if action == "foreign" else ""
             return Result(job, (Lifecycle(handle.worker, state),), Exit(state, reason=f"the worker {outcome}"),
-                          session=found, workspace=str(path), outcome=outcome)
+                          session=found, workspace=str(path), outcome=outcome, stop=stop, identity="unverified")
         name = sorted(job.paths)[0]
         content = {"bad": b"bad\n", "other": b"other\n"}.get(action, f"after {n}\n".encode())
         (path / name).write_bytes(content)
@@ -146,7 +150,7 @@ class FakeWorkers:
         self.log("turn.end", label, n, job.base, session=session, outcome="completed")
         return Result(job, (Lifecycle(handle.worker, State.COMPLETED),), Exit(State.COMPLETED), report,
                       commit=commit, session=session, workspace=str(path), unexpected=tuple(self.unexpected),
-                      outcome="completed")
+                      outcome="completed", identity="verified")
 
     # -- verification, roles and the final review -------------------------------------------------
 
@@ -173,6 +177,12 @@ class FakeWorkers:
         return self._check(gate, commit, rows)
 
     def required_roles(self, cards, point, commit, *, against=None, scopes=None, context="", read_paths=frozenset()):
+        if self.role_foreign:
+            job = Job(Kind.ROLE, commit, "Role", "standard", role=Role("code-reviewer", point, "review"))
+            bad = Result(job, (Lifecycle("role", State.FAILED),), Exit(State.FAILED, reason="rejected_capability"),
+                         session="ses-role-1", outcome="rejected_capability", stop=FOREIGN.format(session="ses-role-1"),
+                         identity="unverified")
+            return RoleGate(False, None, (bad,), ("required role code-reviewer: rejected_capability",))
         return RoleGate(True, commit, (), ())
 
     def offline_command(self, tree, argv):
@@ -192,9 +202,13 @@ class FakeWorkers:
         if action == "kill":
             raise KeyboardInterrupt
         self.log("turn.end", "review", 1, job.base, session=session, outcome="completed", **common)
+        if self.review_foreign:
+            return Result(job, (Lifecycle("review", State.FAILED),), Exit(State.FAILED, reason="rejected_capability"),
+                          session=session, outcome="rejected_capability", stop=FOREIGN.format(session=session),
+                          identity="unverified")
         report = json.dumps({"verdict": "changes" if action else "approve", "findings": action})
         return Result(job, (Lifecycle("review", State.COMPLETED),), Exit(State.COMPLETED), report, session=session,
-                      outcome="completed")
+                      outcome="completed", identity="verified")
 
 
 class Env:
@@ -920,4 +934,53 @@ def test_resume_gates_a_turn_whose_client_died_or_gave_no_session(env, outcome):
     env.workers.log("turn.end", "example-1", 1, base, session="ses-side", outcome=outcome)
     env.deny = {RECOVERY}
     with pytest.raises(HumanRequired, match=f"ses-side .* outcome {outcome}"):
+        env.run(resume=True)
+
+
+# -- Scenario: Foreign model (plan 150, section 3.3) ----------------------------------------------------------
+
+
+def test_records_hold_identity_and_a_legacy_ledger_has_none(env):
+    env.run()
+    for row in env.ledger()["phases"].values():
+        assert row["attempts"][0]["identity"] == row["attempts"][0]["implementation"]["identity"] == "verified"
+    assert env.ledger()["final"][0]["review"]["identity"] == "verified"
+
+
+def test_foreign_model_in_a_phase_turn_stops_for_a_human_without_a_retry(env):
+    env.workers.script["example"] = ["foreign", "ok"]
+    with pytest.raises(NeedsHuman, match=r"outside local_models \(cloud/big; ses-example-1\)"):
+        env.run()
+    attempts = env.attempts("example")
+    assert len(attempts) == 1 and attempts[0]["outcome"] == "rejected_capability" and "result" not in attempts[0]
+    assert attempts[0]["identity"] == "unverified" and attempts[0]["stop"] == FOREIGN.format(session="ses-example-1")
+    assert env.ledger()["state"] != "verified"
+    assert [job.label for job in env.workers.starts if job.label.startswith("example")] == ["example-1"]
+
+
+def test_foreign_model_in_a_required_role_stops_for_a_human(env):
+    env.workers.role_foreign = True
+    with pytest.raises(NeedsHuman, match=r"outside local_models \(cloud/big; ses-role-1\)"):
+        env.run()
+    results = env.attempts("example")[0]["implement_phase"]["results"]
+    assert results[0]["identity"] == "unverified" and results[0]["outcome"] == "rejected_capability"
+
+
+def test_foreign_model_in_the_final_review_stops_for_a_human(env):
+    env.workers.review_foreign = True
+    with pytest.raises(NeedsHuman, match=r"outside local_models \(cloud/big; ses-review-1\)"):
+        env.run()
+    review = env.ledger()["final"][0]["review"]
+    assert review["identity"] == "unverified" and review["outcome"] == "rejected_capability"
+    assert "findings" not in env.ledger()["final"][0]
+
+
+def test_resume_refuses_a_recorded_foreign_model_stop(env):
+    env.workers.script["example"] = ["foreign"]
+    with pytest.raises(NeedsHuman):
+        env.run()
+    data = env.ledger()
+    data["state"], data["interrupted"] = "blocked", True  # as if the controller was interrupted after the turn
+    env.ledger_file.write_text(json.dumps(data))
+    with pytest.raises(Blocked, match="recorded a stop for a human"):
         env.run(resume=True)

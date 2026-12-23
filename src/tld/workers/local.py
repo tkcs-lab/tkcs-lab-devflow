@@ -126,6 +126,7 @@ class Result:
     unexpected: tuple = ()
     outcome: str = ""
     stop: str = ""
+    identity: str = ""  # native only: `verified` or `unverified`; empty on the legacy route
 
 
 @dataclass(frozen=True)

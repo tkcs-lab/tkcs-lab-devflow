@@ -82,7 +82,8 @@ def result_record(result, native=False):
               "base": result.job.base, "result": result.commit, "exit": exit_record(result.exit),
               "report": _safe(result.report), "role": result.job.role.name if result.job.role else None}
     if native:
-        record.update(session=result.session, worktree=result.workspace, outcome=result.outcome)
+        record.update(session=result.session, worktree=result.workspace, outcome=result.outcome,
+                      identity=result.identity, stop=_safe(result.stop))
     return record
 
 
@@ -290,6 +291,9 @@ class Implementation:
             raise Blocked(unstarted)
         if sum(1 for entry in data["final"] if entry.get("findings")) >= 2:
             raise Blocked("findings remain after the single scoped final review repair")
+        if self._stopped(data):
+            raise Blocked("a native turn recorded a stop for a human (a model outside local_models or another "
+                          "stop): the run is not resumed")
         inventory = self._inventory()
         ref = self.repo.git("rev-parse", "--verify", self.ref).decode().strip()
         head, moved = data["head"], "the feature ref moved since the interrupted run"
@@ -404,6 +408,17 @@ class Implementation:
             rows.extend({"path": str(child), "inventory": "unrecorded"} for child in sorted(root.iterdir())
                         if os.path.realpath(child) not in named)
         return rows
+
+    def _stopped(self, data):
+        """A recorded stop for a human, or a journaled `rejected_capability` turn: a resume never discards it."""
+        def walk(value):
+            if isinstance(value, dict):
+                return bool(value.get("stop")) or any(walk(item) for item in value.values())
+            return isinstance(value, list) and any(walk(item) for item in value)
+        if walk(data.get("phases", {})) or walk(data.get("final", [])):
+            return True
+        return any(row["event"] == "turn.end" and row.get("outcome") == "rejected_capability"
+                   for row in native_config.read(self._journal_path()))
 
     def _resume(self, parallelism, plan=None):
         plan = plan or self._resume_plan()
@@ -547,6 +562,7 @@ class Implementation:
         attempt["implementation"] = result_record(result, native)
         if native:
             attempt.update(session=result.session, worktree=result.workspace, outcome=result.outcome,
+                           identity=result.identity,
                            unexpected=[dict(row) for row in result.unexpected])
             for row in self.ledger.data["worktrees"]:
                 if row.get("phase") == phase.id and row.get("attempt") == attempt["number"]:
@@ -611,6 +627,8 @@ class Implementation:
                     self._retain(phase, entry, row.commit)
                     commit = row.commit
         self.ledger.save()
+        if stop := next((row.stop for row in roles.results if row.stop), ""):
+            raise NeedsHuman(stop)
         if not roles.passed or roles.commit != commit:
             raise Blocked(f"required roles did not clear {point}")
         if any("protected-change:" in row.report.lower() for row in roles.results):
@@ -755,6 +773,8 @@ class Implementation:
                  "worker_deviations": worker_deviations}, self.toolkit))
             entry["review"] = result_record(result, self.native is not None)
             self.ledger.save()
+            if result.stop:
+                raise NeedsHuman(result.stop)
             if result.exit.state != State.COMPLETED:
                 raise Blocked("the complete integrated diff did not receive a valid final review")
             findings = finish.review_findings(result.report)
