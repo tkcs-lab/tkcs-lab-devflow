@@ -41,7 +41,8 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p8-enforce-budgets
 
-- pending
+- worker: a p6 test that asserted enforce mode only records was replaced, because enforcement now exists
+- review: left for the final review: events still in the pipe after a rule stop are not read, so a forbidden call right behind it can be typed no_progress; a crashed open turn can be charged from a snapshot up to 30 seconds old; cancelled can overwrite rejected_capability in a small window
 
 ## p9-phase-brief
 
