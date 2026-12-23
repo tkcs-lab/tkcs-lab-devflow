@@ -361,7 +361,7 @@ class NativeController(Controller):
         at.session = self._lenient(outcome.stdout)
         if at.session:
             self._log(job, "session", session=at.session)
-            rejected = self._identify(run, at, outcome, cwd, env)
+            rejected = self._identify(run, at, outcome, cwd, env, job)
             if rejected is not None:
                 return rejected
         if at.watch_stop == progress.CAPABILITY_VIOLATION:
@@ -391,7 +391,7 @@ class NativeController(Controller):
         if at.session is None:
             at.session = decoded.session
             self._log(job, "session", session=at.session)
-            rejected = self._identify(run, at, outcome, cwd, env)
+            rejected = self._identify(run, at, outcome, cwd, env, job)
             if rejected is not None:
                 return rejected
         if not decoded.complete:
@@ -447,7 +447,7 @@ class NativeController(Controller):
         rule = (at.monitor.report()["stop_rule"] if at.monitor else "") or at.typed
         return replace(outcome, state=State.FAILED, reason=f"native supervision: rule {rule} stopped the turn ({at.typed})")
 
-    def _identify(self, run, at, outcome, cwd, env):
+    def _identify(self, run, at, outcome, cwd, env, job):
         """Export the session after the turn and check which model answered (plan 150, section 3.3).
 
         Identity is `verified` only when the export is this turn's and every assistant message names a local model.
@@ -469,6 +469,10 @@ class NativeController(Controller):
         if outcome.state == State.COMPLETED and not run.cancel.is_set():
             at.typed = "rejected_capability"
             return replace(outcome, state=State.FAILED, reason=at.stop)
+        try:  # the turn ends some other way: the stop must outlive a crash before the ledger holds it (`_stopped`)
+            self._log(job, "supervision", session=at.session, phase="rule", outcome="capability")
+        except Blocked:
+            pass
         return None
 
     def _proposal(self, job, at, path, state_before, refs_before):

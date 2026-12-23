@@ -39,6 +39,8 @@ if sys.argv[1] == "session":
     export["info"]["location"]["directory"] = os.getcwd()
     if os.path.exists(os.path.join(HERE, "unsettled")):  # the export never shows an idle message
         export["messages"] = export["messages"][:-1]
+    if os.path.exists(os.path.join(HERE, "foreign")):  # a middle assistant message answered by another model
+        export["messages"][1]["model"] = {"id": "big", "providerID": "cloud", "variant": "default"}
     json.dump(export, sys.stdout)
     sys.exit(0)
 script = json.load(open(os.path.join(HERE, "script.json")))
@@ -613,3 +615,14 @@ def test_a_capability_violation_that_is_not_shown_finished_becomes_unsettled_and
     assert snapshot["settled"] is False and snapshot["violation"]["tool"] == "webfetch" and snapshot["would_stop"]
     assert [row["outcome"] for row in env.journal() if row["event"] == "turn.end"] == ["unsettled"]
     assert ("supervision", "capability") in [(row["event"], row.get("outcome")) for row in env.journal()]
+
+
+def test_a_foreign_model_stop_survives_a_rule_stop_in_the_journal(env):
+    """A turn typed by a rule keeps the foreign-model stop durable: a resume after a crash refuses it."""
+    from tld.implementation.controller import Implementation
+    (env.tmp / "foreign").write_text("1")
+    env.script(SLOW, edit=False)
+    result = env.run(supervision=WINDOW)
+    assert result.outcome == "no_progress" and "outside local_models" in result.stop
+    fake = SimpleNamespace(_journal_path=lambda: env.state / "native-journal.jsonl")
+    assert Implementation._stopped(fake, {"phases": {}, "final": []}) is True

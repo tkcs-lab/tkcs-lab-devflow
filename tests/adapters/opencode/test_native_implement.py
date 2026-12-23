@@ -125,7 +125,7 @@ class FakeWorkers:
             directory.mkdir(exist_ok=True)
             own = self.usage[label]
             if not isinstance(own, str):  # a string is the raw, possibly broken, content of the file
-                own = json.dumps({"v": 1, "label": label,
+                own = json.dumps({"v": 1, "label": label, "stage": "end",
                                   "own": {"requests": 0, "seconds": 0, "output_tokens": 0, **own}})
             (directory / f"{label}.json").write_text(own)
         if action == "kill":
@@ -1199,3 +1199,14 @@ def test_resume_refuses_changed_supervision_limits(env):
     assert env.snapshot() == before
     env.run(resume=True)  # the same limits resume
     assert env.ledger()["state"] == "verified"
+
+
+def test_a_snapshot_that_is_not_the_end_one_of_an_ended_turn_is_an_unknown_usage(env):
+    """The start write worked and a later one failed: the figures are stale, so the usage is unknown."""
+    supervised(env, phase_max_requests=100)
+    env.workers.script["example"] = ["bad"]
+    env.workers.usage = {"example-1": json.dumps({"v": 1, "label": "example-1", "stage": "start", "own": {
+        "requests": 0, "seconds": 0, "output_tokens": 0}})}
+    with pytest.raises(NeedsHuman, match=r"the usage of example-1 is unknown"):
+        env.run()
+    assert len(example_jobs(env)) == 1

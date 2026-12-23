@@ -551,8 +551,9 @@ class Implementation:
         self.ledger.save()
         return codes
 
-    def _turn_usage(self, label):
-        """What one turn used, from its last supervision snapshot: `None` when it is missing or unreadable."""
+    def _turn_usage(self, label, ended=False):
+        """What one turn used, from its last supervision snapshot: `None` when it is missing or unreadable, or when the
+        turn ended and its snapshot is not the one written at the end (a later write failed: the figures are stale)."""
         path = self.ledger.path.parent / "supervision" / f"{label}.json"
         try:
             fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
@@ -561,7 +562,7 @@ class Implementation:
                     return None
                 record = json.loads(handle.read(1024 * 1024).decode("utf-8"))
             own = record["own"]
-            if record["label"] != label or record["v"] != 1:
+            if record["label"] != label or record["v"] != 1 or (ended and record["stage"] != "end"):
                 return None
             found = {key: own[key] for key in BUDGET_KEYS}
         except (OSError, ValueError, KeyError, TypeError):
@@ -578,13 +579,15 @@ class Implementation:
         caps = {key: found.get(f"phase_max_{key}") for key in BUDGET_KEYS}
         if found.get("mode") != "enforce" or all(cap is None for cap in caps.values()):
             return ()
-        started = {row["task"] for row in native_config.read(self._journal_path()) if row["event"] == "turn.start"}
+        rows = native_config.read(self._journal_path())
+        started = {row["task"] for row in rows if row["event"] == "turn.start"}
+        ended = {row["task"] for row in rows if row["event"] == "turn.end"}
         used = dict.fromkeys(BUDGET_KEYS, 0)
         for attempt in self.ledger.data["phases"][phase.id]["attempts"]:
             label = attempt.get("label")
             if not label or label not in started:
                 continue  # no turn started: nothing was used
-            turn = self._turn_usage(label)
+            turn = self._turn_usage(label, label in ended)
             if turn is None:
                 raise NeedsHuman(f"native budget: the usage of {label} is unknown (no readable supervision snapshot "
                                  f"of a started turn): phase {phase.id} needs a human decision")
@@ -690,6 +693,7 @@ class Implementation:
             for phase in wave:  # before any worker of the wave holds a slot
                 if phase.edits:
                     self._baseline(phase, base)
+                    self._budget(phase)  # a phase with nothing left stops the wave before any turn starts
             running = [(phase, *self._start(phase, self._phase_task(phase, ""), base)) for phase in wave]
             for phase, attempt, handle in running:
                 self._collect(phase, attempt, handle)
