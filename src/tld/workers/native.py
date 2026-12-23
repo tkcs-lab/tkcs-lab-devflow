@@ -14,6 +14,7 @@ from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 
+from tld.guard import secret_scan
 from tld.plan import local as plan
 from tld.roles import dispatch
 from tld.workers import native_config, opencode_run, process, verify_seed
@@ -136,8 +137,12 @@ class NativeController(Controller):
                     self._log(job, "worktree", outcome="failed")
                     raise
                 self._log(job, "worktree", outcome="provisioned", worktree=str(cwd))
-                prompt = f"Run git rev-parse HEAD first and stop if it is not {job.base}.\n" + prompt
                 state_before, refs_before = self.workspace.shared_state(cwd), self.workspace.refs()
+                done = self._prepare_worktree(run, cwd)
+                if done is not None:
+                    at.typed = "cancelled"
+                    return done
+                prompt = f"Run git rev-parse HEAD first and stop if it is not {job.base}.\n" + prompt
             else:
                 scratch = stack.enter_context(tempfile.TemporaryDirectory(prefix="tld-worker-"))
                 cwd = Path(scratch) / "project"
@@ -284,6 +289,71 @@ class NativeController(Controller):
         return process.run(list(argv), tree, env, limits, run.cancel, lambda: None)
 
 
+    @staticmethod
+    def _tail(done, script, output=True):
+        """The failure of a preparation script as one printable line; output that may hold a credential is withheld."""
+        withheld = "output withheld: it may hold a credential"
+        if not output:
+            # a worktree preparation never shows script output: only the exit
+            code = f"exit {done.code}" if done.code is not None else (done.reason or done.state.value)
+            return f"verification environment: {script} failed: {code if plan.safe_text(code) else withheld}"
+        raw = done.stderr.decode("utf-8", "replace")
+        if len(done.stderr) > 16384 or done.reason == process.OUTPUT_LIMIT or done.state == State.TIMED_OUT:
+            # cut by the supervisor or too long to scan: the end may be a fragment of a credential
+            tail = done.reason or done.state.value
+            if not plan.safe_text(tail):
+                tail = withheld
+            return f"verification environment: {script} failed: {tail}"
+        plain = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", raw)
+        spaced = "".join(c if c.isprintable() or c == "\n" else " " for c in plain)
+        joined = "".join(c for c in plain if c.isprintable())
+        variants = (raw, spaced, joined, spaced.replace("\n", ""), re.sub(r"\s+", "", joined))
+        if any(secret_scan.scan_text(text, skip_marked=False) for text in variants):
+            tail = withheld
+        else:
+            tail = " ".join(spaced.split())[-500:].strip() or done.reason or done.state.value
+            if not plan.safe_text(tail):
+                tail = withheld
+        return f"verification environment: {script} failed: {tail}"
+
+    @staticmethod
+    def _seed_env(seed):
+        return {"TLD_VERIFY_SEED": str(seed), "TLD_CACHE_DIR": str(seed / "cache"), "PIP_NO_INDEX": "1",
+                "PIP_FIND_LINKS": str(seed / "wheels"), "GIT_ALLOW_PROTOCOL": "file"}
+
+    def _prepare_worktree(self, run, tree):
+        """With a seed: verify and copy it to a controller directory, then run `bin/prepare-env` in the worktree.
+
+        `prepare-repo` never runs here. A failure raises NeedsHuman; a cancelled preparation returns its exit.
+        """
+        config = self.config
+        if config.verify_seed is None:
+            return None
+        try:
+            return self._prepare_in(run, tree, config)
+        except OSError as error:  # cleanup of the seed copy failed: never an automatic retry
+            raise NeedsHuman(f"verification environment: prepare-env cleanup failed: {error.strerror or error}") from error
+
+    def _prepare_in(self, run, tree, config):
+        with tempfile.TemporaryDirectory(prefix="tld-worktree-seed-") as scratch:
+            home = Path(scratch)
+            seed = home / "seed"
+            try:
+                verify_seed.copy(config.verify_seed, seed, config.verify_seed_sha256)
+            except NeedsHuman:
+                raise
+            except (Blocked, OSError, ValueError) as error:
+                raise NeedsHuman(f"verify seed: {error}") from error
+            try:
+                done = self._offline(tree, home, [str(seed / "bin" / "prepare-env")], run, self._seed_env(seed))
+            except OSError as error:
+                raise NeedsHuman(f"verification environment: prepare-env failed: {error.strerror or error}") from error
+            if done.state == State.CANCELLED:
+                return done
+            if done.state != State.COMPLETED:
+                raise NeedsHuman(self._tail(done, "prepare-env", output=False))
+        return None
+
     def _check(self, tree, home, argv, run):
         """With a seed: its own copy, `prepare-repo`, `prepare-env`, then the command. Preparation never counts as a check."""
         config = self.config
@@ -296,8 +366,7 @@ class NativeController(Controller):
             raise
         except (Blocked, OSError, ValueError) as error:
             raise NeedsHuman(f"verify seed: {error}") from error
-        extra = {"TLD_VERIFY_SEED": str(seed), "TLD_CACHE_DIR": str(seed / "cache"), "PIP_NO_INDEX": "1",
-                 "PIP_FIND_LINKS": str(seed / "wheels"), "GIT_ALLOW_PROTOCOL": "file"}
+        extra = self._seed_env(seed)
         for script in ("prepare-repo", "prepare-env"):
             try:
                 done = self._offline(tree, home, [str(seed / "bin" / script)], run, extra)
@@ -306,9 +375,7 @@ class NativeController(Controller):
             if done.state == State.CANCELLED:
                 return done
             if done.state != State.COMPLETED:
-                tail = " ".join(done.stderr.decode("utf-8", "replace")[-500:].split())
-                tail = "".join(c for c in tail if c.isprintable()) or done.reason or done.state.value
-                raise NeedsHuman(f"verification environment: {script} failed: {tail}")
+                raise NeedsHuman(self._tail(done, script))
         # a preparation script cannot leave the exit marker that `expect_exit` reads
         try:
             (home / "exit-code").unlink(missing_ok=True)
