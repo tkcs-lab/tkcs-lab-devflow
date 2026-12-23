@@ -21,7 +21,8 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p5-progress-core
 
-- pending
+- worker: the monitor also treats patch, apply_patch and multiedit as write tools, folds tool name case, and counts writes without a path field as unchecked_writes; section 3.6 names only edit and write
+- review: the worker did not finish the full test suite; the orchestrator ran it on the merge: 9609 passed, 16 skipped
 
 ## p6-observe
 
