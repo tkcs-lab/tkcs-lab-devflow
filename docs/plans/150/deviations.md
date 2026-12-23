@@ -10,7 +10,8 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p2-seed-tooling
 
-- pending
+- worker: beyond the plan text after security review: prepare-env needs a fresh .venv and accepts only plain ASCII requirement lines, and check refuses a profile without verify commands
+- review: the last commit eaee311 came after the last security-reviewer run and the role was not rerun; the orchestrator read that diff; the worker had no clean full suite run, the orchestrator ran it on the merge: 9678 passed, 16 skipped
 
 ## p3-worktree-env
 
