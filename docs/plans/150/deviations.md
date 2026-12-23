@@ -5,7 +5,8 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p1-verify-seed
 
-- pending
+- review: a preparation script that changes a tracked file fails the check as verification changed its inputs, not as a stop for a human; four security findings are left for later phases or the final review
+- retry: sent back once to add the missing test that a failed or timed-out preparation is never retried
 
 ## p2-seed-tooling
 
