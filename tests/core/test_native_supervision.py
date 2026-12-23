@@ -273,15 +273,136 @@ def test_record_mode_names_every_rule_and_checkpoint_that_fired(env):
     assert not env.snapshot(result.job.label)["would_stop"]
 
 
-def test_this_phase_records_in_enforce_mode_too_and_only_a_capability_violation_stops(env):
-    """Enforcement belongs to a later phase: a configured `enforce` is kept in the snapshot, the monitor records."""
+def test_record_mode_still_stops_only_for_a_capability_violation(env):
+    """In `record` mode a configured limit is only recorded, and a forbidden action still stops the turn."""
     env.script([tool("read", filePath="a.txt", output="x", ident=str(n)) for n in range(4)])
-    result = env.run(supervision={"mode": "enforce", "repeat_reads": 1})  # the loader's version rule is not involved
+    result = env.run(supervision={"mode": "record", "repeat_reads": 1})
     assert result.outcome == "completed" and result.commit
     snapshot = env.snapshot(result.job.label)
-    assert snapshot["would_stop"] and snapshot["mode"] == "record" and snapshot["configured_mode"] == "enforce"
+    assert snapshot["would_stop"] and snapshot["mode"] == "record" and snapshot["configured_mode"] == "record"
     env.script([tool("read", filePath="a.txt", output="x")], late=[tool("webfetch", ident="2")], oneshot=True)
-    violation(env.run(supervision={"mode": "enforce", "repeat_reads": 1}))
+    violation(env.run(supervision={"mode": "record", "repeat_reads": 1}))
+
+
+# -- enforce mode (plan 150, section 3.6) -------------------------------------------------------------------------
+
+STEP = {"type": "step_finish", "part": {"reason": "tool-calls", "tokens": {"input": 10, "output": 5,
+                                                                          "cache": {"read": 0}}}}
+WINDOW = {"mode": "enforce", "no_progress_requests": 2, "no_progress_seconds": 0}
+SLOW = [STEP, STEP, shell("true")]  # three requests with the fixture's last step, one completed call between
+
+
+def stopped(result, outcome, rule):
+    """A turn stopped by a rule of `enforce` mode: typed, no proposal, and nothing to ask a human."""
+    assert result.outcome == outcome and result.exit.state.value == "failed"
+    assert result.commit is None and result.changes == () and result.report == ""
+    assert result.stop == "" and result.settled is True  # the server showed it finished: one retry is allowed
+    assert result.exit.reason == f"native supervision: rule {rule} stopped the turn ({outcome})"
+
+
+def test_a_nonproductive_worker_is_stopped_and_a_productive_slow_one_is_not(env):
+    """The same events and limits: only the digests of the edit paths differ."""
+    env.script(SLOW, edit=False)
+    result = env.run(supervision=WINDOW)
+    stopped(result, "no_progress", "no_progress")
+    snapshot = env.snapshot(result.job.label)
+    assert snapshot["mode"] == "enforce" and snapshot["stop"] == "no_progress" and snapshot["stop_rule"] == "no_progress"
+    assert snapshot["measures"] == {"discovery": 0, "modification": 0, "verified": 0} and snapshot["outcome"] == "no_progress"
+    assert snapshot["limits"]["no_progress_requests"] == 2  # the counters and the limits are recorded
+    assert snapshot["fired"][0]["requests"] == 3 and snapshot["would_stop"]
+    assert ("supervision", "no_progress") in [(r["event"], r["outcome"]) for r in env.journal() if r["phase"] == "rule"]
+    assert [r["outcome"] for r in env.journal() if r["event"] == "turn.end"] == ["no_progress"]
+    env.script(SLOW, edit=True)
+    result = env.run(supervision=WINDOW)
+    assert result.outcome == "completed" and result.commit and result.stop == ""
+    snapshot = env.snapshot(result.job.label)
+    assert snapshot["measures"]["modification"] == 1 and not snapshot["would_stop"] and snapshot["stop"] == ""
+
+
+def test_a_read_loop_is_stopped(env):
+    env.script([tool("read", filePath="pkg/x.txt", output="x", ident=str(n)) for n in range(4)])
+    result = env.run(supervision={"mode": "enforce", "repeat_reads": 2})
+    stopped(result, "no_progress", "repeated_read")
+    assert env.snapshot(result.job.label)["rule"] == "repeated_read"
+
+
+def test_a_repeated_failure_is_stopped_across_edits(env):
+    """Three runs of one failing command, with a file edit before them: the edit does not reset the failure count."""
+    env.script([shell("pytest -q", exit=1)] * 3)
+    result = env.run(supervision={"mode": "enforce", "repeat_failures": 2})
+    stopped(result, "no_progress", "repeated_failure")
+    snapshot = env.snapshot(result.job.label)
+    assert snapshot["measures"]["modification"] == 1  # the edit was progress, and did not hide the repetition
+    assert snapshot["rule"] == "repeated_failure"
+
+
+def test_a_phase_budget_stops_the_turn_with_limit_exceeded(env):
+    env.script([STEP])
+    result = env.run(supervision={"mode": "enforce", "phase_max_requests": 1})
+    stopped(result, "limit_exceeded", "phase_max_requests")
+    assert env.snapshot(result.job.label)["usage"]["requests"] == 2
+
+
+def test_the_budget_of_earlier_attempts_is_added_to_this_turn(env):
+    """`Job.used` goes to the monitor: the turn stops when earlier use plus its own crosses the budget."""
+    env.script([STEP])  # two requests with the fixture's last step
+    result = env.run(used=(("requests", 2),), supervision={"mode": "enforce", "phase_max_requests": 3})
+    stopped(result, "limit_exceeded", "phase_max_requests")  # 2 earlier + 2 > 3
+    snapshot = env.snapshot(result.job.label)
+    assert snapshot["used"]["requests"] == 2 and snapshot["usage"]["requests"] == 4
+    assert snapshot["own"]["requests"] == 2  # what the next attempt adds to its own `used`
+    start = json.loads((env.tmp / "at-start.json").read_text())
+    assert start["own"]["requests"] == 0 and start["own"]["output_tokens"] == 0 and start["used"] == {"requests": 2}
+    result = env.run(used=(("requests", 1),), supervision={"mode": "enforce", "phase_max_requests": 3})
+    assert result.outcome == "completed" and result.commit  # 1 earlier + 2 = 3, not above the budget
+
+
+def test_a_stopped_turn_that_is_not_shown_finished_is_unsettled_and_stops_for_a_human(env, settle):
+    (env.tmp / "unsettled").write_text("1")
+    env.script(SLOW, edit=False)
+    result = env.run(supervision=WINDOW)
+    assert result.outcome == "unsettled" and result.settled is False and result.commit is None
+    assert result.stop == f"native session: the turn may still be running ({result.session})"
+    assert env.snapshot(result.job.label)["cause"] == "no_progress"
+
+
+def test_an_edit_tool_write_outside_the_worktree_stops_in_enforce_mode(env):
+    env.script(late=[tool("edit", filePath="/etc/hostname")], oneshot=True)
+    result = env.run(supervision={"mode": "enforce", "repeat_reads": 1})
+    violation(result)
+    assert "write outside the worktree" in result.stop
+
+
+@pytest.mark.parametrize("mode, seconds, expected", [("enforce", 100, 30), ("enforce", 110, 20), ("enforce", 129.5, 1),
+                                                     ("record", 110, 30)])
+def test_the_turn_deadline_is_shortened_to_the_time_left_in_enforce_mode(mode, seconds, expected):
+    config = SimpleNamespace(deadline_seconds=30, supervision=progress.Limits(mode=mode, phase_max_seconds=130))
+    controller = SimpleNamespace(config=config)
+    job = Job(Kind.IMPLEMENT, "x", "t", "standard", used=(("seconds", seconds),))
+    assert NativeController._deadline(controller, job) == expected
+    assert NativeController._deadline(controller, Job(Kind.REVIEW, "x", "t", "standard")) == 30  # not an implementation
+    config.supervision = progress.Limits(mode="enforce")  # no time budget
+    assert NativeController._deadline(controller, job) == 30
+    config.supervision = None
+    assert NativeController._deadline(controller, job) == 30
+
+
+def test_the_preflight_records_the_supervision_limits_so_that_other_limits_refuse_a_resume(env, monkeypatch):
+    from tld.workers import native_preflight
+    import tld
+    monkeypatch.setattr(native_preflight, "_assets", lambda config: tld.__version__)
+    monkeypatch.setattr(native_preflight, "_opencode", lambda config: config.opencode_version)
+    monkeypatch.setattr(native_preflight, "_server", lambda config: None)
+
+    def facts(limits):
+        config = NativeConfig(**{**env.data, "executable": Path(env.data["executable"]), "supervision": limits})
+        return native_preflight.check(config, env.project)
+
+    assert "supervision" not in facts(None)  # without the key the facts are what they were
+    first = facts(progress.Limits(mode="enforce", phase_max_requests=300))["supervision"]
+    assert first["mode"] == "enforce" and first["phase_max_requests"] == 300 and first["phase_max_seconds"] is None
+    assert facts(progress.Limits(mode="enforce", phase_max_requests=301))["supervision"] != first
+    assert facts(progress.Limits(mode="record", phase_max_requests=300))["supervision"] != first
 
 
 def test_snapshots_exist_at_turn_start_and_end(env):

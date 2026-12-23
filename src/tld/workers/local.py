@@ -93,6 +93,7 @@ class Job:
     label: str = ""
     checks: tuple[str, ...] = ()  # native only: the phase `verify` commands the monitor watches for
     baseline: tuple[tuple[str, int | str], ...] = ()  # native only: command -> exit code on the phase base, or "unknown"
+    used: tuple[tuple[str, int | float], ...] = ()  # native enforce only: requests, seconds, output_tokens of earlier attempts
 
     @property
     def editable(self):

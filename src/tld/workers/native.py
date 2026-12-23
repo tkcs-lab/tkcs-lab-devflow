@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import stat
@@ -179,21 +180,33 @@ class NativeController(Controller):
         return digest
 
     def _limits(self):
-        """The limits of the turn's monitor. This phase only records: `enforce` (and its stops other than a
-        capability violation) belongs to the enforcement phase, so the configured mode is kept in the snapshot only."""
-        return replace(self.config.supervision or progress.Limits(), mode="record")
+        """The limits of the turn's monitor, in the configured mode: `record` only records what would have stopped."""
+        return self.config.supervision or progress.Limits()
+
+    def _deadline(self, job):
+        """The turn deadline: in `enforce` mode with a time budget, no more than the time the phase has left."""
+        limits, seconds = self.config.supervision, self.config.deadline_seconds
+        if job.kind != Kind.IMPLEMENT or limits is None or not limits.enforce or limits.phase_max_seconds is None:
+            return seconds
+        left = limits.phase_max_seconds - dict(job.used).get("seconds", 0)
+        return max(1, min(seconds, math.ceil(left)))
 
     def _monitor(self, job, cwd):
         return progress.Monitor(self._limits(), cwd=cwd, edit_paths=job.paths, read_paths=job.read_paths,
                                 checks=job.checks, baseline=dict(job.baseline), digest=self._digest(cwd, job.paths),
-                                clock=self._clock)
+                                clock=self._clock, used=dict(job.used))
 
     def _snapshot(self, job, at, stage):
         """Write `<state>/supervision/<label>.json`. Observation never ends a turn: a failure is remembered only."""
         if at.monitor is None:
             return
         try:
-            record = {**at.monitor.report(), "v": 1, "run": self.run_id, "label": job.label, "stage": stage,
+            report = at.monitor.report()
+            used = dict(job.used)
+            # what this turn alone used: a later attempt of the phase adds it to its own `used`
+            own = {key: round(report["usage"][key] - used.get(key, 0), 3)
+                   for key in ("requests", "seconds", "output_tokens")}
+            record = {**report, "own": own, "used": used, "v": 1, "run": self.run_id, "label": job.label, "stage": stage,
                       "session": at.session, "identity": at.identity, "outcome": at.typed, "turn_stop": at.stop,
                       "settled": at.settled, "cause": at.cause,
                       "configured_mode": (self.config.supervision or progress.Limits()).mode,
@@ -212,7 +225,8 @@ class NativeController(Controller):
             at.snapshot_failed = True
 
     def _watcher(self, job, at):
-        """The `watch` of `process.run`: feed the monitor; only a capability violation ends the turn in this phase.
+        """The `watch` of `process.run`: feed the monitor; a stop it answers ends the turn (only a capability
+        violation does in `record` mode).
 
         An exception from the monitor is recorded and ends nothing."""
         monitor = at.monitor
@@ -228,8 +242,10 @@ class NativeController(Controller):
                 if len(at.watch_errors) < 5:
                     at.watch_errors.append(f"{type(error).__name__}: {str(error)[:200]}")
                 return ""
+            if stop and stop != progress.CAPABILITY_VIOLATION and monitor.report()["violation"]:
+                stop = progress.CAPABILITY_VIOLATION  # a forbidden action seen in the same chunk is the cause that counts
             if stop == progress.CAPABILITY_VIOLATION:
-                if not at.watch_stop:
+                if at.watch_stop != stop:
                     at.watch_stop = stop
                     if not at.stop:  # durable at once: a cancel or a crash after this point cannot lose it
                         at.stop, at.provisional = self._violation_text(at), True
@@ -238,6 +254,9 @@ class NativeController(Controller):
                         at.logged = True
                     except Blocked:
                         pass
+                return stop
+            if stop:  # a rule of `enforce` mode: the turn ends and is typed by the rule
+                at.watch_stop = at.watch_stop or stop
                 return stop
             return ""
 
@@ -323,7 +342,7 @@ class NativeController(Controller):
                 self._snapshot(job, at, "start")
 
             try:
-                outcome = at.exit = process.run(argv, cwd, env, Limits(seconds=config.deadline_seconds,
+                outcome = at.exit = process.run(argv, cwd, env, Limits(seconds=self._deadline(job),
                                                                        log_bytes=config.output_bytes),
                                                 run.cancel, started, stall=config.stall_seconds, watch=watch)
             except OSError as error:
@@ -345,8 +364,10 @@ class NativeController(Controller):
             rejected = self._identify(run, at, outcome, cwd, env)
             if rejected is not None:
                 return rejected
-        if at.watch_stop:
+        if at.watch_stop == progress.CAPABILITY_VIOLATION:
             return self._violation(at, outcome, run.cancel.is_set())
+        if at.watch_stop:
+            return self._rule_stop(at, outcome, run.cancel.is_set())
         if outcome.state == State.CANCELLED:
             at.typed = "cancelled"
             return outcome
@@ -416,6 +437,15 @@ class NativeController(Controller):
             return outcome
         at.typed = progress.CAPABILITY_VIOLATION
         return replace(outcome, state=State.FAILED, reason=at.stop)
+
+    def _rule_stop(self, at, outcome, cancelled=False):
+        """A rule of `enforce` mode ended the turn: its typed outcome, never a proposal. Settlement decides whether the
+        server still runs it, and so whether one retry may follow (a budget that ran out stops the next start)."""
+        if cancelled:
+            return outcome
+        at.typed = at.watch_stop
+        rule = (at.monitor.report()["stop_rule"] if at.monitor else "") or at.typed
+        return replace(outcome, state=State.FAILED, reason=f"native supervision: rule {rule} stopped the turn ({at.typed})")
 
     def _identify(self, run, at, outcome, cwd, env):
         """Export the session after the turn and check which model answered (plan 150, section 3.3).

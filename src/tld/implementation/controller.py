@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -21,6 +22,7 @@ from tld.workers.repository import Blocked, Change, File, NeedsHuman
 MAX_PARALLEL = 8
 ATTEMPTS = 2
 ATTEMPT_BUDGET = 4
+BUDGET_KEYS = ("requests", "seconds", "output_tokens")  # the phase budgets of the native `supervision` key
 LABEL = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 START_GATES = ("manual-before", "post-integration commands")
 
@@ -549,11 +551,57 @@ class Implementation:
         self.ledger.save()
         return codes
 
+    def _turn_usage(self, label):
+        """What one turn used, from its last supervision snapshot: `None` when it is missing or unreadable."""
+        path = self.ledger.path.parent / "supervision" / f"{label}.json"
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+            with os.fdopen(fd, "rb") as handle:
+                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                    return None
+                record = json.loads(handle.read(1024 * 1024).decode("utf-8"))
+            own = record["own"]
+            if record["label"] != label or record["v"] != 1:
+                return None
+            found = {key: own[key] for key in BUDGET_KEYS}
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        ok = all(isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 for v in found.values())
+        return found if ok else None
+
+    def _budget(self, phase):
+        """Native, `enforce` mode with a phase budget (plan 150, section 3.6): what the earlier implementation attempts
+        of the phase used, as `Job.used`. The budget is cumulative over every attempt of the phase in this ledger,
+        retries, repairs and attempts after a resume included. A phase with nothing left, or a started turn whose
+        usage is unknown, stops for a human before any new turn. Anything else gives `()`."""
+        found = (self.native or {}).get("supervision") or {}
+        caps = {key: found.get(f"phase_max_{key}") for key in BUDGET_KEYS}
+        if found.get("mode") != "enforce" or all(cap is None for cap in caps.values()):
+            return ()
+        started = {row["task"] for row in native_config.read(self._journal_path()) if row["event"] == "turn.start"}
+        used = dict.fromkeys(BUDGET_KEYS, 0)
+        for attempt in self.ledger.data["phases"][phase.id]["attempts"]:
+            label = attempt.get("label")
+            if not label or label not in started:
+                continue  # no turn started: nothing was used
+            turn = self._turn_usage(label)
+            if turn is None:
+                raise NeedsHuman(f"native budget: the usage of {label} is unknown (no readable supervision snapshot "
+                                 f"of a started turn): phase {phase.id} needs a human decision")
+            for key in BUDGET_KEYS:
+                used[key] += turn[key]
+        for key, cap in caps.items():
+            if cap is not None and used[key] >= cap:
+                raise NeedsHuman(f"native budget: phase {phase.id} has no {key.replace('_', ' ')} left "
+                                 f"({round(used[key], 3)} of {cap} used by earlier attempts)")
+        return tuple(sorted((key, round(value, 3)) for key, value in used.items()))
+
     def _start(self, phase, task, base, *, repair=False):
         state = self.ledger.data["phases"][phase.id]
         baseline = self._baseline(phase, base) if phase.edits else {}
         if len(state["attempts"]) >= ATTEMPT_BUDGET:
             raise HumanRequired(f"phase {phase.id} used {ATTEMPT_BUDGET} attempts: a human decision is required")
+        used = self._budget(phase) if phase.edits else ()
         attempt = {"base": base, "state": "running", "number": len(state["attempts"]) + 1}
         if repair:
             attempt["repair"] = True
@@ -575,7 +623,7 @@ class Implementation:
                 self.ledger.save()
             job = Job(Kind.IMPLEMENT, base, task, phase.level, phase.edits, phase.reads - phase.edits, label=label,
                       checks=tuple(row["run"] for row in phase.verify) if self.native is not None else (),
-                      baseline=tuple(sorted(baseline.items())))
+                      baseline=tuple(sorted(baseline.items())), used=used)
             handle = self.workers.start(job)
             attempt["worker"] = handle.events[0].worker_id
             self.ledger.save()
