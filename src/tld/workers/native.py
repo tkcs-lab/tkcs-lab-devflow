@@ -396,6 +396,8 @@ class NativeController(Controller):
         """A completed forbidden tool or a write outside the worktree always stops for a human, in every mode."""
         if not at.stop or at.provisional:
             at.stop, at.provisional = self._violation_text(at), False
+        elif "forbidden action" not in at.stop:  # another stop (a foreign model) stays and is joined, never replaced
+            at.stop = f"{at.stop}; {self._violation_text(at)}"
         if cancelled:  # the stop stays; the outcome of a cancelled turn is still `cancelled`
             return outcome
         at.typed = progress.CAPABILITY_VIOLATION
@@ -419,7 +421,7 @@ class NativeController(Controller):
             # an export that shows no assistant message proves nothing: it is never `verified`
             at.identity = "verified" if opencode_run.shows_models(data) else "unverified"
             return None
-        at.stop = f"native session: the turn used a model outside local_models ({', '.join(foreign)}; {at.session})"
+        at.stop, at.provisional = f"native session: the turn used a model outside local_models ({', '.join(foreign)}; {at.session})", False
         if outcome.state == State.COMPLETED and not run.cancel.is_set():
             at.typed = "rejected_capability"
             return replace(outcome, state=State.FAILED, reason=at.stop)

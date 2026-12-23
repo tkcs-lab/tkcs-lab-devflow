@@ -535,7 +535,7 @@ class Implementation:
             for row, found in zip(trusted, evidence):
                 exit = found.exit
                 if exit.state == State.COMPLETED:
-                    code = row.get("expect_exit", 0)
+                    code = 0  # it ended as the plan expects: never a failure on the base
                 elif (exit.state == State.FAILED and isinstance(exit.code, int) and exit.code > 0
                       and exit.reason == "sandbox command exited unsuccessfully"):
                     code = exit.code
@@ -607,7 +607,7 @@ class Implementation:
             for row in self.ledger.data["worktrees"]:
                 if row.get("phase") == phase.id and row.get("attempt") == attempt["number"]:
                     row["state"] = "used"
-            if result.outcome in native_config.POSSIBLY_ACTIVE:
+            if result.outcome in native_config.POSSIBLY_ACTIVE or result.outcome == "capability_violation":
                 self.ledger.data["orphan_sessions"].append(
                     {"phase": phase.id, "attempt": attempt["number"], "label": attempt["label"],
                      "session": result.session, "title": attempt["title"], "reason": result.outcome,

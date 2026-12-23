@@ -138,6 +138,20 @@ def run(env, job, supervision):
         return c.execute(job)
 
 
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_a_forbidden_tool_and_a_foreign_model_in_one_turn_keep_both_reasons(env, cancelled):
+    from tld.workers.native import _Attempt
+    at = _Attempt()
+    at.stop = "native session: the turn used a model outside local_models (cloud/big; ses_a)"
+    at.provisional = False  # what `_identify` leaves behind
+    at.session = "ses_a"
+    from tld.workers.process import Exit, State
+    out = NativeController._violation(NativeController.__new__(NativeController), at,
+                                      Exit(State.CANCELLED if cancelled else State.COMPLETED), cancelled)
+    assert "cloud/big" in at.stop and "forbidden action" in at.stop
+    assert out.state == (State.CANCELLED if cancelled else State.FAILED)
+
+
 def violation(result):
     assert result.outcome == "capability_violation" and result.exit.state.value == "failed"
     assert result.commit is None and result.changes == () and result.report == ""
