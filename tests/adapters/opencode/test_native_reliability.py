@@ -392,6 +392,8 @@ def test_forbidden_completed_action_stops_the_run_for_a_human(joined):
     assert ledger["head"] == ledger["anchor"]
     assert len(joined.calls()) == 1
     assert [row["outcome"] for row in joined.journal() if row["event"] == "turn.end"] == ["capability_violation"]
+    assert [(row["label"], row["outcome"]) for row in ledger["orphan_sessions"]] == [
+        ("example-1", "capability_violation")]  # the server may still be running the turn
     snapshot = json.loads((joined.dir / "supervision" / "example-1.json").read_text())
     assert snapshot["would_stop"] and snapshot["violation"]["tool"] == "webfetch" and snapshot["stage"] == "end"
     with pytest.raises(Blocked, match="this run stopped for a human decision"):
