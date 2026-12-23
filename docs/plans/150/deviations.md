@@ -15,7 +15,7 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p3-worktree-env
 
-- pending
+- scope: outside the phases, at the owner request: the interrupted-resume tests in tests/adapters/opencode/test_native_entry.py failed when pytest was started with an ignored SIGINT; fixed in the test helper and merged into the feature branch, full suite 9679 passed
 
 ## p4-turn-identity
 
