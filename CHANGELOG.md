@@ -5,6 +5,8 @@ entry of the released version at the top of the GitHub release, above the list o
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-24
+
 ### Added
 
 - Native OpenCode runs get deterministic reliability and supervision (issue 150): an optional digest-pinned offline verification seed (`verify_seed`, `verify_seed_sha256`, `tools/verify-seed/`, `python -m tld.workers.verify_seed check`), a self-contained stored phase brief, a local model identity check and a stop for forbidden completed actions, progress records in `<state>/supervision/` with optional enforcement and cumulative phase budgets (`supervision`), one seeded retry after a compaction output-limit failure, `implement.py --runtime native --phase-eval` for a single phase that is never published, and `tld ops native-report`, which separates delivery from containment.
