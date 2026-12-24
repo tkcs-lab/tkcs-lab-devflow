@@ -65,7 +65,7 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p13-retire
 
-- pending
+- worker: the changelog also has a Fixed entry, for the out-of-plan board upload fix; the run guide is now longer than the 400 lines the docs index check warns at; the guide states that the seed build does not check wheel hashes, so the digest pin shows the seed is unchanged, not authentic
 
 ## Final review
 
