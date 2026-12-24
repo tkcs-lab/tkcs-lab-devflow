@@ -196,6 +196,18 @@ def test_a_normal_run_does_not_become_an_evaluation_and_is_still_published(execu
         normal.run(phase_eval=True, runtime="legacy", native_config=None)
 
 
+def test_an_evaluation_approval_is_refused_without_the_flag_and_on_the_legacy_runtime(evaluation):
+    evaluation.run(phase_eval=True)
+    before = evaluation.ledger()
+    # refused by the roles preflight (this profile needs reflektor) or by the ledger guard: never run
+    with pytest.raises(Blocked, match="unsupported at dod: reflektor|holds a phase evaluation"):
+        evaluation.run()
+    with pytest.raises(Blocked):
+        evaluation.run(runtime="legacy", native_config=None)
+    assert evaluation.ledger() == before
+    untouched(evaluation)
+
+
 # -- attempts and resumes ----------------------------------------------------------------------------------------
 
 

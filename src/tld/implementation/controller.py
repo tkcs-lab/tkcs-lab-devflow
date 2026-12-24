@@ -298,7 +298,7 @@ class Implementation:
                     self._conclude(worktree)
                 if (self.ledger.path.parent / "integration").exists():
                     self.ledger.save(preserved_worktree=True)
-            # an evaluation never reaches `verified`: publication accepts only that state
+            # an evaluation never reaches `verified`, `publishing` or `pr_open`: the states publication accepts
             self.ledger.save(state="phase_verified" if self.phase_eval else "verified")
         except (Exception, KeyboardInterrupt) as error:
             fields = {"state": "blocked", "reason": _safe(str(error))}

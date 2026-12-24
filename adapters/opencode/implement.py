@@ -295,7 +295,7 @@ def run(args, *, runtime_factory=OpenCode, remote_factory=GitHub, confirm=attend
         notes = None if phase_eval else template_notes(repo, binding["base"], paths.get("pr_template_notes"))
         # Read-only preflight makes the GitHub identity and destination failures
         # visible before starting workers. All remote writes happen in publish.
-        if not phase_eval:  # an evaluation touches no remote at all
+        if not phase_eval:  # an evaluation makes no GitHub API call and no remote write (the default branch is still read)
             remote.identity()
             if remote.inspect() != (expected, None):
                 raise Blocked("the approved remote branch or PR already exists" if expected is None else
