@@ -191,7 +191,7 @@ A worktree is not an operating-system security boundary, and neither is mode 070
 
 ## 10. Reliability and supervision as built (plan 150)
 
-Added on the one controller, journal and ledger; no second orchestrator, service or database. The operator view is the [run guide](../guides/opencode-native-run.md); the plan is `docs/plans/150/plan.md` and where the code differs from it is `docs/plans/150/deviations.md`. All of it is native only: the Claude route and the legacy sandbox route do not change, and without the new configuration keys a run verifies and supervises as before, except for model identity, settlement, the phase brief and the capability stop, which apply to every native run.
+Added on the one controller, journal and ledger; no second orchestrator, service or database. The operator view is the [run guide](../guides/opencode-native-run.md); the plan is `docs/plans/150/plan.md` and where the code differs from it is `docs/plans/150/deviations.md`. All of it is native only: the Claude route and the legacy sandbox route do not change, and without the new configuration keys a run verifies and supervises as before, except for model identity, settlement, the phase brief, the baseline run of the phase verify commands, the supervision records and the capability stop, which apply to every native run.
 
 ### 10.1 Verification environment
 
