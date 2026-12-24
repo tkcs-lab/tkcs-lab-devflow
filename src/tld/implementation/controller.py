@@ -24,6 +24,8 @@ from tld.workers.repository import Blocked, Change, File, NeedsHuman
 MAX_PARALLEL = 8
 ATTEMPTS = 2
 ATTEMPT_BUDGET = 4
+EVAL_ATTEMPTS = 2  # a phase evaluation (plan 150, section 3.8): attempts of its phase in all, a resume included
+EVAL_RESUMES = 1
 BUDGET_KEYS = ("requests", "seconds", "output_tokens")  # the phase budgets of the native `supervision` key
 LABEL = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 START_GATES = ("manual-before", "post-integration commands")
@@ -101,8 +103,10 @@ def verification_records(evidence):
 
 
 class Implementation:
-    def __init__(self, workers, ledger, record, scopes, toolkit, confirm, *, package=None, native=None):
+    def __init__(self, workers, ledger, record, scopes, toolkit, confirm, *, package=None, native=None,
+                 phase_eval=False):
         self.native = native
+        self.phase_eval = phase_eval
         self.workers, self.repo, self.ledger = workers, workers.repo, ledger
         self.record, self.toolkit, self.confirm = record, toolkit, confirm
         self.binding, self.candidate = record["binding"], record["candidate"]
@@ -141,6 +145,13 @@ class Implementation:
         if self.plan_file:
             scopes = self._plan_file_scopes(scopes, catalog)
         self.phases = self._scopes(scopes)
+        if phase_eval:
+            if self.native is None:
+                raise Blocked("a phase evaluation needs the native runtime")
+            if not self.plan_file:
+                raise Blocked("a phase evaluation accepts only a plan-file approval")
+            if len(self.phases) != 1 or self.phases[0].deps:
+                raise Blocked("a phase evaluation needs a manifest of exactly one phase with no depends_on")
         self.refs = []
         self.briefs = {}
         self.salvaged = {}  # attempt label -> the checked changes of a compaction failure, for the one seeded retry
@@ -226,7 +237,7 @@ class Implementation:
                          "attempts": []} for p in self.phases}
         extra = ({} if self.native is None else
                  dict(runtime="native", native=self.native, interrupted=False, orphan_sessions=[], resumes=0,
-                      worktrees=[]))
+                      worktrees=[], **({"phase_eval": True} if self.phase_eval else {})))
         if self.native is not None:
             folder = self.ledger.path.parent / "briefs"
             folder.mkdir(mode=0o700, exist_ok=True)
@@ -284,10 +295,11 @@ class Implementation:
                 self.ledger.save(state="implementing", anchor=anchor, head=anchor)
                 with git.integration_tree(self.repo, self.ledger.path.parent / "integration", anchor) as worktree:
                     self._implement_phases(worktree, min(parallelism, self.data.get("max_parallel") or 2))
-                    self._finalize(worktree)
+                    self._conclude(worktree)
                 if (self.ledger.path.parent / "integration").exists():
                     self.ledger.save(preserved_worktree=True)
-            self.ledger.save(state="verified")
+            # an evaluation never reaches `verified`, `publishing` or `pr_open`: the states publication accepts
+            self.ledger.save(state="phase_verified" if self.phase_eval else "verified")
         except (Exception, KeyboardInterrupt) as error:
             fields = {"state": "blocked", "reason": _safe(str(error))}
             if self.native is not None:
@@ -313,6 +325,15 @@ class Implementation:
         data = self.ledger.data
         if self.native is None or data.get("runtime") != "native":
             raise Blocked("resume needs a native run")
+        if data.get("phase_eval", False) != self.phase_eval:
+            raise Blocked("a resume must use the --phase-eval setting of the run it resumes")
+        if self.phase_eval:
+            if data.get("state") == "phase_verified":
+                raise Blocked("this phase evaluation ended: it is not resumed")
+            if data.get("resumes", 0) >= EVAL_RESUMES:
+                raise Blocked(f"a phase evaluation allows {EVAL_RESUMES} resume")
+            if any(len(row["attempts"]) >= EVAL_ATTEMPTS for row in data["phases"].values()):
+                raise Blocked(f"a phase evaluation allows {EVAL_ATTEMPTS} attempts for its phase: they are used")
         gates = [row for row in data.get("human", []) if row["gate"] in START_GATES]
         unstarted = "nothing to resume: the run did not pass its start gates"
         if "anchor" not in data or "head" not in data or any(row["confirmed"] is not True for row in gates):
@@ -550,7 +571,7 @@ class Implementation:
             if repair:
                 self._repair(worktree, final[-1]["findings"])
                 start, previous = 1, final[-1]["findings"]
-            self._finalize(worktree, start=start, previous=previous)
+            self._conclude(worktree, start=start, previous=previous)
         if (self.ledger.path.parent / f"integration-{resumes}").exists():
             self.ledger.save(preserved_worktree=True)
 
@@ -640,6 +661,8 @@ class Implementation:
 
     def _start(self, phase, task, base, *, repair=False, seed=()):
         state = self.ledger.data["phases"][phase.id]
+        if self.phase_eval and len(state["attempts"]) >= EVAL_ATTEMPTS:
+            raise Blocked(f"a phase evaluation allows {EVAL_ATTEMPTS} attempts for its phase")
         baseline = self._baseline(phase, base) if phase.edits else {}
         if len(state["attempts"]) >= ATTEMPT_BUDGET:
             raise HumanRequired(f"phase {phase.id} used {ATTEMPT_BUDGET} attempts: a human decision is required")
@@ -976,6 +999,15 @@ class Implementation:
                 commit = self.repo.stage(head, (Change(self.deviations_path, before, after),), "Record TLD plan deviations")
                 git.advance(self.repo, self.ref, head, commit)
                 self.ledger.save(head=commit)
+
+    def _conclude(self, worktree, **options):
+        """What follows the phases: the final review of a plan, or for a phase evaluation only the `dod` commands."""
+        if not self.phase_eval:
+            return self._finalize(worktree, **options)
+        entry = {"commit": self.ledger.data["head"], "verification": []}
+        self.ledger.data["evaluation"] = entry
+        self.ledger.save()
+        self._checks(entry["commit"], "dod", entry["verification"])
 
     def _finalize(self, worktree, *, start=0, previous=None):
         previous = list(previous or [])
