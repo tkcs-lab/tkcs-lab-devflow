@@ -71,11 +71,12 @@ def check(config, project) -> dict:
     return facts
 
 
-def roles(profile, phases, plan_path, deviations_path) -> None:
-    """Refuse a profile that needs a role the native route cannot run; the profile is never edited."""
+def roles(profile, phases, plan_path, deviations_path, *, phase_eval=False) -> None:
+    """Refuse a profile that needs a role the native route cannot run; the profile is never edited. A phase evaluation
+    runs only the `implement_phase` roles."""
     everything = sorted({path for phase in phases for path in phase.edits} | {plan_path, deviations_path})
     problems = []
-    for point in ("implement_phase", "implement_final", "dod"):
+    for point in ("implement_phase",) if phase_eval else ("implement_phase", "implement_final", "dod"):
         seen = set()
         groups = [sorted(phase.edits) for phase in phases] if point == "implement_phase" else [everything]
         for changed in groups:

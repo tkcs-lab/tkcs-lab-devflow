@@ -159,7 +159,7 @@ def load_scopes(paths):
     return json.loads(read_regular(paths["scopes"], local.MAX_CANDIDATE), object_pairs_hook=local.unique)
 
 
-def native_context(args, native_path, project, root, record, profile, confirm):
+def native_context(args, native_path, project, root, record, profile, confirm, phase_eval=False):
     """Load the native config and refuse an unusable installation or profile before any ledger exists."""
     config = native_config.load(native_path, project=project, state=root)
     facts = native_preflight.check(config, project)
@@ -168,8 +168,8 @@ def native_context(args, native_path, project, root, record, profile, confirm):
     # The approved plan, its derived scopes and the profile are only known here; the throwaway object reads nothing
     # else from the workers, so the real controller is built later exactly as for the legacy runtime.
     probe = Implementation(SimpleNamespace(repo=Repository(project, profile)), None, record, scopes, TOOLKIT, confirm,
-                           package=given.get("openspec_package"), native=facts)
-    native_preflight.roles(probe.profile, probe.phases, probe.plan_path, probe.deviations_path)
+                           package=given.get("openspec_package"), native=facts, phase_eval=phase_eval)
+    native_preflight.roles(probe.profile, probe.phases, probe.plan_path, probe.deviations_path, phase_eval=phase_eval)
     return config, facts, scopes
 
 
@@ -186,6 +186,11 @@ def run(args, *, runtime_factory=OpenCode, remote_factory=GitHub, confirm=attend
             raise Blocked("--runtime native requires --native-config")
     elif native_path is not None or resume:
         raise Blocked("--native-config and --resume need --runtime native")
+    phase_eval = getattr(args, "phase_eval", False)
+    if phase_eval and not native:
+        raise Blocked("--phase-eval needs --runtime native")
+    if phase_eval and (args.resume_ci or args.resume_publication):
+        raise Blocked("a phase evaluation is never published: --resume-publication and --resume-ci refuse it")
     if os.environ.get("TLD_BOARD_URL") or os.environ.get("TLD_BOARD_TOKEN"):
         raise Blocked("the local controller cannot enforce the configured central board")
     if not 1 <= args.parallelism <= MAX_PARALLEL:
@@ -205,10 +210,18 @@ def run(args, *, runtime_factory=OpenCode, remote_factory=GitHub, confirm=attend
         fresh, profile = context(project, args.branch, pre["spec"], pre["sysml"])
         if fresh != {key: pre[key] for key in fresh}:
             raise Blocked("the approved plan no longer matches the trusted default")
-        if resume and not (root / f"implement-{args.approval}" / "ledger.json").exists():
+        ledger_file = root / f"implement-{args.approval}" / "ledger.json"
+        if resume and not ledger_file.exists():
             raise Blocked("nothing to resume: no ledger for this approval")
-        config, facts, early = native_context(args, native_path, project, root, record, profile, confirm)
+        if resume and json.loads(ledger_file.read_bytes()).get("phase_eval", False) != phase_eval:
+            raise Blocked("a resume must use the --phase-eval setting of the run it resumes")
+        config, facts, early = native_context(args, native_path, project, root, record, profile, confirm, phase_eval)
     with Ledger.open(root, args.approval) as ledger:
+        if ledger.data.get("phase_eval"):
+            if args.resume_ci or args.resume_publication:
+                raise Blocked("this run is a phase evaluation: it is never published")
+            if not phase_eval:
+                raise Blocked("this approval holds a phase evaluation: run it with --phase-eval")
         if args.resume_ci:
             # Once the PR is open, resuming may observe and request review of that
             # immutable head even after the plan expires or default advances.
@@ -279,24 +292,29 @@ def run(args, *, runtime_factory=OpenCode, remote_factory=GitHub, confirm=attend
         paths = external_paths(args, ("sandbox", "model_config", "scopes", "openspec_package", "pr_template_notes"),
                                project, root)
         scopes = early if native else load_scopes(paths)
-        notes = template_notes(repo, binding["base"], paths.get("pr_template_notes"))
+        notes = None if phase_eval else template_notes(repo, binding["base"], paths.get("pr_template_notes"))
         # Read-only preflight makes the GitHub identity and destination failures
         # visible before starting workers. All remote writes happen in publish.
-        remote.identity()
-        if remote.inspect() != (expected, None):
-            raise Blocked("the approved remote branch or PR already exists" if expected is None else
-                          "the remote feature branch no longer equals the approved plan commit, or a pull request exists")
+        if not phase_eval:  # an evaluation touches no remote at all
+            remote.identity()
+            if remote.inspect() != (expected, None):
+                raise Blocked("the approved remote branch or PR already exists" if expected is None else
+                              "the remote feature branch no longer equals the approved plan commit, or a pull request "
+                              "exists")
         if native:
             effective = min(args.parallelism, config.max_parallel)
             with native_factory(repo, config, state=ledger.path.parent, run_id=args.approval, parallelism=effective,
                                 feature=binding["branch"]) as workers:
                 controller = Implementation(workers, ledger, record, scopes, TOOLKIT, confirm,
-                                            package=paths.get("openspec_package"), native=facts)
+                                            package=paths.get("openspec_package"), native=facts,
+                                            phase_eval=phase_eval)
                 if resume and any(sorted(phase.edits) != ledger.data["phases"].get(phase.id, {}).get("edit")
                                   or sorted(phase.reads) != ledger.data["phases"][phase.id].get("read")
                                   for phase in controller.phases):
                     raise Blocked("the scopes differ from the interrupted run")
                 controller.execute(effective, resume=resume)
+                if phase_eval:  # it ends `phase_verified`: no pull request body, no publication, no remote call
+                    return None
                 body = pr_body(controller, notes)
                 if resume:
                     # A resume stops at `verified`; publication stays the existing --resume-publication.
@@ -328,6 +346,8 @@ def main(argv=None):
     recovery.add_argument("--resume-ci", action="store_true")
     recovery.add_argument("--resume", action="store_true")
     parser.add_argument("--runtime", choices=("legacy", "native"), default="legacy")
+    parser.add_argument("--phase-eval", action="store_true",
+                        help="native only: run one dependency-free phase and its dod commands; never publish")
     parser.add_argument("--native-config", type=Path)
     parser.add_argument("--scopes", type=Path)
     parser.add_argument("--sandbox", type=Path)
@@ -343,6 +363,10 @@ def main(argv=None):
         if not (sys.stdin.isatty() and sys.stdout.isatty()):
             raise Blocked("implementation requires an attended operator terminal")
         result = run(args)
+        if result is None and args.phase_eval:
+            print("Phase evaluation ended: the phase and the dod commands passed. Nothing was published, and this "
+                  "run cannot be published.")
+            return 0
         if result is None:
             print("Run verified. Publish with --resume-publication.")
             return 0
