@@ -1058,6 +1058,27 @@ class Implementation:
             self._repair(worktree, findings)
             previous = findings
 
+    def _fit_findings(self, phase, findings):
+        """The findings of the final review, each `detail` cut to the longest length at which the repair prompt fits;
+        refused before any attempt is recorded when it does not fit even with empty details."""
+        base = self.ledger.data["head"]
+
+        def cut(n):
+            return [{**item, "detail": item["detail"][:n]} for item in findings]
+
+        def fits(value):
+            return len(encode_prompt(base, self._phase_task(phase, value), phase.edits).encode()) <= MAX_PROMPT_BYTES
+
+        if fits(findings):
+            return findings
+        low, high = 0, max(len(item["detail"]) for item in findings)
+        while low < high:
+            middle = (low + high + 1) // 2
+            low, high = (middle, high) if fits(cut(middle)) else (low, middle - 1)
+        if not fits(cut(low)):
+            raise Blocked("brief: the repair prompt exceeds the local byte limit even without finding details")
+        return cut(low)
+
     def _repair(self, worktree, findings):
         repairs = {}
         for item in findings:
@@ -1069,7 +1090,8 @@ class Implementation:
             if phase.id in repairs:
                 paths = frozenset(item["path"] for item in repairs[phase.id])
                 repair = replace(phase, edits=paths, reads=phase.reads | (phase.edits - paths))
-                attempt, handle = self._start(repair, self._phase_task(repair, repairs[phase.id]),
+                feedback = self._fit_findings(repair, repairs[phase.id])  # before the attempt is recorded
+                attempt, handle = self._start(repair, self._phase_task(repair, feedback),
                                               self.ledger.data["head"], repair=True)
                 self._collect(repair, attempt, handle)
                 self._try_phase(worktree, repair, attempt, retry=False)

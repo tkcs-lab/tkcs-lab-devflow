@@ -1335,6 +1335,22 @@ def test_feedback_is_cut_in_order_check_output_then_role_messages_then_the_failu
     assert three["role_messages"] == ["", "", ""] and 0 < len(three["failure"]) < 20000
 
 
+def test_final_review_findings_are_cut_to_the_prompt_limit_before_the_attempt_is_recorded(env):
+    env.run()
+    phase = env.impl.phases[0]
+    path = sorted(phase.edits)[0]
+    findings = [{"phase": phase.id, "path": path, "detail": "\U0001f600" * 20000, "blocking": True}] * 4
+    cut = env.impl._fit_findings(phase, findings)
+    size = len(fed(env, cut).encode())
+    assert size <= MAX_PROMPT_BYTES and MAX_PROMPT_BYTES - size < 80
+    assert [row["path"] for row in cut] == [path] * 4 and 0 < len(cut[0]["detail"]) < 20000
+    small = [{**findings[0], "detail": "short"}]
+    assert env.impl._fit_findings(phase, small) is small
+    many = [{**findings[0], "path": "p" * 200 + str(n), "detail": ""} for n in range(400)]
+    with pytest.raises(Blocked, match="repair prompt exceeds"):
+        env.impl._fit_findings(phase, many)
+
+
 def test_the_prompt_limit_is_exact_through_the_real_prompt(env):
     env.run()
     empty = {"failure": "", "failed_checks": [], "role_messages": []}
