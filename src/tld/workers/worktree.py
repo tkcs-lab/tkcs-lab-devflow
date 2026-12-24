@@ -128,8 +128,9 @@ class Workspace:
 
         A change whose base content in the worktree is not the content it was made from is skipped: the base moved, and
         the worker starts that file from the new base. A link in a parent directory, or a path that is not a visible
-        regular file path, is refused with `NeedsHuman` before anything is written. Nothing is ever read or written
-        through a link, and no Git state is touched."""
+        regular file path, is refused with `NeedsHuman` before anything is written. The last component is opened
+        without following a link; a swap of a parent directory by a process of the same user between the check and the
+        write is not prevented (a detective limit, like the other worktree checks). No Git state is touched."""
         try:
             self._dirs[self._key(path)]
         except KeyError:

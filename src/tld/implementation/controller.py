@@ -30,7 +30,7 @@ START_GATES = ("manual-before", "post-integration commands")
 SEEDED_NOTE = ("The earlier attempt ended because the model's context compaction reached its output token limit. "
                "Its checked, uncommitted changes to the files in seeded_files are already in your worktree: continue "
                "from them and do not redo them, but review them and report any deviation or protected change they need, "
-               "as for your own work.")
+               "as for your own work. The list may be cut: run git status for the rest.")
 
 
 RECOVERY_GATE = "orphan session recovery"
@@ -459,6 +459,7 @@ class Implementation:
             return True
         return any(row["event"] == "turn.end" and row.get("outcome") in ("rejected_capability", "capability_violation")
                    or row["event"] == "supervision" and row.get("phase") == "rule" and row.get("outcome") == "capability"
+                   or row["event"] == "supervision" and row.get("phase") == "salvage" and row.get("outcome") == "refused"
                    for row in native_config.read(self._journal_path()))
 
     def _resume(self, parallelism, plan=None):
@@ -727,7 +728,8 @@ class Implementation:
             staged = self.repo.stage(base, result.salvage, "TLD salvage of an interrupted worker turn")
             git.validate(self.repo, base, staged, phase.edits, parents=(base,))
         except Blocked as error:
-            attempt["stop"] = _safe(f"native salvage: refused, a human decides ({error})")
+            attempt["stop"] = (_safe(f"native salvage: refused, a human decides ({error})")
+                               or "native salvage: refused, a human decides")  # never an empty stop
             return
         attempt["salvage"] = sorted(change.path for change in result.salvage)
         self.salvaged[attempt["label"]] = tuple(result.salvage)

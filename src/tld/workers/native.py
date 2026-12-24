@@ -533,7 +533,8 @@ class NativeController(Controller):
             self._proposal(job, at, at.path, *at.snapshots, salvage=True)
         except (Blocked, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
             at.changes, at.commit, at.typed = (), None, "compaction_failed"
-            at.stop = f"native salvage: refused, a human decides ({error})"
+            detail = str(error) if plan.safe_text(str(error)) else "detail withheld"
+            at.stop = f"native salvage: refused, a human decides ({detail})"
             outcome = "refused"
         else:
             at.salvage, at.changes, at.commit = at.changes, (), None
