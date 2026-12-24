@@ -55,7 +55,8 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p11-report
 
-- pending
+- worker: the plan names no metrics for proposed limits, so the report proposes the three phase budgets and inspect_compactions at 1.5 times the maximum of one delivered turn; --state takes a run directory or its parent
+- review: non-blocking findings left: no global work or byte cap, some skipped entries are not counted, a --state link with a trailing slash is followed, no test covers the caps
 
 ## p12-eval-phase
 
