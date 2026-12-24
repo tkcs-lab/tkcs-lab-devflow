@@ -1,0 +1,76 @@
+# mb1 probe results (OpenCode 2.6.4)
+
+## Exit codes
+
+p1env exit=0
+p2ok exit=0
+p2cancelgen exit=124
+p2cancelshell exit=124
+p2killed exit=137
+p2failed exit=1
+p3ok exit=0
+p3ok-401 exit=0
+p3ok-801 exit=0
+p3ok-1201 exit=0
+p3ok-1601 exit=0
+p3fail exit=0
+p3fail-401 exit=1
+p3fail-801 exit=1
+p3fail-1201 exit=1
+p3fail-1601 exit=1
+p4read exit=0
+
+## Exports: outcome, time.busy, time.idle, last message type, message types
+
+- p1env-export.json: outcome='succeeded' busy=1798033382202 idle=1798033391602 last=idle types=['assistant', 'idle', 'user']
+- p2cancelgen-export-1.json: outcome='interrupted' busy=1798033394585 idle=1798033419500 last=idle types=['assistant', 'idle', 'user']
+- p2cancelgen-export-2.json: outcome='interrupted' busy=1798033394585 idle=1798033419500 last=idle types=['assistant', 'idle', 'user']
+- p2cancelgen-export-3.json: outcome='interrupted' busy=1798033394585 idle=1798033419500 last=idle types=['assistant', 'idle', 'user']
+- p2cancelshell-export-1.json: outcome='interrupted' busy=1798033509977 idle=1798033599888 last=idle types=['assistant', 'idle', 'user']
+- p2cancelshell-export-2.json: outcome='interrupted' busy=1798033509977 idle=1798033599888 last=idle types=['assistant', 'idle', 'user']
+- p2cancelshell-export-3.json: outcome='interrupted' busy=1798033509977 idle=1798033599888 last=idle types=['assistant', 'idle', 'user']
+- p2failed-export.json: outcome='failed' busy=1798033805728 idle=1798033805768 last=idle types=['assistant', 'idle', 'user']
+- p2killed-export-1.json: outcome=None busy=1798033690363 idle=None last=user types=['user']
+- p2killed-export-2.json: outcome=None busy=1798033690363 idle=None last=user types=['user']
+- p2killed-export-3.json: outcome=None busy=1798033690363 idle=None last=user types=['user']
+- p2ok-export.json: outcome='succeeded' busy=1798033391854 idle=1798033394345 last=idle types=['assistant', 'idle', 'user']
+- p3fail-export.json: outcome='failed' busy=1798034340560 idle=1798034344023 last=idle types=['assistant', 'compaction', 'idle', 'user']
+- p3ok-export.json: outcome='succeeded' busy=1798034168927 idle=1798034239558 last=idle types=['assistant', 'compaction', 'idle', 'user']
+- p4read-export.json: outcome='succeeded' busy=1798034344264 idle=1798034386428 last=idle types=['assistant', 'idle', 'user']
+
+## Error events and read output sizes
+
+- p2failed-events.jsonl: {"type":"error","timestamp":1798033805775,"sessionID":"ses_d5cd56e6dffey9Ci9SZlj3tC2I","error":{"type":"provider.invalid-request","message":"could not auto resolve a provider for the request, please specify a provider explicitly","status":400,"response":{"body":"{\"is_bifrost_error\":false,\"error\"
+- p3fail-1201-events.jsonl: {"type":"error","timestamp":1798034340435,"sessionID":"ses_d5cce9309ffepHFgQ6yFSdgB28","error":{"type":"compaction.failed","message":"Compaction summary reached the output token limit"}}
+- p3fail-1601-events.jsonl: {"type":"error","timestamp":1798034344035,"sessionID":"ses_d5cce9309ffepHFgQ6yFSdgB28","error":{"type":"compaction.failed","message":"Compaction summary reached the output token limit"}}
+- p3fail-401-events.jsonl: read output 23317 characters
+- p3fail-401-events.jsonl: {"type":"error","timestamp":1798034318739,"sessionID":"ses_d5cce9309ffepHFgQ6yFSdgB28","error":{"type":"compaction.failed","message":"Compaction summary reached the output token limit"}}
+- p3fail-801-events.jsonl: {"type":"error","timestamp":1798034336895,"sessionID":"ses_d5cce9309ffepHFgQ6yFSdgB28","error":{"type":"compaction.failed","message":"Compaction summary reached the output token limit"}}
+- p3fail-events.jsonl: read output 23207 characters
+- p3ok-1201-events.jsonl: read output 23689 characters
+- p3ok-1201-events.jsonl: read output 23689 characters
+- p3ok-1601-events.jsonl: read output 23689 characters
+- p3ok-1601-events.jsonl: read output 23689 characters
+- p3ok-401-events.jsonl: read output 23286 characters
+- p3ok-401-events.jsonl: read output 23489 characters
+- p3ok-events.jsonl: read output 23176 characters
+- p4read-events.jsonl: read output 56004 characters
+
+## Shell output of probe 1 (client had MARKER=client, server MARKER=server)
+
+```
+MARKER=server
+HOME=<probe>/srvhome
+TMPDIR=<probe>/srvtmp
+<probe>/wt
+<probe>/wt
+global.find-links='/tmp/mb1-wheels'
+global.no-index='true'
+:env:.no-input='1'
+:env:.progress-bar='off'
+
+```
+
+## Processes left after the cancelled shell call
+
+none

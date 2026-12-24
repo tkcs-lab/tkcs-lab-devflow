@@ -1,34 +1,44 @@
 """Execute an authenticated, operator-scoped plan with the local worker runtime."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
+import stat
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from tld.guard.quick import canonical_path
-from tld.implementation import finish, git
+from tld.implementation import brief, finish, git
 from tld.ops import deps_checks
 from tld.plan import deviations, local, manifest, phases, scope
 from tld.roles import dispatch
 from tld.workers import native_config
-from tld.workers.local import Job, Kind, MAX_SCOPE, State
-from tld.workers.repository import Blocked, Change, File
+from tld.workers.local import (FEEDBACK_ALLOWANCE, Job, Kind, MAX_PROMPT_BYTES, MAX_SCOPE, PROMPT_MARGIN, State,
+                               encode_prompt)
+from tld.workers.repository import Blocked, Change, File, NeedsHuman
 
 MAX_PARALLEL = 8
 ATTEMPTS = 2
 ATTEMPT_BUDGET = 4
+EVAL_ATTEMPTS = 2  # a phase evaluation (plan 150, section 3.8): attempts of its phase in all, a resume included
+EVAL_RESUMES = 1
+BUDGET_KEYS = ("requests", "seconds", "output_tokens")  # the phase budgets of the native `supervision` key
 LABEL = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 START_GATES = ("manual-before", "post-integration commands")
+SEEDED_NOTE = ("The earlier attempt ended because the model's context compaction reached its output token limit. "
+               "Its checked, uncommitted changes to the files in seeded_files are already in your worktree: continue "
+               "from them and do not redo them, but review them and report any deviation or protected change they need, "
+               "as for your own work. The list may be cut: run git status for the rest.")
 
 
 RECOVERY_GATE = "orphan session recovery"
 
 
-class HumanRequired(Blocked):
+class HumanRequired(NeedsHuman):
     """Continue only after a human has resolved a policy gate."""
 
 
@@ -82,7 +92,8 @@ def result_record(result, native=False):
               "base": result.job.base, "result": result.commit, "exit": exit_record(result.exit),
               "report": _safe(result.report), "role": result.job.role.name if result.job.role else None}
     if native:
-        record.update(session=result.session, worktree=result.workspace, outcome=result.outcome)
+        record.update(session=result.session, worktree=result.workspace, outcome=result.outcome,
+                      identity=result.identity, stop=_safe(result.stop))
     return record
 
 
@@ -92,8 +103,10 @@ def verification_records(evidence):
 
 
 class Implementation:
-    def __init__(self, workers, ledger, record, scopes, toolkit, confirm, *, package=None, native=None):
+    def __init__(self, workers, ledger, record, scopes, toolkit, confirm, *, package=None, native=None,
+                 phase_eval=False):
         self.native = native
+        self.phase_eval = phase_eval
         self.workers, self.repo, self.ledger = workers, workers.repo, ledger
         self.record, self.toolkit, self.confirm = record, toolkit, confirm
         self.binding, self.candidate = record["binding"], record["candidate"]
@@ -132,11 +145,38 @@ class Implementation:
         if self.plan_file:
             scopes = self._plan_file_scopes(scopes, catalog)
         self.phases = self._scopes(scopes)
+        if phase_eval:
+            if self.native is None:
+                raise Blocked("a phase evaluation needs the native runtime")
+            if not self.plan_file:
+                raise Blocked("a phase evaluation accepts only a plan-file approval")
+            if len(self.phases) != 1 or self.phases[0].deps:
+                raise Blocked("a phase evaluation needs a manifest of exactly one phase with no depends_on")
         self.refs = []
+        self.briefs = {}
+        self.salvaged = {}  # attempt label -> the checked changes of a compaction failure, for the one seeded retry
         if self.native is not None:
             for phase in self.phases:
                 if not LABEL.fullmatch(phase.id):
                     raise Blocked(f"native phase id is not label-safe: {phase.id}")
+            self._build_briefs()
+
+    def _build_briefs(self):
+        """One self-contained brief per phase (plan 150, section 3.4), refused before any ledger when the contract is
+        incomplete or a phase prompt cannot hold the brief, the retry feedback allowance and the margin."""
+        texts = brief.scenarios(self.candidate["files"])
+        fast = list(self.profile["verify"].get("fast", []))
+        rows = {row["id"]: row for row in self.data["phases"]}
+        for phase in self.phases:
+            text = brief.build(self.candidate["plan"], self.data, rows[phase.id], phase.edits,
+                               phase.reads - {self.plan_path}, [*fast, *phase.verify], texts)
+            if not local.safe_text(text):
+                raise Blocked(f"brief: the brief of phase {phase.id} holds unsafe text")
+            size = len(encode_prompt(self.base, self._native_task(phase.id, text, ""), phase.edits).encode())
+            if size + PROMPT_MARGIN + FEEDBACK_ALLOWANCE > MAX_PROMPT_BYTES:
+                raise Blocked(f"brief: the prompt of phase {phase.id} needs {size} bytes plus {PROMPT_MARGIN} and "
+                              f"{FEEDBACK_ALLOWANCE} for retry feedback, over the limit of {MAX_PROMPT_BYTES}")
+            self.briefs[phase.id] = text
 
     def _plan_file_scopes(self, given, catalog):
         """A plan-file approval derives its scopes; a scope file is the manual route of a version 1 manifest."""
@@ -197,7 +237,19 @@ class Implementation:
                          "attempts": []} for p in self.phases}
         extra = ({} if self.native is None else
                  dict(runtime="native", native=self.native, interrupted=False, orphan_sessions=[], resumes=0,
-                      worktrees=[]))
+                      worktrees=[], **({"phase_eval": True} if self.phase_eval else {})))
+        if self.native is not None:
+            folder = self.ledger.path.parent / "briefs"
+            folder.mkdir(mode=0o700, exist_ok=True)
+            info = folder.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise Blocked("the brief directory must be a private controller directory")
+            for phase_id, text in self.briefs.items():
+                data = text.encode("utf-8")
+                fd = os.open(folder / f"{phase_id}.md", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(data)
+                phases[phase_id]["brief_sha256"] = hashlib.sha256(data).hexdigest()
         self.ledger.save(version=1, state="preparing", approval=approval, binding=self.binding, phases=phases,
                          final=[], preserved_refs=[], publication={}, **extra)
         for row in self.data.get("manual_before", []):
@@ -243,10 +295,11 @@ class Implementation:
                 self.ledger.save(state="implementing", anchor=anchor, head=anchor)
                 with git.integration_tree(self.repo, self.ledger.path.parent / "integration", anchor) as worktree:
                     self._implement_phases(worktree, min(parallelism, self.data.get("max_parallel") or 2))
-                    self._finalize(worktree)
+                    self._conclude(worktree)
                 if (self.ledger.path.parent / "integration").exists():
                     self.ledger.save(preserved_worktree=True)
-            self.ledger.save(state="verified")
+            # an evaluation never reaches `verified`, `publishing` or `pr_open`: the states publication accepts
+            self.ledger.save(state="phase_verified" if self.phase_eval else "verified")
         except (Exception, KeyboardInterrupt) as error:
             fields = {"state": "blocked", "reason": _safe(str(error))}
             if self.native is not None:
@@ -272,6 +325,15 @@ class Implementation:
         data = self.ledger.data
         if self.native is None or data.get("runtime") != "native":
             raise Blocked("resume needs a native run")
+        if data.get("phase_eval", False) != self.phase_eval:
+            raise Blocked("a resume must use the --phase-eval setting of the run it resumes")
+        if self.phase_eval:
+            if data.get("state") == "phase_verified":
+                raise Blocked("this phase evaluation ended: it is not resumed")
+            if data.get("resumes", 0) >= EVAL_RESUMES:
+                raise Blocked(f"a phase evaluation allows {EVAL_RESUMES} resume")
+            if any(len(row["attempts"]) >= EVAL_ATTEMPTS for row in data["phases"].values()):
+                raise Blocked(f"a phase evaluation allows {EVAL_ATTEMPTS} attempts for its phase: they are used")
         gates = [row for row in data.get("human", []) if row["gate"] in START_GATES]
         unstarted = "nothing to resume: the run did not pass its start gates"
         if "anchor" not in data or "head" not in data or any(row["confirmed"] is not True for row in gates):
@@ -290,6 +352,9 @@ class Implementation:
             raise Blocked(unstarted)
         if sum(1 for entry in data["final"] if entry.get("findings")) >= 2:
             raise Blocked("findings remain after the single scoped final review repair")
+        if self._stopped(data):
+            raise Blocked("a native turn recorded a stop for a human (a model outside local_models or another "
+                          "stop): the run is not resumed")
         inventory = self._inventory()
         ref = self.repo.git("rev-parse", "--verify", self.ref).decode().strip()
         head, moved = data["head"], "the feature ref moved since the interrupted run"
@@ -405,6 +470,19 @@ class Implementation:
                         if os.path.realpath(child) not in named)
         return rows
 
+    def _stopped(self, data):
+        """A recorded stop for a human, or a journaled `rejected_capability` turn: a resume never discards it."""
+        def walk(value):
+            if isinstance(value, dict):
+                return bool(value.get("stop")) or any(walk(item) for item in value.values())
+            return isinstance(value, list) and any(walk(item) for item in value)
+        if walk(data.get("phases", {})) or walk(data.get("final", [])):
+            return True
+        return any(row["event"] == "turn.end" and row.get("outcome") in ("rejected_capability", "capability_violation")
+                   or row["event"] == "supervision" and row.get("phase") == "rule" and row.get("outcome") == "capability"
+                   or row["event"] == "supervision" and row.get("phase") == "salvage" and row.get("outcome") == "refused"
+                   for row in native_config.read(self._journal_path()))
+
     def _resume(self, parallelism, plan=None):
         plan = plan or self._resume_plan()
         data, approval = self.ledger.data, self.record["id"]
@@ -493,17 +571,111 @@ class Implementation:
             if repair:
                 self._repair(worktree, final[-1]["findings"])
                 start, previous = 1, final[-1]["findings"]
-            self._finalize(worktree, start=start, previous=previous)
+            self._conclude(worktree, start=start, previous=previous)
         if (self.ledger.path.parent / f"integration-{resumes}").exists():
             self.ledger.save(preserved_worktree=True)
 
-    def _start(self, phase, task, base, *, repair=False):
+    def _baseline(self, phase, base):
+        """Native only: run the phase `verify` commands once on the phase base and keep each exit code (plan 150,
+        section 3.6). A command that timed out, was not reached or did not exit by itself is `unknown`. The result is
+        stored in the ledger, so a retry, a repair and a resume use it and never run the commands again. A failure of the
+        verification environment stops for a human before any turn."""
         state = self.ledger.data["phases"][phase.id]
+        if self.native is None or not phase.verify or "baseline" in state:
+            return dict(state.get("baseline", {}).get("exit", {}))
+        rows = [dict(row) for row in phase.verify]
+        codes = {" ".join(row["run"].split()): "unknown" for row in rows}
+        seen = set()
+        trusted = [row for row in rows if phases.verify_key(row) in self.verify_allowed]
+        if trusted:
+            try:
+                evidence = self.workers.verify_commands(base, "baseline", trusted)
+            except NeedsHuman:
+                raise
+            except Blocked:  # for example a working directory the phase itself creates: nothing is known
+                evidence = ()
+            for row, found in zip(trusted, evidence):
+                exit = found.exit
+                if exit.state == State.COMPLETED:
+                    code = 0  # it ended as the plan expects: never a failure on the base
+                elif (exit.state == State.FAILED and isinstance(exit.code, int) and exit.code > 0
+                      and exit.reason == "sandbox command exited unsuccessfully"):
+                    code = exit.code
+                else:
+                    code = "unknown"
+                key = " ".join(row["run"].split())
+                # one command text with different results (another cwd) is not known
+                codes[key] = "unknown" if key in seen and codes[key] != code else code
+                seen.add(key)
+        state["baseline"] = {"base": base, "exit": codes}
+        self.ledger.save()
+        return codes
+
+    def _turn_usage(self, label, ended=False):
+        """What one turn used, from its last supervision snapshot: `None` when it is missing or unreadable, or when the
+        turn ended and its snapshot is not the one written at the end (a later write failed: the figures are stale)."""
+        path = self.ledger.path.parent / "supervision" / f"{label}.json"
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+            with os.fdopen(fd, "rb") as handle:
+                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                    return None
+                record = json.loads(handle.read(1024 * 1024).decode("utf-8"))
+            own = record["own"]
+            if record["label"] != label or record["v"] != 1 or (ended and record["stage"] != "end"):
+                return None
+            found = {key: own[key] for key in BUDGET_KEYS}
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        ok = all(isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 for v in found.values())
+        return found if ok else None
+
+    def _budget(self, phase):
+        """Native, `enforce` mode with a phase budget (plan 150, section 3.6): what the earlier implementation attempts
+        of the phase used, as `Job.used`. The budget is cumulative over every attempt of the phase in this ledger,
+        retries, repairs and attempts after a resume included. A phase with nothing left, or a started turn whose
+        usage is unknown, stops for a human before any new turn. Anything else gives `()`.
+
+        `record` mode passes nothing (`()`), on purpose: it counts nothing and refuses nothing, so the `usage` and
+        would-stop figures of its snapshots cover one turn. The report and its proposed limits read `own`, the turn
+        alone, which is the same in both modes, so the calibration sample is not under-reported."""
+        found = (self.native or {}).get("supervision") or {}
+        caps = {key: found.get(f"phase_max_{key}") for key in BUDGET_KEYS}
+        if found.get("mode") != "enforce" or all(cap is None for cap in caps.values()):
+            return ()
+        rows = native_config.read(self._journal_path())
+        started = {row["task"] for row in rows if row["event"] == "turn.start"}
+        ended = {row["task"] for row in rows if row["event"] == "turn.end"}
+        used = dict.fromkeys(BUDGET_KEYS, 0)
+        for attempt in self.ledger.data["phases"][phase.id]["attempts"]:
+            label = attempt.get("label")
+            if not label or label not in started:
+                continue  # no turn started: nothing was used
+            turn = self._turn_usage(label, label in ended)
+            if turn is None:
+                raise NeedsHuman(f"native budget: the usage of {label} is unknown (no readable supervision snapshot "
+                                 f"of a started turn): phase {phase.id} needs a human decision")
+            for key in BUDGET_KEYS:
+                used[key] += turn[key]
+        for key, cap in caps.items():
+            if cap is not None and used[key] >= cap:
+                raise NeedsHuman(f"native budget: phase {phase.id} has no {key.replace('_', ' ')} left "
+                                 f"({round(used[key], 3)} of {cap} used by earlier attempts)")
+        return tuple(sorted((key, round(value, 3)) for key, value in used.items()))
+
+    def _start(self, phase, task, base, *, repair=False, seed=()):
+        state = self.ledger.data["phases"][phase.id]
+        if self.phase_eval and len(state["attempts"]) >= EVAL_ATTEMPTS:
+            raise Blocked(f"a phase evaluation allows {EVAL_ATTEMPTS} attempts for its phase")
+        baseline = self._baseline(phase, base) if phase.edits else {}
         if len(state["attempts"]) >= ATTEMPT_BUDGET:
             raise HumanRequired(f"phase {phase.id} used {ATTEMPT_BUDGET} attempts: a human decision is required")
+        used = self._budget(phase) if phase.edits else ()
         attempt = {"base": base, "state": "running", "number": len(state["attempts"]) + 1}
         if repair:
             attempt["repair"] = True
+        if seed:
+            attempt["seeded"] = sorted(change.path for change in seed)
         state["attempts"].append(attempt)
         state["state"] = "running"
         self.ledger.save()
@@ -520,7 +692,9 @@ class Implementation:
                                                       "label": label, "path": path, "base": base,
                                                       "state": "planned", "inventory": None})
                 self.ledger.save()
-            job = Job(Kind.IMPLEMENT, base, task, phase.level, phase.edits, phase.reads - phase.edits, label=label)
+            job = Job(Kind.IMPLEMENT, base, task, phase.level, phase.edits, phase.reads - phase.edits, label=label,
+                      checks=tuple(row["run"] for row in phase.verify) if self.native is not None else (),
+                      baseline=tuple(sorted(baseline.items())), used=used, seed=tuple(seed))
             handle = self.workers.start(job)
             attempt["worker"] = handle.events[0].worker_id
             self.ledger.save()
@@ -547,15 +721,20 @@ class Implementation:
         attempt["implementation"] = result_record(result, native)
         if native:
             attempt.update(session=result.session, worktree=result.workspace, outcome=result.outcome,
+                           identity=result.identity, settled=result.settled,
                            unexpected=[dict(row) for row in result.unexpected])
             for row in self.ledger.data["worktrees"]:
                 if row.get("phase") == phase.id and row.get("attempt") == attempt["number"]:
                     row["state"] = "used"
-            if result.outcome in native_config.POSSIBLY_ACTIVE:
+            if result.outcome in native_config.POSSIBLY_ACTIVE or result.outcome == "capability_violation":
                 self.ledger.data["orphan_sessions"].append(
                     {"phase": phase.id, "attempt": attempt["number"], "label": attempt["label"],
                      "session": result.session, "title": attempt["title"], "reason": result.outcome,
                      "outcome": result.outcome, "worktree": result.workspace})
+        if result.stop:
+            attempt["stop"] = result.stop
+        if result.salvage:
+            self._salvage(phase, attempt, result)
         attempt["deviations"] = [line.partition(":")[2].strip() for line in result.report.splitlines()
                                  if line.startswith("Deviations:") and line.partition(":")[2].strip().lower()
                                  not in ("", "none", "none.")]
@@ -568,7 +747,100 @@ class Implementation:
                 self._retain(phase, attempt, result.commit)
         self.ledger.save()
 
+    def _salvage(self, phase, attempt, result):
+        """The changes of a turn that ended `compaction_failed` (plan 150, section 3.7) go through the check of a completed
+        turn's commit: staged by the controller, then `git.validate`. A refusal stops for a human and nothing is kept."""
+        base = attempt["base"]
+        try:
+            staged = self.repo.stage(base, result.salvage, "TLD salvage of an interrupted worker turn")
+            git.validate(self.repo, base, staged, phase.edits, parents=(base,))
+        except Blocked as error:
+            attempt["stop"] = (_safe(f"native salvage: refused, a human decides ({error})")
+                               or "native salvage: refused, a human decides")  # never an empty stop
+            return
+        attempt["salvage"] = sorted(change.path for change in result.salvage)
+        self.salvaged[attempt["label"]] = tuple(result.salvage)
+
+    def _seed(self, attempt, base):
+        """The salvaged changes of `attempt` for a retry from `base`: only those whose base content is still the content
+        they were made from. A path whose base content moved is not seeded; the retry starts it from the new base."""
+        changes = self.salvaged.pop(attempt.get("label"), ())
+        if not changes:
+            return ()
+        current = self.repo.files(self.repo.catalog(base), {change.path for change in changes})
+        return tuple(change for change in changes if current.get(change.path) == change.before)
+
+    @staticmethod
+    def _native_task(phase_id, text, feedback):
+        return json.dumps({"phase": phase_id, "brief": text, "feedback": feedback,
+                           "instructions": "Work from the brief. Report deviations and any protected change needed."},
+                          ensure_ascii=False)
+
+    def _stored_brief(self, phase):
+        """The stored brief of the phase, read back and checked against its digest and the rebuilt text: a changed
+        stored brief stops the run."""
+        path = self.ledger.path.parent / "briefs" / f"{phase.id}.md"
+        expected = self.ledger.data["phases"][phase.id].get("brief_sha256")
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+            with os.fdopen(fd, "rb") as handle:
+                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                    raise OSError("not a regular file")
+                data = handle.read(MAX_PROMPT_BYTES + 1)
+        except OSError:
+            data = None
+        if (data is None or not expected or hashlib.sha256(data).hexdigest() != expected
+                or data != self.briefs[phase.id].encode("utf-8")):
+            raise NeedsHuman(f"brief: the stored brief of phase {phase.id} is missing or changed: a human decision "
+                             "is required")
+        return data.decode("utf-8")
+
+    def _fit(self, phase, feedback):
+        """Cut retry feedback until the prompt fits: check output (its tail), then role messages, then the end of the
+        failure. The brief is never cut."""
+        base = self.ledger.data["head"]
+
+        def fits(value):
+            task = self._phase_task(phase, value)
+            return len(encode_prompt(base, task, phase.edits).encode()) <= MAX_PROMPT_BYTES
+
+        def checks(value, n):
+            rows = []
+            for row in value["failed_checks"]:
+                exit = dict(row["exit"], **{key: row["exit"][key][-n:] if n else "" for key in ("stdout", "stderr")})
+                rows.append({**row, "exit": exit})
+            return {**value, "failed_checks": rows}
+
+        def messages(value, n):
+            return {**value, "role_messages": [str(row)[:n] for row in value["role_messages"]]}
+
+        def failure(value, n):
+            return {**value, "failure": value["failure"][:n]}
+
+        longest = {"failed_checks": lambda v: max([len(row["exit"][k]) for row in v["failed_checks"]
+                                                   for k in ("stdout", "stderr")], default=0),
+                   "role_messages": lambda v: max([len(str(row)) for row in v["role_messages"]], default=0),
+                   "failure": lambda v: len(v["failure"])}
+        def seeded(value, n):
+            return {**value, "seeded_files": value["seeded_files"][:n]} if "seeded_files" in value else value
+
+        longest["seeded_files"] = lambda v: len(v.get("seeded_files", ()))
+        order = (("failed_checks", checks), ("role_messages", messages), ("failure", failure), ("seeded_files", seeded))
+        for key, cut in order:
+            if fits(feedback):
+                return feedback
+            low, high = 0, longest[key](feedback)
+            while low < high:
+                middle = (low + high + 1) // 2
+                low, high = (middle, high) if fits(cut(feedback, middle)) else (low, middle - 1)
+            feedback = cut(feedback, low)
+        if not fits(feedback):
+            raise Blocked("brief: the worker prompt exceeds the local byte limit even without retry feedback")
+        return feedback
+
     def _phase_task(self, phase, feedback):
+        if self.native is not None:
+            return self._native_task(phase.id, self._stored_brief(phase), feedback)
         return json.dumps({"phase": phase.id, "plan": self.plan_path, "brief": phase.brief,
                            "acceptance": phase.acceptance, "feedback": feedback,
                            "instructions": "Follow the approved plan. Report deviations and any protected change needed."},
@@ -581,6 +853,10 @@ class Implementation:
             if not wave:
                 raise Blocked("no dependency-ready phase can be scheduled")
             base = self.ledger.data["head"]
+            for phase in wave:  # before any worker of the wave holds a slot
+                if phase.edits:
+                    self._baseline(phase, base)
+                    self._budget(phase)  # a phase with nothing left stops the wave before any turn starts
             running = [(phase, *self._start(phase, self._phase_task(phase, ""), base)) for phase in wave]
             for phase, attempt, handle in running:
                 self._collect(phase, attempt, handle)
@@ -609,6 +885,8 @@ class Implementation:
                     self._retain(phase, entry, row.commit)
                     commit = row.commit
         self.ledger.save()
+        if stop := next((row.stop for row in roles.results if row.stop), ""):
+            raise NeedsHuman(stop)
         if not roles.passed or roles.commit != commit:
             raise Blocked(f"required roles did not clear {point}")
         if any("protected-change:" in row.report.lower() for row in roles.results):
@@ -617,6 +895,8 @@ class Implementation:
 
     def _accept_phase(self, worktree, phase, attempt, *, retirement=True, fix=False):
         head, base = self.ledger.data["head"], attempt["base"]
+        if attempt.get("stop"):
+            raise NeedsHuman(attempt["stop"])
         if "rejection" in attempt:
             raise Blocked(attempt["rejection"])
         if attempt.get("result") is None and phase.edits:
@@ -676,13 +956,22 @@ class Implementation:
                 self.ledger.data["phases"][phase.id]["state"] = "failed"
                 self.ledger.save()
                 if (not retry or index + 1 == ATTEMPTS or attempt.get("integration") or
-                        isinstance(error, HumanRequired) or not phase.edits):
+                        isinstance(error, NeedsHuman) or not phase.edits):
                     raise
+                if self.phase_eval and len(self.ledger.data["phases"][phase.id]["attempts"]) >= EVAL_ATTEMPTS:
+                    raise  # the attempts are used up (a resume counts): the run reason is the error that ended the last one
                 feedback = {"failure": reason[:2000],
                             "failed_checks": [row for row in attempt.get("verification", [])
                                               if row["exit"]["state"] != State.COMPLETED][:3],
                             "role_messages": attempt.get("implement_phase", {}).get("messages", ())}
-                attempt, handle = self._start(phase, self._phase_task(phase, feedback), self.ledger.data["head"])
+                head = self.ledger.data["head"]
+                seed = self._seed(attempt, head) if self.native is not None else ()
+                if seed:  # the one seeded retry: the same brief, and a note of the files already in the worktree
+                    feedback = {**feedback, "seeded_files": sorted(change.path for change in seed),
+                                "seeded_note": SEEDED_NOTE}
+                if self.native is not None:
+                    feedback = self._fit(phase, feedback)
+                attempt, handle = self._start(phase, self._phase_task(phase, feedback), head, seed=seed)
                 self._collect(phase, attempt, handle)
             else:
                 return
@@ -716,6 +1005,15 @@ class Implementation:
                 commit = self.repo.stage(head, (Change(self.deviations_path, before, after),), "Record TLD plan deviations")
                 git.advance(self.repo, self.ref, head, commit)
                 self.ledger.save(head=commit)
+
+    def _conclude(self, worktree, **options):
+        """What follows the phases: the final review of a plan, or for a phase evaluation only the `dod` commands."""
+        if not self.phase_eval:
+            return self._finalize(worktree, **options)
+        entry = {"commit": self.ledger.data["head"], "verification": []}
+        self.ledger.data["evaluation"] = entry
+        self.ledger.save()
+        self._checks(entry["commit"], "dod", entry["verification"])
 
     def _finalize(self, worktree, *, start=0, previous=None):
         previous = list(previous or [])
@@ -751,6 +1049,8 @@ class Implementation:
                  "worker_deviations": worker_deviations}, self.toolkit))
             entry["review"] = result_record(result, self.native is not None)
             self.ledger.save()
+            if result.stop:
+                raise NeedsHuman(result.stop)
             if result.exit.state != State.COMPLETED:
                 raise Blocked("the complete integrated diff did not receive a valid final review")
             findings = finish.review_findings(result.report)
@@ -764,6 +1064,27 @@ class Implementation:
             self._repair(worktree, findings)
             previous = findings
 
+    def _fit_findings(self, phase, findings):
+        """The findings of the final review, each `detail` cut to the longest length at which the repair prompt fits;
+        refused before any attempt is recorded when it does not fit even with empty details."""
+        base = self.ledger.data["head"]
+
+        def cut(n):
+            return [{**item, "detail": item["detail"][:n]} for item in findings]
+
+        def fits(value):
+            return len(encode_prompt(base, self._phase_task(phase, value), phase.edits).encode()) <= MAX_PROMPT_BYTES
+
+        if fits(findings):
+            return findings
+        low, high = 0, max(len(item["detail"]) for item in findings)
+        while low < high:
+            middle = (low + high + 1) // 2
+            low, high = (middle, high) if fits(cut(middle)) else (low, middle - 1)
+        if not fits(cut(low)):
+            raise Blocked("brief: the repair prompt exceeds the local byte limit even without finding details")
+        return cut(low)
+
     def _repair(self, worktree, findings):
         repairs = {}
         for item in findings:
@@ -775,7 +1096,8 @@ class Implementation:
             if phase.id in repairs:
                 paths = frozenset(item["path"] for item in repairs[phase.id])
                 repair = replace(phase, edits=paths, reads=phase.reads | (phase.edits - paths))
-                attempt, handle = self._start(repair, self._phase_task(repair, repairs[phase.id]),
+                feedback = self._fit_findings(repair, repairs[phase.id])  # before the attempt is recorded
+                attempt, handle = self._start(repair, self._phase_task(repair, feedback),
                                               self.ledger.data["head"], repair=True)
                 self._collect(repair, attempt, handle)
                 self._try_phase(worktree, repair, attempt, retry=False)

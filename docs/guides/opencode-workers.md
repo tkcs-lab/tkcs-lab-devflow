@@ -75,6 +75,12 @@ object. Reject unknown modes or unsupported limits.
 | `worker-review` | Disposable snapshot mounted read-only. Deny execution of repository code. | Forward only the supplied loopback relay port. |
 | `worker-verify` | Disposable copy with preinstalled trusted dependencies and the supplied command in its selected working directory. | Deny all networking and host sockets. |
 
+The native route (`--runtime native`) uses the same runner, named by `runner` in the native configuration,
+in `worker-verify` mode only: for every verification command, the baseline run, `verify_seed check` and
+every seed preparation; for a worktree preparation the project argument is the implementation worktree.
+A native run without a runner is refused before any ledger ([run guide](opencode-native-run.md#the-native-configuration)).
+Meeting the isolation below is a deployment acceptance blocker that tld cannot check.
+
 In `worker-verify` mode, files the command writes under the home directory stay readable by the controller
 at the same path after the runner returns. The controller reads an exit-code marker there for a non-zero
 `expect_exit`; a runner without it makes such entries fail, never pass.

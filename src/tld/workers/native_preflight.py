@@ -2,12 +2,14 @@
 import subprocess
 import urllib.error
 import urllib.request
+from dataclasses import asdict
 
 import tld
 from tld.install import assets as installed, state
 from tld.roles import dispatch
 from tld.workers.local import UNAVAILABLE_ROLES
-from tld.workers.repository import Blocked
+from tld.workers import opencode_run, verify_seed
+from tld.workers.repository import Blocked, NeedsHuman
 
 
 def _assets(config):
@@ -22,7 +24,7 @@ def _assets(config):
 def _opencode(config):
     try:
         done = subprocess.run([str(config.executable), "--version"], stdin=subprocess.DEVNULL, capture_output=True,
-                              timeout=30)
+                              timeout=30, env=opencode_run.environment(config))  # no server password, no credential
         actual = done.stdout[:256].decode("utf-8", "replace").strip() if done.returncode == 0 else ""
     except (OSError, subprocess.SubprocessError):
         actual = ""
@@ -53,15 +55,28 @@ def check(config, project) -> dict:
         raise Blocked(f"native preflight: tld {tld.__version__} differs from the installed assets {assets}")
     actual = _opencode(config)
     _server(config)
-    return {"server": config.server, "opencode_version": actual, "tld_version": tld.__version__,
-            "assets_version": assets, "worktree_root": str(config.worktree_root)}
+    facts = {"server": config.server, "opencode_version": actual, "tld_version": tld.__version__,
+             "assets_version": assets, "worktree_root": str(config.worktree_root)}
+    if config.verify_seed:
+        try:
+            found = verify_seed.digest(config.verify_seed)
+        except OSError as error:
+            raise Blocked(f"native preflight: verify_seed cannot be read: {error.strerror or error}") from error
+        if found != config.verify_seed_sha256:
+            raise NeedsHuman(verify_seed.MISMATCH)
+        facts["verify_seed_sha256"] = found
+    if config.supervision is not None:
+        # a resume under other limits is refused: the facts are compared with the ledger's
+        facts["supervision"] = asdict(config.supervision)
+    return facts
 
 
-def roles(profile, phases, plan_path, deviations_path) -> None:
-    """Refuse a profile that needs a role the native route cannot run; the profile is never edited."""
+def roles(profile, phases, plan_path, deviations_path, *, phase_eval=False) -> None:
+    """Refuse a profile that needs a role the native route cannot run; the profile is never edited. A phase evaluation
+    runs only the `implement_phase` roles."""
     everything = sorted({path for phase in phases for path in phase.edits} | {plan_path, deviations_path})
     problems = []
-    for point in ("implement_phase", "implement_final", "dod"):
+    for point in ("implement_phase",) if phase_eval else ("implement_phase", "implement_final", "dod"):
         seen = set()
         groups = [sorted(phase.edits) for phase in phases] if point == "implement_phase" else [everything]
         for changed in groups:

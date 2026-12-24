@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from tld.plan.local import Invalid, safe_text, unique
+from tld.workers.progress import Limits as SupervisionLimits
 from tld.workers.repository import Blocked
 
 MAX_CONFIG = 65536
@@ -16,17 +17,23 @@ MAX_FIELD = 256
 LEVELS = ("fast", "standard", "strong")
 AGENT_KEYS = ("implement", "review")
 REQUIRED = ("version", "server", "executable", "opencode_version", "models", "local_models", "agents",
-            "worktree_root", "assets_dir", "verify_path", "deadline_seconds", "stall_seconds", "verify_seconds")
-OPTIONAL = ("output_bytes", "max_parallel", "dir_flag")
+            "worktree_root", "assets_dir", "verify_path", "deadline_seconds", "stall_seconds", "verify_seconds",
+            "runner")
+OPTIONAL = ("output_bytes", "max_parallel", "dir_flag", "verify_seed", "verify_seed_sha256", "supervision")
+SUPERVISION_MODES = ("record", "enforce")
+SUPERVISION_NUMBERS = ("no_progress_requests", "no_progress_seconds", "repeat_reads", "repeat_failures",
+                       "assess_seconds", "inspect_requests", "inspect_compactions", "oversized_read_bytes",
+                       "phase_max_requests", "phase_max_seconds", "phase_max_output_tokens")
 PATH_KEYS = ("executable", "worktree_root", "assets_dir")
 SECONDS_KEYS = ("deadline_seconds", "stall_seconds", "verify_seconds")
 
 # Typed turn outcomes after which the OpenCode server may still be running the turn: the controller killed or lost
 # the client (cancel, timeout, stall, output cap, a failed client exit) or could not confirm what the turn did
-# (incomplete, session_missing, session_invalid). A dead client says nothing about the server's turn.
+# (incomplete, session_missing, session_invalid). A dead client says nothing about the server's turn. `unsettled` is a
+# turn whose export never showed it finished (plan 150, section 3.5).
 POSSIBLY_ACTIVE = ("cancelled", "timed_out", "stalled", "output_limit", "incomplete", "session_missing",
-                   "session_invalid", "failed")
-EVENTS = ("worktree", "turn.start", "session", "turn.end", "attempt.abandoned", "resume")
+                   "session_invalid", "failed", "unsettled")
+EVENTS = ("worktree", "turn.start", "session", "turn.end", "attempt.abandoned", "resume", "supervision")
 ROLES = ("implement", "review", "role", "helper")
 JOURNAL_KEYS = ("v", "ts", "event", "run", "task", "attempt", "role", "session", "phase", "outcome",
                 "revision", "worktree")
@@ -51,6 +58,12 @@ class NativeConfig:
     output_bytes: int
     max_parallel: int
     dir_flag: bool
+    verify_seed: Path | None = None
+    verify_seed_sha256: str | None = None
+    supervision: SupervisionLimits | None = None  # None: no `supervision` key, the monitor runs with its defaults
+    # the administrator-provisioned runner that runs every command holding repository content (`worker-verify` mode of
+    # docs/guides/opencode-workers.md); a controller without one refuses to start
+    runner: Path | None = None
 
 
 def _invalid(key):
@@ -127,6 +140,79 @@ def _range(data, key, low, high, default=None):
     return value
 
 
+def _seed(data, project, state, worktree_root, verify_path):
+    """`verify_seed` and `verify_seed_sha256`: both or neither; the directory lies apart from the checkout, the state, the worktree root and verify_path."""
+    if ("verify_seed" in data) != ("verify_seed_sha256" in data):
+        raise Blocked("native config: verify_seed and verify_seed_sha256 are given together or not at all")
+    if "verify_seed" not in data:
+        return None, None
+    value, sha = data["verify_seed"], data["verify_seed_sha256"]
+    roots = (project, state, worktree_root, *verify_path.split(":"))
+    if (not isinstance(value, str) or not value or "\0" in value or not os.path.isabs(value)
+            or not _apart(value, roots)):
+        raise Blocked("native config: verify_seed must be an absolute directory outside the checkout, the controller "
+                      "state, the worktree root and verify_path")
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha):
+        raise _invalid("verify_seed_sha256")
+    return Path(value), sha
+
+
+def _runner(value, project, state, worktree_root):
+    """The runner: an absolute path apart from the checkout, the state and the worktree root (where a worker or the
+    server could replace it). Whether it exists and is executable is checked before any ledger (`native_preflight`)."""
+    roots = (project, state, worktree_root)
+    if (not isinstance(value, str) or not value or "\0" in value or not os.path.isabs(value)
+            or not _apart(value, roots)):
+        raise Blocked("native config: runner must be an absolute path outside the checkout, the controller state and "
+                      "the worktree root")
+    return Path(value)
+
+
+def checked_runner(config, *, project, state) -> Path:
+    """The resolved runner of `config`, or Blocked: there is no fallback and no override (docs/guides/opencode-workers.md,
+    "Administrator-provisioned runner"). A native controller and the native entry both call it before any work."""
+    if config.runner is None:
+        raise Blocked("native execution requires an administrator-provisioned runner (runner in the native config)")
+    given = Path(config.runner)
+    try:
+        resolved = given.resolve(strict=True)
+    except (OSError, RuntimeError):
+        raise Blocked("native runner: the administrator-provisioned runner does not exist") from None
+    places = (project, state, config.worktree_root)
+    if (not given.is_absolute() or not resolved.is_file() or not os.access(resolved, os.X_OK)
+            or any(resolved.is_relative_to(Path(place).resolve()) for place in places)):
+        raise Blocked("native runner: the administrator-provisioned runner must be an executable file outside the "
+                      "checkout, the controller state and the worktree root")
+    return resolved
+
+
+def _supervision(data, opencode_version):
+    """The optional `supervision` object (plan 150, section 3.6): `mode`, `probed_opencode_version` and positive integers.
+
+    `enforce` needs `probed_opencode_version` equal to the configured `opencode_version`."""
+    if not isinstance(data, dict):
+        raise _invalid("supervision")
+    for key in data:
+        if key not in ("mode", "probed_opencode_version", *SUPERVISION_NUMBERS):
+            raise _invalid(f"supervision.{key}")
+    mode = data.get("mode", "record")
+    if mode not in SUPERVISION_MODES:
+        raise _invalid("supervision.mode")
+    probed = data.get("probed_opencode_version")
+    if "probed_opencode_version" in data and not _text(probed):
+        raise _invalid("supervision.probed_opencode_version")
+    numbers = {}
+    for key in SUPERVISION_NUMBERS:
+        if key in data:
+            if not _int(data[key]) or data[key] < 1:
+                raise _invalid(f"supervision.{key}")
+            numbers[key] = data[key]
+    if mode == "enforce" and probed != opencode_version:
+        raise Blocked("native config: supervision mode enforce needs probed_opencode_version equal to "
+                      "opencode_version")
+    return SupervisionLimits(mode=mode, **numbers)
+
+
 def load(path, *, project, state):
     if not _outside(path, (project, state)):
         raise Blocked("native config: the file must lie outside the checkout and the controller state")
@@ -180,10 +266,13 @@ def load(path, *, project, state):
         raise _invalid("dir_flag")
     if dir_flag and data["opencode_version"] == "2.6.4":
         raise Blocked("native config: dir_flag is not supported by OpenCode 2.6.4 (it has no --dir)")
+    seed, seed_sha = _seed(data, project, state, paths["worktree_root"], verify_path)
+    supervision = _supervision(data["supervision"], data["opencode_version"]) if "supervision" in data else None
+    runner = _runner(data["runner"], project, state, paths["worktree_root"])
     return NativeConfig(1, server, paths["executable"], data["opencode_version"], dict(models), tuple(local),
                         dict(agents), paths["worktree_root"], paths["assets_dir"], verify_path,
                         seconds["deadline_seconds"], seconds["stall_seconds"], seconds["verify_seconds"],
-                        output_bytes, max_parallel, dir_flag)
+                        output_bytes, max_parallel, dir_flag, seed, seed_sha, supervision, runner)
 
 
 def _check(record):

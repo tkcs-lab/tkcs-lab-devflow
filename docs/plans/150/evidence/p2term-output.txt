@@ -1,0 +1,13 @@
+exit=124
+session=ses_d5cb7521dfferr0M2X0N1H5M01
+"outcome": "interrupted"
+"busy": 1798035779382
+"idle": 1798035803965
+"type": "user"
+"type": "assistant"
+"type": "reasoning"
+"type": "text"
+"type": "aborted"
+"type": "idle"
+"outcome": "interrupted"
+Session ses_d5cb7521dfferr0M2X0N1H5M01 deleted

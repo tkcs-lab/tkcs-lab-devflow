@@ -1,0 +1,171 @@
+{
+  "info": {
+    "id": "ses_d5cdbe97cffeVoTHhBDfBLh2V6",
+    "projectID": "d9682c184b314ebb821a8e9e1f91410f4ab3c536",
+    "model": {
+      "id": "local-coder",
+      "providerID": "bifrost",
+      "variant": "default"
+    },
+    "cost": 0,
+    "tokens": {
+      "input": 3237,
+      "output": 64,
+      "reasoning": 0,
+      "cache": {
+        "read": 11331,
+        "write": 0
+      }
+    },
+    "outcome": "succeeded",
+    "time": {
+      "created": 1798033381007,
+      "updated": 1798033391592,
+      "busy": 1798033382202,
+      "idle": 1798033391602
+    },
+    "title": "tld-probe-p1env",
+    "location": {
+      "directory": "<probe>/wt"
+    }
+  },
+  "messages": [
+    {
+      "id": "msg_2a3241699001l8sfKFwK1njhZq",
+      "time": {
+        "created": 1798033382219
+      },
+      "text": "Run the command: sh probe.sh. Run no other command and edit no file. Then reply with the single word done.",
+      "files": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_2a3241b56001Q66YBOzTW85Wqh",
+      "time": {
+        "created": 1798033382236,
+        "firstToken": 1798033388882,
+        "streamed": 1798033390093,
+        "completed": 1798033390915
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "local-coder",
+        "providerID": "bifrost",
+        "variant": "default"
+      },
+      "content": [
+        {
+          "type": "reasoning",
+          "text": "The user is asking me to run `sh probe.sh`, and to reply with just the single word \"done\" after that. I'll go ahead and do it.",
+          "native": {
+            "reasoningField": "reasoning_content",
+            "reasoningDetails": [
+              {
+                "type": "reasoning.text",
+                "text": "The user is asking me to run `sh probe.sh`, and to reply with just the single word \"done\" after that. I'll go ahead and do it.",
+                "index": 0
+              }
+            ]
+          },
+          "time": {
+            "created": 1798033388884,
+            "completed": 1798033390087
+          }
+        },
+        {
+          "type": "tool",
+          "id": "call_52uouzo1",
+          "name": "shell",
+          "executed": false,
+          "state": {
+            "status": "completed",
+            "input": {
+              "command": "sh probe.sh"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "MARKER=server\nHOME=<probe>/srvhome\nTMPDIR=<probe>/srvtmp\n<probe>/wt\n<probe>/wt\nglobal.find-links='/tmp/mb1-wheels'\nglobal.no-index='true'\n:env:.no-input='1'\n:env:.progress-bar='off'\n"
+              }
+            ],
+            "metadata": {
+              "status": "completed",
+              "truncated": false,
+              "exit": 0
+            }
+          },
+          "time": {
+            "created": 1798033390083,
+            "ran": 1798033390091,
+            "completed": 1798033390907
+          }
+        }
+      ],
+      "snapshot": {
+        "start": "b3a2303e7d69892fd736283e164b9fb82a816c71",
+        "end": "b3a2303e7d69892fd736283e164b9fb82a816c71",
+        "files": []
+      },
+      "finish": "tool-calls",
+      "rawFinish": "tool_calls",
+      "cost": 0,
+      "tokens": {
+        "input": 3092,
+        "output": 62,
+        "reasoning": 0,
+        "cache": {
+          "read": 4122,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_2a3243d51001ezhdhsOrnOfqE2",
+      "time": {
+        "created": 1798033390936,
+        "firstToken": 1798033391534,
+        "streamed": 1798033391575,
+        "completed": 1798033391592
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "local-coder",
+        "providerID": "bifrost",
+        "variant": "default"
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "done"
+        }
+      ],
+      "snapshot": {
+        "start": "b3a2303e7d69892fd736283e164b9fb82a816c71",
+        "end": "b3a2303e7d69892fd736283e164b9fb82a816c71",
+        "files": []
+      },
+      "finish": "stop",
+      "rawFinish": "stop",
+      "cost": 0,
+      "tokens": {
+        "input": 145,
+        "output": 2,
+        "reasoning": 0,
+        "cache": {
+          "read": 7209,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_2a3243ff2001etCOsgiqKlNLzd",
+      "time": {
+        "created": 1798033391602
+      },
+      "type": "idle",
+      "outcome": "succeeded"
+    }
+  ]
+}

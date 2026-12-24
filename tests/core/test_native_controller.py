@@ -18,7 +18,7 @@ from tld.workers import native_config, opencode_run
 from tld.workers.local import Job, Kind, Role
 from tld.workers.native import NativeController
 from tld.workers.native_config import NativeConfig
-from tld.workers.process import State
+from tld.workers.process import Exit, State
 from tld.workers.repository import Blocked, Repository
 
 FIXTURE = ROOT / "tests" / "fixtures" / "opencode-native" / "run-events.jsonl"
@@ -35,6 +35,9 @@ HERE = HERE_DIR
 FIXTURE = FIXTURE_FILE
 EXPORT = EXPORT_FILE
 flags = open(os.path.join(HERE, "mode")).read().strip().split("+")
+label = os.path.basename(os.getcwd())
+flags = [flag.split("@")[0] for flag in flags if "@" not in flag or flag.split("@")[1] == label] if any(
+    "@" in flag for flag in flags) else flags  # `flag@label` applies to that worktree only
 lines = open(FIXTURE).read().splitlines(True)
 export = json.load(open(EXPORT))
 SID = export["info"]["id"]
@@ -51,12 +54,38 @@ def git(*args):
 
 
 if sys.argv[1] == "session":
+    with open(os.path.join(HERE, "exports.jsonl"), "a") as handle:
+        handle.write(json.dumps({"cwd": os.getcwd()}) + "\n")
     if "exportfail" in flags or sys.argv[3] != SID:
         sys.stderr.write("Session not found\n")
         sys.exit(1)
     export["info"]["location"]["directory"] = os.getcwd()
+    # what the export shows of the end of the turn (plan 150, section 3.5); the default is a finished turn
+    if "exportunknown" in flags:
+        export["messages"][-1]["outcome"] = "running"
+    if "exportinterrupted" in flags:  # the captured export of a cancelled client
+        export["messages"][-1]["outcome"] = "interrupted"
+    if "exportidlebusy" in flags:
+        export["info"]["time"]["idle"] = export["info"]["time"]["busy"] - 1
+    if "exportopen" in flags:  # no idle message yet, or the captured export of a client killed by SIGKILL
+        export["messages"] = export["messages"][:-1]
+        export["info"].pop("outcome", None)
+    if "exportlate" in flags:  # the idle message appears with the third export of the session
+        count = os.path.join(HERE, "late-count")
+        seen = int(open(count).read()) + 1 if os.path.exists(count) else 1
+        open(count, "w").write(str(seen))
+        if seen < 4:
+            export["messages"] = export["messages"][:-1]
     if "noexportoutcome" in flags:
         del export["info"]["outcome"]
+    if "foreign" in flags:  # a middle assistant message answered by another model; info.model and the last message stay local
+        export["messages"][1]["model"] = {"id": "big", "providerID": "cloud", "variant": "default"}
+    if "nomessages" in flags:
+        export["messages"] = [m for m in export["messages"] if m["type"] != "assistant"]
+    if "wrongdir" in flags:
+        export["info"]["location"]["directory"] = "/elsewhere"
+    if "otherid" in flags:
+        export["info"]["id"] = "ses_other"
     json.dump(export, sys.stdout)
     sys.exit(0)
 
@@ -66,6 +95,8 @@ with open(os.path.join(HERE, "calls.jsonl"), "a") as handle:
                              "env": dict(os.environ)}) + "\n")
 if "edit" in flags:
     open("a.txt", "w").write("after\n")
+if "editx" in flags:
+    open("pkg/x.txt", "w").write("after\n")
 if "edit_out" in flags:
     open("outside.txt", "w").write("after\n")
 if "commit" in flags:
@@ -81,8 +112,13 @@ if "branch" in flags:
 
 def ready():
     open(os.path.join(HERE, "ready"), "w").write("1")
+    open(os.path.join(HERE, "ready-" + label), "w").write("1")
 
 
+if "hold" in flags:  # a turn blocked until the test releases it
+    open(os.path.join(HERE, "held-" + label), "w").write("1")
+    while not os.path.exists(os.path.join(HERE, "release-" + label)):
+        time.sleep(0.02)
 if "fail0" in flags:
     sys.exit(1)
 if "exit3" in flags:
@@ -153,7 +189,8 @@ def git(where, *args):
 def build_config(data):
     return NativeConfig(**{**data, "executable": Path(data["executable"]),
                            "worktree_root": Path(data["worktree_root"]), "assets_dir": Path(data["assets_dir"]),
-                           "local_models": tuple(data["local_models"])})
+                           "local_models": tuple(data["local_models"]),
+                           "runner": Path(data["runner"]) if data.get("runner") else None})
 
 
 @pytest.fixture
@@ -182,7 +219,8 @@ def env(tmp_path, request):
                 agents={"implement": "tld-implementer", "review": "tld-code-reviewer"},
                 worktree_root=str(tmp_path / "trees"), assets_dir=str(tmp_path / "assets"),
                 verify_path="/usr/local/bin:/usr/bin:/bin", deadline_seconds=30, stall_seconds=30,
-                verify_seconds=30, output_bytes=16 * 1024 * 1024, max_parallel=1, dir_flag=False)
+                verify_seconds=30, output_bytes=16 * 1024 * 1024, max_parallel=1, dir_flag=False,
+                runner=str(ROOT / "tests" / "fixtures" / "opencode-native" / "runner"))
     repo = Repository(project, {"verify": {"fast": ["grep -qx before a.txt"]}})
     counter = iter(range(1, 100))
 
@@ -198,11 +236,28 @@ def env(tmp_path, request):
                 pass
 
     request.addfinalizer(kill_children)
+    def exports():
+        path = tmp_path / "exports.jsonl"
+        return path.read_text().splitlines() if path.exists() else []
+
+    # the settlement clock and sleep: a wait only moves this clock, so no test waits (plan 150, section 3.5)
+    clock = SimpleNamespace(now=1000.0, waits=[])
+
+    def sleep(cancel, seconds):
+        clock.waits.append(seconds)
+        clock.now += seconds
+
+    def make(parallelism=1, **over):
+        controller = NativeController(repo, build_config({**data, **over}), state=state, run_id="run1",
+                                      parallelism=parallelism, feature="feature")
+        controller._settle_clock, controller._settle_sleep = lambda: clock.now, sleep
+        return controller
+
     ns = SimpleNamespace(tmp=tmp_path, project=project, base=base, state=state, repo=repo, data=data, calls=calls,
-                         journal=lambda: native_config.read(state / "native-journal.jsonl"))
+                         journal=lambda: native_config.read(state / "native-journal.jsonl"), exports=exports,
+                         clock=clock)
     ns.mode = lambda text: (tmp_path / "mode").write_text(text)
-    ns.make = lambda **over: NativeController(repo, build_config({**data, **over}), state=state, run_id="run1",
-                                              parallelism=1, feature="feature")
+    ns.make = make
     ns.job = lambda label=None, **kw: Job(Kind.IMPLEMENT, base, "Edit a.txt", "standard", frozenset({"a.txt"}),
                                           label=f"p1-{next(counter)}" if label is None else label, **kw)
     ns.review = lambda **kw: Job(Kind.REVIEW, base, "Review it", "standard", **kw)
@@ -225,6 +280,32 @@ def run_one(env, mode, job=None, **over):
         return controller.execute(job or env.job())
 
 
+@pytest.mark.parametrize("typed", ["rejected_capability", "capability_violation"])
+def test_a_cancel_after_containment_does_not_retype_the_outcome(env, monkeypatch, typed):
+    def work(self, run, job, at):
+        at.typed = typed
+        run.cancel.set()
+        return Exit(State.FAILED, reason="contained")
+
+    monkeypatch.setattr(NativeController, "_work", work)
+    with env.make() as controller:
+        result = controller.execute(env.job("p1-1"))
+    assert result.outcome == typed and result.exit.state == State.CANCELLED
+
+
+def test_the_time_figure_of_a_turn_is_taken_before_the_settlement(env, monkeypatch):
+    seen = []
+    settle = NativeController._settle
+
+    def watching(self, job, run, at):
+        seen.append(at.monitor._ended)
+        settle(self, job, run, at)
+
+    monkeypatch.setattr(NativeController, "_settle", watching)
+    run_one(env, "edit")
+    assert seen and seen[0] is not None
+
+
 def test_native_invocation_in_linked_worktree(env):
     env.mode("edit")
     with env.make() as controller:
@@ -245,7 +326,8 @@ def test_native_invocation_in_linked_worktree(env):
         assert env.events() == ["worktree", "turn.start", "session", "turn.end"]
         assert [row["session"] for row in env.journal()] == [None, None, SESSION, SESSION]
         assert env.journal()[-1]["outcome"] == "completed" and env.journal()[0]["worktree"] == str(worktree)
-        # every turn of the run has its own title
+        # every turn of the run has its own title; the review turn edits nothing (an edit of its snapshot fails it)
+        env.mode("stream")
         again = controller.execute(env.review())
         assert again.outcome == "completed"
         assert env.calls()[1]["argv"][10] == "tld-run1-review-2"
@@ -486,10 +568,14 @@ def test_native_implementation_without_label_or_change_fails(env):
 def test_native_review_job_uses_scratch_snapshot_and_review_agent(env):
     result = run_one(env, "stream", env.review(read_paths=frozenset({"pkg/x.txt"})))
     assert result.outcome == "completed" and result.report == "done" and result.session == SESSION
-    assert result.workspace is None and result.commit is None and not Path(env.data["worktree_root"]).exists()
+    assert result.workspace is None and result.commit is None
     call = env.calls()[0]
     assert call["argv"][call["argv"].index("--agent") + 1] == "tld-code-reviewer"
-    assert not call["dot_git"] and not Path(call["cwd"]).is_relative_to(env.tmp / "trees")
+    # was: outside the worktree root; the server sees only the shared workspace, so the snapshot is under
+    # `<worktree_root>/.snapshots`, never in a run's worktree directory, and is removed after the turn (fix round 7)
+    snapshots = (env.tmp / "trees" / ".snapshots").resolve()
+    assert not call["dot_git"] and Path(call["cwd"]).is_relative_to(snapshots)
+    assert not (env.tmp / "trees" / "run1").exists() and list(snapshots.iterdir()) == []
     assert Path(call["cwd"]).name == "project" and not Path(call["cwd"]).exists()
     assert env.events() == ["turn.start", "session", "turn.end"]
 
@@ -593,3 +679,272 @@ def _denied(command):
 def test_implement_deny_list_stops_only_the_literal_commands():
     assert all(_denied(command) for command in DENIED)
     assert not any(_denied(command) for command in BYPASSES)
+
+
+def test_native_needs_human_sets_stop_and_is_never_delivery(env, monkeypatch):
+    from tld.workers.repository import NeedsHuman
+    message = "verification environment: prepare-env failed: boom"
+
+    def stop(*args, **kwargs):
+        raise NeedsHuman(message)
+
+    with env.make() as controller:
+        monkeypatch.setattr(controller, "_work", stop)
+        result = controller.execute(env.job())
+    assert result.stop == message and result.exit.state == State.FAILED and result.exit.reason == message
+    assert result.commit is None and result.changes == () and result.outcome == "failed"
+    assert env.calls() == []
+    ordinary = run_one(env, "report", env.review())
+    assert ordinary.stop == ""
+
+
+def test_native_accept_phase_raises_the_recorded_stop():
+    from tld.implementation.controller import Implementation
+    from tld.workers.repository import NeedsHuman
+    stub = object.__new__(Implementation)
+    stub.ledger = SimpleNamespace(data={"head": "h"})
+    with pytest.raises(NeedsHuman, match="verify seed: digest differs"):
+        stub._accept_phase(None, None, {"base": "b", "stop": "verify seed: digest differs"})
+
+
+# plan 150, section 3.3: which model answered, and whether the export is this turn's
+def test_native_foreign_model_in_a_middle_message_stops_a_finished_phase_turn(env):
+    result = run_one(env, "edit+foreign", env.job("p1-1"))
+    assert result.outcome == "rejected_capability" and result.identity == "unverified"
+    assert result.commit is None and result.changes == () and result.exit.state == State.FAILED
+    assert result.stop == f"native session: the turn used a model outside local_models (cloud/big; {SESSION})"
+    assert "rejected_capability" not in native_config.POSSIBLY_ACTIVE
+    assert env.journal()[-1]["outcome"] == "rejected_capability"
+
+
+@pytest.mark.parametrize("job", ["role", "review"])
+def test_native_foreign_model_stops_a_role_and_the_final_review(env, job):
+    from tld.workers.local import Job, Kind, Role
+    work = (Job(Kind.ROLE, env.base, "Role", "standard", role=Role("code-reviewer", "implement_phase", "review"))
+            if job == "role" else env.review())
+    result = run_one(env, "report+foreign", work)
+    assert result.outcome == "rejected_capability" and result.stop.endswith(f"(cloud/big; {SESSION})")
+    assert result.report == "" and result.exit.state == State.FAILED
+
+
+def test_native_foreign_model_after_a_timed_out_turn_still_stops(env):
+    result = run_one(env, "sleep+foreign", deadline_seconds=2)
+    assert result.outcome == "timed_out" and result.session is None  # no session id was streamed
+    # was `result.stop == ""`: a turn with no session id is unsettled, so it stops for a human (plan 150, section 3.5)
+    assert result.stop == "native session: the turn may still be running (unknown)" and result.identity == "unverified"
+    env.mode("first_sleep+foreign")
+    with env.make(deadline_seconds=2) as controller:
+        result = controller.execute(env.job("p1-2"))
+    assert result.outcome == "timed_out" and result.session == SESSION and result.identity == "unverified"
+    assert result.stop.endswith(f"(cloud/big; {SESSION})")
+
+
+@pytest.mark.parametrize("flag", ["wrongdir", "otherid"])
+def test_native_export_of_another_directory_or_id_is_unverified(env, flag):
+    result = run_one(env, f"edit+{flag}", env.job("p1-1"))
+    assert result.outcome == "session_invalid" and result.identity == "unverified"
+    # was `result.stop == ""`: an export that is not this turn's does not show it finished (plan 150, section 3.5)
+    assert result.stop == f"native session: the turn may still be running ({SESSION})" and result.settled is False
+    assert result.commit is None
+
+
+def test_native_local_models_are_verified_and_failed_export_is_unverified(env):
+    done = run_one(env, "edit", env.job("p1-1"))
+    assert done.outcome == "completed" and done.identity == "verified" and done.stop == ""
+    assert run_one(env, "edit+exportfail", env.job("p1-2")).identity == "unverified"
+    assert run_one(env, "edit+nosession", env.job("p1-3")).identity == "unverified"
+
+
+def test_native_unconfirmed_export_is_never_used_for_a_stop():
+    from tld.workers import opencode_run
+    data = {"info": {"id": "ses_a", "location": {"directory": "/w"}}, "messages": [
+        {"type": "assistant", "model": {"id": "a", "providerID": "p"}},
+        {"type": "assistant", "model": {"id": "b", "providerID": "q"}},
+        {"type": "assistant", "model": {"id": "a", "providerID": "p"}}, {"type": "assistant"}, {"type": "idle"}]}
+    assert opencode_run.foreign_models(data, ["p/a"]) == ["q/b", "unknown"]
+    assert opencode_run.foreign_models({}, ["p/a"]) == []
+    assert not opencode_run.this_turn(data, "ses_b", "/w") and not opencode_run.this_turn(data, "ses_a", "/x")
+    assert opencode_run.this_turn(data, "ses_a", "/w")
+
+
+def test_native_export_without_assistant_messages_is_never_verified(env):
+    result = run_one(env, "edit+nomessages", env.job("p1-1"))
+    assert result.identity == "unverified" and result.outcome == "session_invalid" and result.commit is None
+    assert opencode_run.foreign_models({"info": {"model": {"id": "big", "providerID": "cloud"}}}, [MODEL]) == ["cloud/big"]
+    assert not opencode_run.shows_models({"messages": None}) and not opencode_run.shows_models({"messages": [1]})
+
+
+# -- Scenario: Abnormal end before retry (plan 150, section 3.5) ---------------------------------------------
+
+DOUBT = r"native session: the turn may still be running \(ses_[A-Za-z0-9]+\)"
+# one abnormal end per typed outcome: the mode, the configuration it needs and the outcome it gives
+ABNORMAL = [("failed", "edit+first_fail", {}), ("timed_out", "first_sleep", {"deadline_seconds": 2}),
+            ("stalled", "first_sleep", {"stall_seconds": 1}), ("output_limit", "edit+big", {"output_bytes": 256 * 1024}),
+            ("incomplete", "edit+toolcalls", {})]
+
+
+def abnormal(env, outcome, mode, over, *flags):
+    result = run_one(env, "+".join([mode, *flags]), env.job("p1-1"), **over)
+    assert result.outcome == outcome and result.session == SESSION and result.commit is None
+    return result
+
+
+@pytest.mark.parametrize("outcome, mode, over", ABNORMAL, ids=[row[0] for row in ABNORMAL])
+def test_an_abnormal_turn_that_the_export_shows_finished_is_settled(env, outcome, mode, over):
+    result = abnormal(env, outcome, mode, over)
+    assert result.settled is True and result.stop == ""
+    assert env.clock.waits == [] and len(env.exports()) == 1  # the export read for identity already showed it
+    assert env.journal()[-1]["outcome"] == outcome
+    assert (env.state / "supervision" / "p1-1.json").is_file()
+    assert json.loads((env.state / "supervision" / "p1-1.json").read_text())["settled"] is True
+
+
+@pytest.mark.parametrize("outcome, mode, over", ABNORMAL, ids=[row[0] for row in ABNORMAL])
+def test_an_abnormal_turn_that_never_settles_stops_for_a_human_after_30_seconds(env, outcome, mode, over):
+    result = abnormal(env, outcome, mode, over, "exportopen")
+    assert result.settled is False and result.exit.state != State.COMPLETED
+    assert result.stop.startswith("native session: the turn may still be running (" + SESSION + ")")
+    assert env.clock.waits == [2] * 15 and env.clock.now == 1030.0  # 30 s of the fake clock, not one more
+    assert len(env.exports()) == 1 + 16  # identity, then a poll every 2 s
+    # the cause stays visible: an outcome in POSSIBLY_ACTIVE is kept, and the journal ends the turn after the wait
+    assert result.outcome == outcome and env.journal()[-1]["outcome"] == outcome
+    assert env.events() == ["worktree", "turn.start", "session", "turn.end"]
+
+
+@pytest.mark.parametrize("flag", ["exportunknown", "exportidlebusy", "exportopen", "wrongdir", "otherid", "exportfail"])
+def test_an_export_that_does_not_show_the_turn_finished_is_not_settled(env, flag):
+    result = abnormal(env, "failed", "edit+first_fail", {}, flag)
+    assert result.settled is False and result.stop.startswith("native session: the turn may still be running")
+    assert sum(env.clock.waits) == 30
+
+
+def test_a_turn_that_settles_while_polled_is_settled(env):
+    result = abnormal(env, "failed", "edit+first_fail", {}, "exportlate")
+    assert result.settled is True and result.stop == ""
+    assert env.clock.waits == [2, 2] and len(env.exports()) == 4
+
+
+def test_a_failed_export_and_a_late_one_stop_at_the_same_30_seconds(env):
+    # the export fails every time: nothing is shown, the wait is the same
+    result = run_one(env, "edit+first_fail+exportfail", env.job("p1-1"))
+    assert result.outcome == "failed" and result.settled is False and result.session == SESSION
+    assert result.stop == "native session: the turn may still be running (" + SESSION + ")"
+    assert sum(env.clock.waits) == 30 and set(env.clock.waits) == {2}
+
+
+def test_a_turn_without_a_session_id_is_unsettled_and_never_polled(env):
+    result = run_one(env, "fail0", env.job("p1-1"))
+    assert result.outcome == "failed" and result.session is None
+    assert result.settled is False and result.stop == "native session: the turn may still be running (unknown)"
+    assert env.clock.waits == [] and env.exports() == []
+
+
+@pytest.mark.parametrize("outcome, mode, over", [("timed_out", "sleep", {"deadline_seconds": 2}),
+                                                  ("session_missing", "edit+nosession", {})])
+def test_an_abnormal_turn_with_no_session_in_its_output_is_unsettled(env, outcome, mode, over):
+    result = run_one(env, mode, env.job("p1-1"), **over)
+    assert result.outcome == outcome and result.settled is False and result.stop.endswith("(unknown)")
+    assert env.clock.waits == [] and env.exports() == []
+
+
+def cancelled(env, *flags):
+    env.mode("+".join(["first_sleep", *flags]))
+    with env.make() as controller:
+        handle = controller.start(env.job("p1-1"))
+        assert wait_for(lambda: (env.tmp / "ready").exists())
+        time.sleep(0.5)
+        handle.cancel()
+        return handle.result()
+
+
+def test_a_cancelled_turn_keeps_its_outcome_and_is_settled_when_its_export_shows_it(env):
+    result = cancelled(env, "exportinterrupted")  # the captured export of a client ended by SIGINT
+    assert result.outcome == "cancelled" and result.session == SESSION and result.exit.state == State.CANCELLED
+    assert result.settled is True and result.stop == ""
+    assert env.journal()[-1]["outcome"] == "cancelled" and env.clock.waits == []
+
+
+def test_a_cancelled_turn_keeps_its_outcome_and_is_unsettled_when_its_export_shows_no_end(env):
+    result = cancelled(env, "exportopen")  # the captured export of a client killed with SIGKILL alone
+    assert result.outcome == "cancelled" and result.exit.state == State.CANCELLED and result.session == SESSION
+    assert result.settled is False and result.stop.startswith("native session: the turn may still be running (")
+    assert env.clock.waits == []  # a cancel ends the wait at once: one sample, no polling
+    assert len(env.exports()) == 2  # the identity export and that one sample
+    assert env.journal()[-1]["outcome"] == "cancelled"
+
+
+def test_a_cancelled_turn_without_a_session_is_unsettled(env):
+    env.mode("sleep")
+    with env.make() as controller:
+        handle = controller.start(env.job("p1-1"))
+        assert wait_for(lambda: (env.tmp / "ready").exists())
+        handle.cancel()
+        result = handle.result()
+    assert result.outcome == "cancelled" and result.settled is False and result.stop.endswith("(unknown)")
+
+
+def test_a_turn_that_ended_well_is_not_polled(env):
+    result = run_one(env, "edit", env.job("p1-1"))
+    assert result.outcome == "completed" and result.settled is True and result.stop == ""
+    assert env.clock.waits == [] and len(env.exports()) == 1
+
+
+def test_a_review_turn_is_not_a_settled_check(env):
+    result = run_one(env, "toolcalls+exportopen", env.review())
+    assert result.outcome == "incomplete" and result.settled is True and result.stop == ""
+    assert env.clock.waits == []
+
+
+@pytest.mark.parametrize("cause", ["no_progress", "limit_exceeded", "capability_violation", "compaction_failed"])
+def test_a_stop_cause_that_is_not_shown_finished_becomes_unsettled(env, cause):
+    from threading import Event
+    from tld.workers.native import _Attempt
+    env.mode("exportopen")
+    with env.make() as controller:
+        at, run = _Attempt(), SimpleNamespace(cancel=Event())
+        at.started, at.typed, at.session, at.path = True, cause, SESSION, env.tmp
+        controller._settle(env.job("p1-1"), run, at)
+        assert at.settled is False and at.typed == "unsettled" and at.cause == cause
+        assert "unsettled" in native_config.POSSIBLY_ACTIVE and at.stop.startswith("native session: the turn may")
+        again = _Attempt()
+        again.started, again.typed, again.session, again.path = True, cause, SESSION, env.tmp
+        env.mode("edit")  # an export that shows it finished
+        controller._settle(env.job("p1-2"), run, again)
+        assert again.settled is True and again.typed == cause and again.cause == "" and again.stop == ""
+
+
+def test_a_controller_interrupted_while_polling_leaves_an_open_turn(env):
+    def interrupt(cancel, seconds):
+        raise KeyboardInterrupt
+
+    env.mode("edit+first_fail+exportopen")
+    with env.make() as controller:
+        controller._settle_sleep = interrupt
+        with pytest.raises(KeyboardInterrupt):
+            controller.execute(env.job("p1-1"))
+    assert env.events() == ["worktree", "turn.start", "session"]  # no turn.end: the turn is open for the resume
+
+
+# -- Scenario: Independent cancellation -----------------------------------------------------------------------
+
+
+def test_two_workers_one_cancelled_while_the_other_is_blocked_the_other_completes_with_its_own_commit(env):
+    env.mode("sleep@p1-1+hold@p1-2+editx@p1-2")
+    one = env.job("p1-1")
+    two = Job(Kind.IMPLEMENT, env.base, "Edit x", "standard", frozenset({"pkg/x.txt"}), label="p1-2")
+    with env.make(parallelism=2, max_parallel=2) as controller:
+        first, second = controller.start(one), controller.start(two)
+        assert wait_for(lambda: (env.tmp / "ready-p1-1").exists() and (env.tmp / "held-p1-2").exists())
+        first.cancel()  # the first worker is cancelled while the second is blocked in its turn
+        cancelled_result = first.result()
+        assert cancelled_result.outcome == "cancelled" and cancelled_result.commit is None
+        assert second.events[-1].state == State.RUNNING  # still blocked: nothing of the cancel reached it
+        (env.tmp / "release-p1-2").write_text("1")
+        done = second.result()
+    assert done.outcome == "completed" and done.exit.state == State.COMPLETED and done.settled is True
+    assert [change.path for change in done.changes] == ["pkg/x.txt"] and done.commit
+    assert git(env.project, "diff", "--name-only", env.base, done.commit).splitlines() == ["pkg/x.txt"]
+    assert git(env.project, "show", f"{done.commit}:pkg/x.txt") == "after"
+    assert done.workspace != cancelled_result.workspace
+    ended = {row["task"]: row["outcome"] for row in env.journal() if row["event"] == "turn.end"}
+    assert ended == {"p1-1": "cancelled", "p1-2": "completed"}

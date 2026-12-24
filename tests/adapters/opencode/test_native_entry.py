@@ -25,7 +25,8 @@ from conftest import ROOT
 from plan_contract_support import reseal
 from test_implement import FakeGitHub as LegacyGitHub, execution  # noqa: F401
 from test_plan import BRANCH, git, repo  # noqa: F401
-from test_plan_contract_controller import FakeGitHub, plan_file_args, v2_text
+from test_plan_contract_controller import FakeGitHub, execution_text, plan_file_args
+from test_plan_contract_controller import v2_text as plan_v2_text
 from test_worker import runner_fixture  # noqa: F401
 
 import implement
@@ -135,8 +136,21 @@ def digest(path):
     return result.hexdigest()
 
 
+@pytest.fixture(autouse=True)
+def keep_sigint_disposition():
+    """`interrupt_when_ready` may replace the SIGINT handler; give the next test the one it started with."""
+    before = signal.getsignal(signal.SIGINT)
+    yield
+    signal.signal(signal.SIGINT, before)
+
+
 def interrupt_when_ready(ready, seconds=60):
-    """What Ctrl-C does: a SIGINT for the main thread, once the fake has started its long turn."""
+    """What Ctrl-C does: a SIGINT for the main thread, once the fake has started its long turn.
+
+    A process started from a non-interactive background shell (`cmd &`, a CI step) inherits SIGINT as ignored and
+    Python then installs no handler, so the signal would do nothing and the fake's turn would run into its deadline.
+    """
+    signal.signal(signal.SIGINT, signal.default_int_handler)
     main = threading.main_thread().ident
 
     def go():
@@ -148,6 +162,22 @@ def interrupt_when_ready(ready, seconds=60):
             time.sleep(0.02)
 
     threading.Thread(target=go, daemon=True).start()
+
+
+CROSS_CUTTING = "\n### 3.1 Cross-cutting requirements\n\n- Touch only the approved files.\n"
+
+
+def native_base():
+    """The execution plan with the cross-cutting requirements subsection that a native brief needs."""
+    base = execution_text()
+    old = "Display the example first, with its description on the next line.\n"
+    assert base.count(old) == 1
+    return base.replace(old, old + CROSS_CUTTING)
+
+
+def v2_text(*args, **kwargs):
+    """The native fixtures' plan: the shared version 2 plan plus the cross-cutting subsection."""
+    return plan_v2_text(*args, **{"base": native_base(), **kwargs})
 
 
 class Native:
@@ -172,7 +202,8 @@ class Native:
                          opencode_version=VERSION, models={level: MODEL for level in ("fast", "standard", "strong")},
                          local_models=[MODEL], agents={"implement": "tld-implementer", "review": "tld-code-reviewer"},
                          worktree_root=str(self.wt), assets_dir=str(self.assets), verify_path="/usr/bin:/bin",
-                         deadline_seconds=120, stall_seconds=120, verify_seconds=120, max_parallel=1)
+                         deadline_seconds=120, stall_seconds=120, verify_seconds=120, max_parallel=1,
+                         runner=str(FIXTURES / "runner"))
         self.config_file = tmp_path / "native.json"
         self.write_config()
         self.args = SimpleNamespace(**{**vars(args), "runtime": "native", "native_config": self.config_file,
@@ -233,6 +264,16 @@ class Native:
 
 
 @pytest.fixture
+def cross_execution(monkeypatch, request):
+    """The manual-route `execution` fixture, its plan with the cross-cutting subsection a native brief needs. Ask for
+    it before `nat`: the fixture value is built once, here, with the patched plan."""
+    import test_implement
+    old = "Display the example first, with its description on the next line.\n"
+    monkeypatch.setattr(test_implement, "PLAN", test_implement.PLAN.replace(old, old + CROSS_CUTTING))
+    return request.getfixturevalue("execution")
+
+
+@pytest.fixture
 def nat(execution, repo, monkeypatch, tmp_path, request):
     return Native(execution, repo, monkeypatch, tmp_path, request)
 
@@ -281,6 +322,24 @@ def test_main_native_resume_without_pull_request_reports_verified_run(monkeypatc
     assert out.out == "Run verified. Publish with --resume-publication.\n"
     assert out.err == ""
     assert (seen[0].runtime, seen[0].resume) == ("native", True)
+
+
+def test_native_without_a_runner_fails_closed_before_the_approval_and_the_ledger(nat, monkeypatch):
+    """Every verification and preparation command runs through the administrator-provisioned runner: a native run
+    without one is refused before the approval is read and before any ledger exists. No variable replaces it."""
+    used = []
+    real = implement.load_approved
+    monkeypatch.setattr(implement, "load_approved", lambda *a, **k: used.append(a) or real(*a, **k))
+    monkeypatch.setenv("TLD_NATIVE_RUNNER", str(FIXTURES / "runner"))
+    data = {key: value for key, value in nat.data.items() if key != "runner"}
+    nat.config_file.write_text(json.dumps(data))
+    with pytest.raises(Blocked, match="native config: runner is missing or invalid"):
+        nat.run()
+    nat.write_config(runner="relative/runner")
+    with pytest.raises(Blocked, match="native config: runner"):
+        nat.run()
+    assert used == []
+    nat.no_ledger()
 
 
 def test_native_refuses_legacy_options(nat):
@@ -419,6 +478,15 @@ def test_opencode_version_output_is_bounded_and_printable(nat):
     assert "\x1b" not in str(error.value) and len(str(error.value)) < 400
 
 
+def test_interrupt_helper_works_when_sigint_is_inherited_as_ignored(tmp_path):
+    signal.signal(signal.SIGINT, signal.SIG_IGN)  # how a process started with `cmd &` in a script begins
+    ready = tmp_path / "ready"
+    ready.write_text("1")
+    with pytest.raises(KeyboardInterrupt):
+        interrupt_when_ready(ready)  # the file exists, so the signal can arrive before the call returns
+        time.sleep(30)
+
+
 def test_resume_refuses_a_different_scope_file(nat, tmp_path):
     nat.mode("sleep")
     interrupt_when_ready(nat.tmp / "ready")
@@ -433,8 +501,9 @@ def test_resume_refuses_a_different_scope_file(nat, tmp_path):
         nat.run(resume=True, scopes=scopes)
 
 
-def test_resume_refuses_scopes_that_differ_from_the_interrupted_run(nat, execution):
+def test_resume_refuses_scopes_that_differ_from_the_interrupted_run(cross_execution, nat):
     """A scope-file (manual route) approval: the scopes differ from the ones the run was interrupted with."""
+    execution = cross_execution
     args = execution[0]
     nat.args = SimpleNamespace(**{**vars(nat.args), "approval": args.approval, "scopes": args.scopes})
     nat.ident, nat.dir = args.approval, execution[1].parent
@@ -555,6 +624,17 @@ def test_native_resume_requires_ledger(nat):
     with pytest.raises(Blocked, match="nothing to resume: no ledger for this approval"):
         nat.run(resume=True)
     nat.no_ledger()
+
+
+def test_native_resume_never_reads_a_ledger_through_a_link(nat):
+    ledger = nat.dir / "ledger.json"
+    nat.dir.mkdir(mode=0o700, exist_ok=True)
+    real = nat.dir / "real.json"
+    real.write_text("{}")
+    ledger.symlink_to(real)
+    with pytest.raises(Blocked, match="the execution ledger of this approval cannot be read"):
+        nat.run(resume=True)
+    assert nat.factory_calls == []
 
 
 def test_native_fresh_run_refuses_existing_ledger_and_branch(nat):
@@ -682,3 +762,40 @@ def test_claude_route_isolated():
                 text = path.read_text(errors="replace")
                 assert not [name for name in names if name in text], f"{path} mentions the native route"
     assert "--runtime" not in (ROOT / "playbooks" / "implement.md").read_text()
+
+
+# -- Scenarios: Incomplete contract, Unresolved or oversized brief ----------------------------------------------
+
+STEPS = '"1. Change hello.txt to start with the example."'
+REFUSALS = {
+    "missing-section": (lambda text: text.replace(STEPS, '"1. Change hello.txt as section 9.9 says."'),
+                        "the plan has no section 9.9"),
+    "no-cross-cutting": (lambda text: text.replace(CROSS_CUTTING, ""), r"exactly one subsection.*\(it has 0\)"),
+    "two-cross-cutting": (lambda text: text.replace(CROSS_CUTTING, CROSS_CUTTING +
+                                                    "\n### 3.2 More Cross-cutting requirements\n\nMore.\n"),
+                          r"exactly one subsection.*\(it has 2\)"),
+    "empty-cross-cutting": (lambda text: text.replace("- Touch only the approved files.\n", ""), "is empty"),
+    "missing-scenario": (lambda text: text.replace('acceptance: ["grep -q Example hello.txt exits 0"]',
+                                                   'acceptance: ["Scenario `Nope` passes as a test"]'),
+                         "no Scenario `Nope`"),
+    "oversized": (lambda text: text.replace(STEPS, '"1. Change hello.txt. ' + "x" * 43000 + '"'),
+                  "over the limit of 48000"),
+}
+
+
+@pytest.mark.parametrize("case", REFUSALS)
+def test_an_incomplete_or_oversized_brief_is_refused_before_any_ledger_ref_or_gate(case, execution, repo, monkeypatch,
+                                                                                    tmp_path, request):
+    change, match = REFUSALS[case]
+    original = v2_text
+    monkeypatch.setattr(sys.modules[__name__], "v2_text", lambda *a, **k: change(original(*a, **k)))
+    nat = Native(execution, repo, monkeypatch, tmp_path, request)
+    with pytest.raises(Blocked, match=match):
+        nat.run()
+    nat.no_ledger()  # no ledger: the approval is unused
+    assert nat.gates == [] and nat.github.branch == nat.github.start
+    assert not (tmp_path / "calls.jsonl").exists()
+    local = subprocess.run(["git", "-C", str(nat.project), "rev-parse", "--verify", "-q", f"refs/heads/{BRANCH}"])
+    assert local.returncode == 1
+    assert subprocess.run(["git", "-C", str(nat.project), "for-each-ref", "refs/heads/feature"],
+                          capture_output=True, text=True).stdout == ""

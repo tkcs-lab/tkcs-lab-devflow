@@ -26,6 +26,10 @@ class Blocked(ValueError):
     """The controller could not validate the requested operation or its result."""
 
 
+class NeedsHuman(Blocked):
+    """A stop that only a human can resolve: the controller never retries it."""
+
+
 @dataclass(frozen=True)
 class File:
     mode: int

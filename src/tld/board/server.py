@@ -38,6 +38,7 @@ import sys
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -439,16 +440,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def _read_body(self, limit: int = MAX_BODY, seconds: float | None = None) -> bytes | None:
         """The request body, or None after an error response has been sent."""
+        body, failure = self._receive_body(limit, seconds)
+        if failure is not None:
+            self._error(*failure)
+        return body
+
+    def _receive_body(self, limit: int, seconds: float | None) -> tuple[bytes | None, tuple[int, str] | None]:
+        """The request body, or (None, (status, code)) for the error the caller must send."""
         header = self.headers.get("Content-Length")
         if header is None or not header.strip().isdigit():
             self.close_connection = True
-            self._error(400, "bad_request")
-            return None
+            return None, (400, "bad_request")
         length = int(header.strip())
         if length > limit:
             self.close_connection = True
-            self._error(413, "payload_too_large")
-            return None
+            return None, (413, "payload_too_large")
         chunks, left = [], length
         deadline = time.monotonic() + (BODY_DEADLINE if seconds is None else seconds)
         try:
@@ -463,10 +469,9 @@ class Handler(BaseHTTPRequestHandler):
         if left > 0:
             self.close_connection = True
             self._body_read = True
-            self._error(408, "request_timeout")
-            return None
+            return None, (408, "request_timeout")
         self._body_read = True
-        return b"".join(chunks)
+        return b"".join(chunks), None
 
     def _read_json(self, limit: int = MAX_BODY) -> tuple[bool, object]:
         body = self._read_body(limit)
@@ -595,34 +600,37 @@ class Handler(BaseHTTPRequestHandler):
             self._error(503, "busy", {"Retry-After": "1"})
             return
         try:
-            if self.server.store.get(doc_id) is None:
-                self._error(404, "not_found")
-                return
-            body = self._read_body(board_store.MAX_REPORT, seconds=REPORT_DEADLINE)
-            if body is None:
-                return
-            try:
-                text = body.decode("utf-8")
-            except UnicodeDecodeError:
-                text = ""
-            if not body or not text or "\0" in text:
-                self._error(400, "bad_request")
-                return
-            reasons = report_check.check(text)
-            if reasons:
-                self._error(422, "invalid_report", reasons=reasons)
-                return
-            try:
-                result = self.server.store.put_report(doc_id, body)
-            except ReportError as exc:
-                status, code = {"invalid_id": (404, "not_found"), "no_record": (404, "not_found"),
-                                "bad_body": (400, "bad_request"), "too_large": (413, "payload_too_large"),
-                                "store_full": (507, "store_full")}[exc.code]
-                self._error(status, code)
-            else:
-                self._json(200, result)
+            reply = self._take_report(doc_id)
         finally:
+            # Release before the reply is written: a client that has its answer may start the next upload at once
+            # and must not meet a slot the server has not freed yet.
             slots.release()
+        reply()
+
+    def _take_report(self, doc_id: str) -> Callable[[], None]:
+        """Read, check and store the report while the slot is held; return the reply to send after the release."""
+        if self.server.store.get(doc_id) is None:
+            return lambda: self._error(404, "not_found")
+        body, failure = self._receive_body(board_store.MAX_REPORT, REPORT_DEADLINE)
+        if failure is not None:
+            return lambda: self._error(*failure)
+        try:
+            text = body.decode("utf-8")
+        except UnicodeDecodeError:
+            text = ""
+        if not body or not text or "\0" in text:
+            return lambda: self._error(400, "bad_request")
+        reasons = report_check.check(text)
+        if reasons:
+            return lambda: self._error(422, "invalid_report", reasons=reasons)
+        try:
+            result = self.server.store.put_report(doc_id, body)
+        except ReportError as exc:
+            status, code = {"invalid_id": (404, "not_found"), "no_record": (404, "not_found"),
+                            "bad_body": (400, "bad_request"), "too_large": (413, "payload_too_large"),
+                            "store_full": (507, "store_full")}[exc.code]
+            return lambda: self._error(status, code)
+        return lambda: self._json(200, result)
 
     def _do_dismiss(self, method, doc_id, principal) -> None:
         ok, payload = self._read_json()

@@ -1,0 +1,469 @@
+{
+ "succeeded": {
+  "info": {
+   "id": "ses_d5cdbbf1fffecr3lJyxQS81wRN",
+   "projectID": "prj_fixture",
+   "model": {
+    "id": "local-coder",
+    "providerID": "bifrost",
+    "variant": "default"
+   },
+   "cost": 0,
+   "tokens": {
+    "input": 851,
+    "output": 21,
+    "reasoning": 0,
+    "cache": {
+     "read": 6349,
+     "write": 0
+    }
+   },
+   "outcome": "succeeded",
+   "time": {
+    "created": 1798033391842,
+    "updated": 1798033394342,
+    "busy": 1798033391854,
+    "idle": 1798033394345
+   },
+   "title": "tld-probe-p2ok",
+   "location": {
+    "directory": "<probe>/wt"
+   }
+  },
+  "messages": [
+   {
+    "id": "msg_2a32440e80014u7TXhzWQJsWKH",
+    "time": {
+     "created": 1798033391863
+    },
+    "text": "Reply with the single word done. Run no command.",
+    "files": [],
+    "type": "user"
+   },
+   {
+    "id": "msg_2a32440fc001JWKdk5pM877wB7",
+    "time": {
+     "created": 1798033391873,
+     "firstToken": 1798033393881,
+     "streamed": 1798033394325,
+     "completed": 1798033394342
+    },
+    "type": "assistant",
+    "agent": "build",
+    "model": {
+     "id": "local-coder",
+     "providerID": "bifrost",
+     "variant": "default"
+    },
+    "content": [
+     {
+      "type": "reasoning",
+      "text": "The user wants me to reply with just \"done\" and not execute any commands at all.",
+      "native": {
+       "reasoningField": "reasoning_content",
+       "reasoningDetails": [
+        {
+         "type": "reasoning.text",
+         "text": "The user wants me to reply with just \"done\" and not execute any commands at all.",
+         "index": 0
+        }
+       ]
+      },
+      "time": {
+       "created": 1798033393883,
+       "completed": 1798033394314
+      }
+     },
+     {
+      "type": "text",
+      "text": "done"
+     }
+    ],
+    "snapshot": {
+     "start": "b3a2303e7d69892fd736283e164b9fb82a816c71",
+     "end": "b3a2303e7d69892fd736283e164b9fb82a816c71",
+     "files": []
+    },
+    "finish": "stop",
+    "rawFinish": "stop",
+    "cost": 0,
+    "tokens": {
+     "input": 851,
+     "output": 21,
+     "reasoning": 0,
+     "cache": {
+      "read": 6349,
+      "write": 0
+     }
+    }
+   },
+   {
+    "id": "msg_2a3244aa90010EJq5Poo1t74wN",
+    "time": {
+     "created": 1798033394345
+    },
+    "type": "idle",
+    "outcome": "succeeded"
+   }
+  ]
+ },
+ "interrupted_generation": {
+  "info": {
+   "id": "ses_d5cdbb475ffe4Ou2FT5PNBouw6",
+   "projectID": "prj_fixture",
+   "model": {
+    "id": "local-coder",
+    "providerID": "bifrost",
+    "variant": "default"
+   },
+   "cost": 0,
+   "tokens": {
+    "input": 0,
+    "output": 0,
+    "reasoning": 0,
+    "cache": {
+     "read": 0,
+     "write": 0
+    }
+   },
+   "outcome": "interrupted",
+   "time": {
+    "created": 1798033394572,
+    "updated": 1798033419497,
+    "busy": 1798033394585,
+    "idle": 1798033419500
+   },
+   "title": "tld-probe-p2cancelgen",
+   "location": {
+    "directory": "<probe>/wt"
+   }
+  },
+  "messages": [
+   {
+    "id": "msg_2a3244b92001Y6L00GhVr3xByd",
+    "time": {
+     "created": 1798033394594
+    },
+    "text": "Without running any command or editing any file, write the integers 1 to 3000, one per line.",
+    "files": [],
+    "type": "user"
+   },
+   {
+    "id": "msg_2a3244ba7001yS1qkoQlmNlHls",
+    "time": {
+     "created": 1798033394604,
+     "firstToken": 1798033394919,
+     "streamed": 1798033419490,
+     "completed": 1798033419497
+    },
+    "type": "assistant",
+    "agent": "build",
+    "model": {
+     "id": "local-coder",
+     "providerID": "bifrost",
+     "variant": "default"
+    },
+    "content": [
+     {
+      "type": "reasoning",
+      "text": "The user is asking me to write the integers from 1 to 3000, one per line, without executing any commands or editing any files. I can do this directly in the response.",
+      "native": {
+       "reasoningField": "reasoning_content"
+      },
+      "time": {
+       "created": 1798033394922,
+       "completed": 1798033419488
+      }
+     },
+     {
+      "type": "text",
+      "text": "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19\n20\n21\n22\n23\n24\n25\n26\n27\n28\n29\n30\n31\n32\n33\n34\n35\n36\n37\n38\n39\n40\n41\n42\n43\n44\n45\n46\n47\n48\n49\n50\n51\n52\n53\n54\n55\n56\n57\n58\n59\n60\n61\n62\n63\n64\n65\n66\n67\n68\n69\n70\n71\n72\n73\n74\n75\n76\n77\n78\n79\n80\n81\n82\n83\n84\n85\n86\n87\n88\n89\n90\n91\n92\n93\n94\n95\n96\n97\n98\n99\n100\n101\n102\n103\n104\n105\n106\n107\n108\n109\n110\n111\n112\n113\n114\n115\n116\n117\n118\n119\n120\n121\n122\n123\n124\n125\n126\n127\n128\n129\n130\n131\n132\n133\n134\n135\n136\n137\n138\n139\n140\n141\n142\n143\n144\n145\n146\n147\n148\n149\n150\n151\n152\n153\n154\n155\n156\n157\n158\n159\n160\n161\n162\n163\n164\n165\n166\n167\n168\n169\n170\n171\n172\n173\n174\n175\n176\n177\n178\n179\n180\n181\n182\n183\n184\n185\n186\n187\n188\n189\n190\n191\n192\n193\n194\n195\n196\n197\n198\n199\n200\n201\n202\n203\n204\n205\n206\n207\n208\n209\n210\n211\n212\n213\n214\n215\n216\n217\n218\n219\n220\n221\n222\n223\n224\n225\n226\n227\n228\n229\n230\n231\n232\n233\n234\n235\n236\n237\n238\n239\n240\n241\n242\n243\n244\n245\n246\n247\n248\n249\n250\n251\n252\n253\n254\n255\n256\n257\n258\n259\n260\n261\n262\n263\n264\n265\n266\n267\n268\n269\n270\n271\n272\n273\n274\n275\n276\n277\n278\n279\n280\n281\n282\n283\n284\n285\n286\n287\n288\n289\n290\n291\n292\n293\n294\n295\n296\n297\n298\n299\n300\n301\n302\n303\n304\n305\n306\n307\n308\n309\n310\n311\n312\n313\n314\n315\n316\n317\n318\n319\n320\n321\n322\n323\n324\n325\n326\n327\n328\n329\n33"
+     }
+    ],
+    "snapshot": {
+     "start": "b3a2303e7d69892fd736283e164b9fb82a816c71",
+     "end": "b3a2303e7d69892fd736283e164b9fb82a816c71",
+     "files": []
+    },
+    "finish": "error",
+    "error": {
+     "type": "aborted",
+     "message": "Step interrupted"
+    }
+   },
+   {
+    "id": "msg_2a324acec001GWxQkbgS9xcuKV",
+    "time": {
+     "created": 1798033419500
+    },
+    "type": "idle",
+    "outcome": "interrupted"
+   }
+  ]
+ },
+ "interrupted_shell": {
+  "info": {
+   "id": "ses_d5cd9f1b2ffeppxvs7CA6iY2XR",
+   "projectID": "prj_fixture",
+   "model": {
+    "id": "local-coder",
+    "providerID": "bifrost",
+    "variant": "default"
+   },
+   "cost": 0,
+   "tokens": {
+    "input": 30,
+    "output": 146,
+    "reasoning": 0,
+    "cache": {
+     "read": 7182,
+     "write": 0
+    }
+   },
+   "outcome": "interrupted",
+   "time": {
+    "created": 1798033509967,
+    "updated": 1798033599885,
+    "busy": 1798033509977,
+    "idle": 1798033599888
+   },
+   "title": "tld-probe-p2cancelshell",
+   "location": {
+    "directory": "<probe>/wt"
+   }
+  },
+  "messages": [
+   {
+    "id": "msg_2a3260e54001kQ4D9TpXSRDEbN",
+    "time": {
+     "created": 1798033509987
+    },
+    "text": "Run the command: sleep 240. Run no other command. Then reply with the single word done.",
+    "files": [],
+    "type": "user"
+   },
+   {
+    "id": "msg_2a3260e67001JnhqEa2W5RsWeQ",
+    "time": {
+     "created": 1798033509996,
+     "firstToken": 1798033510379,
+     "streamed": 1798033513314,
+     "completed": 1798033599885
+    },
+    "type": "assistant",
+    "agent": "build",
+    "model": {
+     "id": "local-coder",
+     "providerID": "bifrost",
+     "variant": "default"
+    },
+    "content": [
+     {
+      "type": "reasoning",
+      "text": "The user is asking me to execute \"sleep 240\" and then reply with \"done\". Simple task. Use the shell tool with timeout consideration \u2014 the default foreground wait is 120000 milliseconds (2 minutes), but sleep 240 takes 4 minutes. I should set the timeout to at least 240000 milliseconds, or move it to the background. Set the timeout to, say, 300000.",
+      "native": {
+       "reasoningField": "reasoning_content",
+       "reasoningDetails": [
+        {
+         "type": "reasoning.text",
+         "text": "The user is asking me to execute \"sleep 240\" and then reply with \"done\". Simple task. Use the shell tool with timeout consideration \u2014 the default foreground wait is 120000 milliseconds (2 minutes), but sleep 240 takes 4 minutes. I should set the timeout to at least 240000 milliseconds, or move it to the background. Set the timeout to, say, 300000.",
+         "index": 0
+        }
+       ]
+      },
+      "time": {
+       "created": 1798033510383,
+       "completed": 1798033513309
+      }
+     },
+     {
+      "type": "tool",
+      "id": "call_w97dw9e2",
+      "name": "shell",
+      "executed": false,
+      "state": {
+       "status": "error",
+       "input": {
+        "command": "sleep 240",
+        "timeout": 300000
+       },
+       "error": {
+        "type": "tool.execution",
+        "message": "[no output; output file: <probe>/xdg/data/opencode/shell/d9682c184b314ebb821a8e9e1f91410f4ab3c536/sh_2a3261b66001Qp8S4ubkpC7l4D.out]\n\nCommand interrupted by the user (shell ID: sh_2a3261b66001Qp8S4ubkpC7l4D)."
+       },
+       "metadata": {
+        "shellID": "sh_2a3261b66001Qp8S4ubkpC7l4D",
+        "interrupted": true,
+        "truncated": false,
+        "notice": "[no output; output file: <probe>/xdg/data/opencode/shell/d9682c184b314ebb821a8e9e1f91410f4ab3c536/sh_2a3261b66001Qp8S4ubkpC7l4D.out]\n\nCommand interrupted by the user (shell ID: sh_2a3261b66001Qp8S4ubkpC7l4D)."
+       }
+      },
+      "time": {
+       "created": 1798033513304,
+       "ran": 1798033513312,
+       "completed": 1798033599875
+      }
+     }
+    ],
+    "snapshot": {
+     "start": "b3a2303e7d69892fd736283e164b9fb82a816c71",
+     "end": "b3a2303e7d69892fd736283e164b9fb82a816c71",
+     "files": []
+    },
+    "finish": "error",
+    "rawFinish": "tool_calls",
+    "cost": 0,
+    "tokens": {
+     "input": 30,
+     "output": 146,
+     "reasoning": 0,
+     "cache": {
+      "read": 7182,
+      "write": 0
+     }
+    },
+    "error": {
+     "type": "aborted",
+     "message": "Step interrupted"
+    }
+   },
+   {
+    "id": "msg_2a3276d90001a4Gvy0Nh3uPPCv",
+    "time": {
+     "created": 1798033599888
+    },
+    "type": "idle",
+    "outcome": "interrupted"
+   }
+  ]
+ },
+ "failed": {
+  "info": {
+   "id": "ses_d5cd56e6dffey9Ci9SZlj3tC2I",
+   "projectID": "prj_fixture",
+   "model": {
+    "id": "tld-broken",
+    "providerID": "bifrost",
+    "variant": "default"
+   },
+   "cost": 0,
+   "tokens": {
+    "input": 0,
+    "output": 0,
+    "reasoning": 0,
+    "cache": {
+     "read": 0,
+     "write": 0
+    }
+   },
+   "outcome": "failed",
+   "time": {
+    "created": 1798033805716,
+    "updated": 1798033805765,
+    "busy": 1798033805728,
+    "idle": 1798033805768
+   },
+   "title": "tld-probe-p2failed",
+   "location": {
+    "directory": "<probe>/wt"
+   }
+  },
+  "messages": [
+   {
+    "id": "msg_2a32a919a001hG4wYZMkdoc404",
+    "time": {
+     "created": 1798033805737
+    },
+    "text": "Reply with the single word done.",
+    "files": [],
+    "type": "user"
+   },
+   {
+    "id": "msg_2a32a91ad001csDNDpxcgZ2kUV",
+    "time": {
+     "created": 1798033805746,
+     "completed": 1798033805765
+    },
+    "type": "assistant",
+    "agent": "build",
+    "model": {
+     "id": "tld-broken",
+     "providerID": "bifrost",
+     "variant": "default"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "b3a2303e7d69892fd736283e164b9fb82a816c71",
+     "end": "b3a2303e7d69892fd736283e164b9fb82a816c71",
+     "files": []
+    },
+    "finish": "error",
+    "error": {
+     "type": "provider.invalid-request",
+     "message": "could not auto resolve a provider for the request, please specify a provider explicitly",
+     "status": 400,
+     "response": {
+      "body": "{\"is_bifrost_error\":false,\"error\":{\"message\":\"could not auto resolve a provider for the request, please specify a provider explicitly\"},\"extra_fields\":{\"routing_info\":{},\"original_model_requested\":\"tld-no-such-model\",\"resolved_model_used\":\"tld-no-such-model\",\"request_type\":\"chat_completion_stream\"}}\n"
+     }
+    }
+   },
+   {
+    "id": "msg_2a32a91c8001g4WRWPCiCR354g",
+    "time": {
+     "created": 1798033805768
+    },
+    "type": "idle",
+    "outcome": "failed",
+    "error": {
+     "type": "provider.invalid-request",
+     "message": "could not auto resolve a provider for the request, please specify a provider explicitly",
+     "status": 400,
+     "response": {
+      "body": "{\"is_bifrost_error\":false,\"error\":{\"message\":\"could not auto resolve a provider for the request, please specify a provider explicitly\"},\"extra_fields\":{\"routing_info\":{},\"original_model_requested\":\"tld-no-such-model\",\"resolved_model_used\":\"tld-no-such-model\",\"request_type\":\"chat_completion_stream\"}}\n"
+     }
+    }
+   }
+  ]
+ },
+ "killed": {
+  "info": {
+   "id": "ses_d5cd73113ffeU815uFAY4Dfh4R",
+   "projectID": "prj_fixture",
+   "model": {
+    "id": "local-coder",
+    "providerID": "bifrost",
+    "variant": "default"
+   },
+   "cost": 0,
+   "tokens": {
+    "input": 0,
+    "output": 0,
+    "reasoning": 0,
+    "cache": {
+     "read": 0,
+     "write": 0
+    }
+   },
+   "time": {
+    "created": 1798033690351,
+    "updated": 1798033690667,
+    "busy": 1798033690363
+   },
+   "title": "tld-probe-p2killed",
+   "location": {
+    "directory": "<probe>/wt"
+   }
+  },
+  "messages": [
+   {
+    "id": "msg_2a328cef5001TUX3hcyQoL8qGw",
+    "time": {
+     "created": 1798033690372
+    },
+    "text": "Without running any command or editing any file, write the integers 1 to 3000, one per line.",
+    "files": [],
+    "type": "user"
+   }
+  ]
+ }
+}

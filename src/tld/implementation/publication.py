@@ -87,6 +87,8 @@ def ci_state(observation):
 def publish(ledger, remote, reviewers, *, title=None, body=None, authorize=None, revalidate=None,
             seconds=0, clock=time.monotonic, sleep=time.sleep):
     data = ledger.data
+    if data.get("phase_eval"):
+        raise Blocked("a phase evaluation is never published")
     if data["state"] not in ("verified", "publishing", "pr_open"):
         raise Blocked("publication requires a verified execution")
     if not reviewers or any(not isinstance(login, str) or not LOGIN.fullmatch(login) for login in reviewers):

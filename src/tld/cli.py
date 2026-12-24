@@ -75,6 +75,7 @@ COMMANDS: dict[tuple[str, str], tuple[str, tuple[str, ...], str]] = {
     ("ops", "pick-release"): ("tld.ops.pick_release", (), "pick the newest eligible release tag"),
     ("ops", "release-prepare"): ("tld.ops.release_prepare", (), "prepare a release: bump the version files and open the changelog's version heading"),
     ("ops", "release-check"): ("tld.ops.release_check", (), "judge the check runs and the status of a commit by the rule of the release workflow: exit 0 green, 3 still running, 1 red"),
+    ("ops", "native-report"): ("tld.ops.native_report", (), "report native attempts as delivered, contained, interrupted or failed, and propose limits"),
     ("ops", "upstream-sync"): ("tld.ops.upstream_sync", (), "plan | prepare: sync a fork to an upstream release"),
     ("ops", "deps-prepare"): ("tld.ops.deps_prepare", (), "combine dependency update groups onto one branch"),
     ("ops", "deps-body"): ("tld.ops.deps_body", (), "render the combined dependency pull request body"),

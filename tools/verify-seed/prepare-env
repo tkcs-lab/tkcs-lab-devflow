@@ -1,0 +1,64 @@
+#!/bin/sh
+# Create `.venv` in the current directory from the seed's wheels (plan 150, section 3.2). Used in a fresh
+# verification tree after prepare-repo and in an implementation worktree. Offline: nothing here reaches a network.
+# Everything it writes lives inside `.venv`, which must be ignored by Git. Starts no background process.
+set -eu
+
+[ -f tests/requirements.txt ] || exit 0
+
+# The tree is worker-authored: its files never shadow the standard library for these interpreters.
+PYTHONSAFEPATH=1
+export PYTHONSAFEPATH
+
+seed=${TLD_VERIFY_SEED:-}
+if [ -z "$seed" ] || [ ! -d "$seed/wheels" ]; then
+    echo "prepare-env: TLD_VERIFY_SEED must name a seed directory with wheels/" >&2
+    exit 1
+fi
+
+# `.venv` is created here, never reused: nothing it holds (a link included) is followed.
+if [ -e .venv ] || [ -L .venv ]; then
+    echo "prepare-env: .venv exists already" >&2
+    exit 1
+fi
+
+# pip parses the file differently from sh (it also splits at CR and FF and honours an encoding line), so pip never
+# reads the worker's file: only ASCII text is accepted, comments are removed here, and every remaining line must be
+# a plain `name[extras]<op>version` requirement (optionally with a marker): no option, URL, path, archive or
+# variable, which could bring content that is not in the seed's wheels. The checked lines are what pip gets.
+export LC_ALL=C
+if [ "$(tr -d "\\11\\12\\40-\\176" < tests/requirements.txt | wc -c)" -ne 0 ]; then
+    echo "prepare-env: tests/requirements.txt may hold only plain name and version requirements (ASCII text)" >&2
+    exit 1
+fi
+# an encoding line would make pip read the later raw file differently
+if grep -Eiq 'coding[:=]' tests/requirements.txt; then
+    echo "prepare-env: tests/requirements.txt may hold only plain name and version requirements (no encoding line)" >&2
+    exit 1
+fi
+reqs=$(sed -E 's/^[[:space:]]*#.*$//; s/[[:space:]]+#.*$//' tests/requirements.txt | grep -Ev '^[[:space:]]*$') || true
+plain='^[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9._,-]+\])?[[:space:]]*([<>=!~]=?[A-Za-z0-9.*+!_,<>=~-]*)*[[:space:]]*(;[^@/:\\$#]*)?[[:space:]]*$'
+archive='\.(whl|zip|tar|tgz|tbz|txz|tlz|gz|bz2|xz|lz|lzma)([[:space:]]|;|,|\[|$)|[[:space:]]-'
+if [ -n "$reqs" ] && { printf '%s\n' "$reqs" | grep -Evq "$plain" || printf '%s\n' "$reqs" | grep -Eiq "$archive"; }; then
+    echo "prepare-env: tests/requirements.txt may hold only plain name and version requirements" >&2
+    exit 1
+fi
+
+# A path below an ignored directory is ignored too, so this needs no .venv yet.
+if ! git check-ignore -q .venv/pip.conf; then
+    echo "prepare-env: .venv is not ignored by Git" >&2
+    exit 1
+fi
+
+here=$(pwd -P)
+wheels="$here/.venv/seed/wheels"
+
+# Creation and the pip upgrade of --upgrade-deps read the seed directly; later commands read pip.conf.
+PIP_NO_INDEX=1 PIP_FIND_LINKS="$seed/wheels" python3 -m venv --upgrade-deps .venv
+mkdir -p .venv/seed
+cp -R "$seed/wheels" .venv/seed/wheels
+printf '%s\n' "$reqs" > .venv/seed/requirements.txt
+printf '[global]\nno-index = true\nfind-links = %s\n' "$wheels" > .venv/pip.conf
+
+# from a directory the controller made, so that no file of the tree is a candidate for a bare name
+(cd .venv/seed && "$here/.venv/bin/python" -m pip install -q --only-binary=:all: -r "$here/.venv/seed/requirements.txt")

@@ -1,0 +1,136 @@
+{
+  "info": {
+    "id": "ses_d5cd9f1b2ffeppxvs7CA6iY2XR",
+    "projectID": "d9682c184b314ebb821a8e9e1f91410f4ab3c536",
+    "model": {
+      "id": "local-coder",
+      "providerID": "bifrost",
+      "variant": "default"
+    },
+    "cost": 0,
+    "tokens": {
+      "input": 30,
+      "output": 146,
+      "reasoning": 0,
+      "cache": {
+        "read": 7182,
+        "write": 0
+      }
+    },
+    "outcome": "interrupted",
+    "time": {
+      "created": 1798033509967,
+      "updated": 1798033599885,
+      "busy": 1798033509977,
+      "idle": 1798033599888
+    },
+    "title": "tld-probe-p2cancelshell",
+    "location": {
+      "directory": "<probe>/wt"
+    }
+  },
+  "messages": [
+    {
+      "id": "msg_2a3260e54001kQ4D9TpXSRDEbN",
+      "time": {
+        "created": 1798033509987
+      },
+      "text": "Run the command: sleep 240. Run no other command. Then reply with the single word done.",
+      "files": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_2a3260e67001JnhqEa2W5RsWeQ",
+      "time": {
+        "created": 1798033509996,
+        "firstToken": 1798033510379,
+        "streamed": 1798033513314,
+        "completed": 1798033599885
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "local-coder",
+        "providerID": "bifrost",
+        "variant": "default"
+      },
+      "content": [
+        {
+          "type": "reasoning",
+          "text": "The user is asking me to execute \"sleep 240\" and then reply with \"done\". Simple task. Use the shell tool with timeout consideration — the default foreground wait is 120000 milliseconds (2 minutes), but sleep 240 takes 4 minutes. I should set the timeout to at least 240000 milliseconds, or move it to the background. Set the timeout to, say, 300000.",
+          "native": {
+            "reasoningField": "reasoning_content",
+            "reasoningDetails": [
+              {
+                "type": "reasoning.text",
+                "text": "The user is asking me to execute \"sleep 240\" and then reply with \"done\". Simple task. Use the shell tool with timeout consideration — the default foreground wait is 120000 milliseconds (2 minutes), but sleep 240 takes 4 minutes. I should set the timeout to at least 240000 milliseconds, or move it to the background. Set the timeout to, say, 300000.",
+                "index": 0
+              }
+            ]
+          },
+          "time": {
+            "created": 1798033510383,
+            "completed": 1798033513309
+          }
+        },
+        {
+          "type": "tool",
+          "id": "call_w97dw9e2",
+          "name": "shell",
+          "executed": false,
+          "state": {
+            "status": "error",
+            "input": {
+              "command": "sleep 240",
+              "timeout": 300000
+            },
+            "error": {
+              "type": "tool.execution",
+              "message": "[no output; output file: <probe>/xdg/data/opencode/shell/d9682c184b314ebb821a8e9e1f91410f4ab3c536/sh_2a3261b66001Qp8S4ubkpC7l4D.out]\n\nCommand interrupted by the user (shell ID: sh_2a3261b66001Qp8S4ubkpC7l4D)."
+            },
+            "metadata": {
+              "shellID": "sh_2a3261b66001Qp8S4ubkpC7l4D",
+              "interrupted": true,
+              "truncated": false,
+              "notice": "[no output; output file: <probe>/xdg/data/opencode/shell/d9682c184b314ebb821a8e9e1f91410f4ab3c536/sh_2a3261b66001Qp8S4ubkpC7l4D.out]\n\nCommand interrupted by the user (shell ID: sh_2a3261b66001Qp8S4ubkpC7l4D)."
+            }
+          },
+          "time": {
+            "created": 1798033513304,
+            "ran": 1798033513312,
+            "completed": 1798033599875
+          }
+        }
+      ],
+      "snapshot": {
+        "start": "b3a2303e7d69892fd736283e164b9fb82a816c71",
+        "end": "b3a2303e7d69892fd736283e164b9fb82a816c71",
+        "files": []
+      },
+      "finish": "error",
+      "rawFinish": "tool_calls",
+      "cost": 0,
+      "tokens": {
+        "input": 30,
+        "output": 146,
+        "reasoning": 0,
+        "cache": {
+          "read": 7182,
+          "write": 0
+        }
+      },
+      "error": {
+        "type": "aborted",
+        "message": "Step interrupted"
+      }
+    },
+    {
+      "id": "msg_2a3276d90001a4Gvy0Nh3uPPCv",
+      "time": {
+        "created": 1798033599888
+      },
+      "type": "idle",
+      "outcome": "interrupted"
+    }
+  ]
+}

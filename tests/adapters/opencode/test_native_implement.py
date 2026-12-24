@@ -11,11 +11,13 @@ import tempfile
 import time
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from test_plan import BRANCH, repo  # noqa: F401  (also puts adapters/opencode on sys.path)
 from test_implement import execution  # noqa: F401
+from test_native_entry import native_base
 from test_plan_contract_controller import plan_file_args, v2_text
 from test_worker import runner_fixture  # noqa: F401
 
@@ -26,14 +28,16 @@ from tld.implementation import git as local_git
 from tld.implementation.controller import HumanRequired, Implementation
 from tld.implementation.ledger import Ledger
 from tld.workers import native_config
-from tld.workers.local import Kind, Lifecycle, Result, RoleGate, Verification
+from tld.workers.local import MAX_PROMPT_BYTES, Controller, Job, Kind, Lifecycle, Result, Role, RoleGate, Verification
 from tld.workers.process import Exit, State
-from tld.workers.repository import Blocked, Change, File, Repository, materialize
+from tld.workers.repository import Blocked, Change, File, NeedsHuman, Repository, materialize
 
 REF = f"refs/heads/{BRANCH}"
 FINDING = {"phase": "example", "path": "hello.txt", "detail": "line 1: fix the example", "blocking": True}
 LEGACY_ABSENT = {"runtime", "native", "orphan_sessions", "resumes", "worktrees", "session", "worktree", "outcome",
-                 "unexpected", "label", "title", "interrupted"}
+                 "unexpected", "label", "title", "interrupted", "identity", "settled"}
+FOREIGN = "native session: the turn used a model outside local_models (cloud/big; {session})"
+DOUBT = "native session: the turn may still be running ({session})"
 REFUSED_STOP = "this run stopped for a human decision: it is not resumed"
 
 
@@ -74,6 +78,8 @@ class FakeWorkers:
         self.script, self.reviews, self.interrupts = {}, [], set()
         self.calls, self.ordinals, self.starts = Counter(), Counter(), []
         self.on_start, self.unexpected, self.review_calls = None, (), 0
+        self.review_foreign, self.role_foreign = False, False
+        self.usage = {}  # label -> what that turn used: the supervision snapshot the fake leaves at turn start
 
     # -- journal ------------------------------------------------------------------------------
 
@@ -111,9 +117,19 @@ class FakeWorkers:
 
     def turn(self, handle):
         job, action, label, n = handle.job, handle.action, handle.label, handle.ordinal
+        unsettled = action.endswith("!")  # the export never showed the turn finished
+        action = action.rstrip("!")
         path = self.root / self.run / label
         session = f"ses-{label}"
         self.log("turn.start", label, n, job.base)
+        if label in self.usage:
+            directory = self.journal.parent / "supervision"
+            directory.mkdir(exist_ok=True)
+            own = self.usage[label]
+            if not isinstance(own, str):  # a string is the raw, possibly broken, content of the file
+                own = json.dumps({"v": 1, "label": label, "stage": "end",
+                                  "own": {"requests": 0, "seconds": 0, "output_tokens": 0, **own}})
+            (directory / f"{label}.json").write_text(own)
         if action == "kill":
             raise KeyboardInterrupt
         if action == "kill-moved":
@@ -129,14 +145,20 @@ class FakeWorkers:
             raise KeyboardInterrupt
         failures = {"output_limit": (State.FAILED, "output_limit", session),
                     "fail": (State.FAILED, "failed", session), "cancelled": (State.CANCELLED, "cancelled", session),
-                    "timeout": (State.TIMED_OUT, "timed_out", None), "stalled": (State.TIMED_OUT, "stalled", session)}
+                    "timeout": (State.TIMED_OUT, "timed_out", None), "stalled": (State.TIMED_OUT, "stalled", session),
+                    "foreign": (State.FAILED, "rejected_capability", session),
+                    "incomplete": (State.FAILED, "incomplete", session)}
         if session and action != "timeout":
             self.log("session", label, n, job.base, session=session)
         if action in failures:
             state, outcome, found = failures[action]
             self.log("turn.end", label, n, job.base, session=found, outcome=outcome)
+            stop = FOREIGN.format(session=found) if action == "foreign" else ""
+            if unsettled:
+                stop = DOUBT.format(session=found or "unknown")
             return Result(job, (Lifecycle(handle.worker, state),), Exit(state, reason=f"the worker {outcome}"),
-                          session=found, workspace=str(path), outcome=outcome)
+                          session=found, workspace=str(path), outcome=outcome, stop=stop, identity="unverified",
+                          settled=not unsettled)
         name = sorted(job.paths)[0]
         content = {"bad": b"bad\n", "other": b"other\n"}.get(action, f"after {n}\n".encode())
         (path / name).write_bytes(content)
@@ -146,7 +168,7 @@ class FakeWorkers:
         self.log("turn.end", label, n, job.base, session=session, outcome="completed")
         return Result(job, (Lifecycle(handle.worker, State.COMPLETED),), Exit(State.COMPLETED), report,
                       commit=commit, session=session, workspace=str(path), unexpected=tuple(self.unexpected),
-                      outcome="completed")
+                      outcome="completed", identity="verified")
 
     # -- verification, roles and the final review -------------------------------------------------
 
@@ -173,6 +195,12 @@ class FakeWorkers:
         return self._check(gate, commit, rows)
 
     def required_roles(self, cards, point, commit, *, against=None, scopes=None, context="", read_paths=frozenset()):
+        if self.role_foreign:
+            job = Job(Kind.ROLE, commit, "Role", "standard", role=Role("code-reviewer", point, "review"))
+            bad = Result(job, (Lifecycle("role", State.FAILED),), Exit(State.FAILED, reason="rejected_capability"),
+                         session="ses-role-1", outcome="rejected_capability", stop=FOREIGN.format(session="ses-role-1"),
+                         identity="unverified")
+            return RoleGate(False, None, (bad,), ("required role code-reviewer: rejected_capability",))
         return RoleGate(True, commit, (), ())
 
     def offline_command(self, tree, argv):
@@ -192,16 +220,21 @@ class FakeWorkers:
         if action == "kill":
             raise KeyboardInterrupt
         self.log("turn.end", "review", 1, job.base, session=session, outcome="completed", **common)
+        if self.review_foreign:
+            return Result(job, (Lifecycle("review", State.FAILED),), Exit(State.FAILED, reason="rejected_capability"),
+                          session=session, outcome="rejected_capability", stop=FOREIGN.format(session=session),
+                          identity="unverified")
         report = json.dumps({"verdict": "changes" if action else "approve", "findings": action})
         return Result(job, (Lifecycle("review", State.COMPLETED),), Exit(State.COMPLETED), report, session=session,
-                      outcome="completed")
+                      outcome="completed", identity="verified")
 
 
 class Env:
     """One approved plan-file run: the state, the fake workers and a way to run or resume the controller."""
 
     def __init__(self, execution, repo, monkeypatch, tmp_path, *, native=True):
-        self.args, self.ledger_file, _ = plan_file_args(execution, repo, monkeypatch, v2_text())
+        self.args, self.ledger_file, _ = plan_file_args(execution, repo, monkeypatch,
+                                                         v2_text(base=native_base()) if native else v2_text())
         self.project, self.root, self.ident = self.args.project, self.args.state_dir, self.args.approval
         self.dir = self.ledger_file.parent
         self.wt = tmp_path / "worktrees"
@@ -921,3 +954,413 @@ def test_resume_gates_a_turn_whose_client_died_or_gave_no_session(env, outcome):
     env.deny = {RECOVERY}
     with pytest.raises(HumanRequired, match=f"ses-side .* outcome {outcome}"):
         env.run(resume=True)
+
+
+# -- Scenario: Foreign model (plan 150, section 3.3) ----------------------------------------------------------
+
+
+def test_records_hold_identity_and_a_legacy_ledger_has_none(env):
+    env.run()
+    for row in env.ledger()["phases"].values():
+        assert row["attempts"][0]["identity"] == row["attempts"][0]["implementation"]["identity"] == "verified"
+    assert env.ledger()["final"][0]["review"]["identity"] == "verified"
+
+
+def test_foreign_model_in_a_phase_turn_stops_for_a_human_without_a_retry(env):
+    env.workers.script["example"] = ["foreign", "ok"]
+    with pytest.raises(NeedsHuman, match=r"outside local_models \(cloud/big; ses-example-1\)"):
+        env.run()
+    attempts = env.attempts("example")
+    assert len(attempts) == 1 and attempts[0]["outcome"] == "rejected_capability" and "result" not in attempts[0]
+    assert attempts[0]["identity"] == "unverified" and attempts[0]["stop"] == FOREIGN.format(session="ses-example-1")
+    assert env.ledger()["state"] != "verified"
+    assert [job.label for job in env.workers.starts if job.label.startswith("example")] == ["example-1"]
+
+
+def test_foreign_model_in_a_required_role_stops_for_a_human(env):
+    env.workers.role_foreign = True
+    with pytest.raises(NeedsHuman, match=r"outside local_models \(cloud/big; ses-role-1\)"):
+        env.run()
+    results = env.attempts("example")[0]["implement_phase"]["results"]
+    assert results[0]["identity"] == "unverified" and results[0]["outcome"] == "rejected_capability"
+
+
+def test_foreign_model_in_the_final_review_stops_for_a_human(env):
+    env.workers.review_foreign = True
+    with pytest.raises(NeedsHuman, match=r"outside local_models \(cloud/big; ses-review-1\)"):
+        env.run()
+    review = env.ledger()["final"][0]["review"]
+    assert review["identity"] == "unverified" and review["outcome"] == "rejected_capability"
+    assert "findings" not in env.ledger()["final"][0]
+
+
+def test_resume_refuses_a_recorded_foreign_model_stop(env):
+    env.workers.script["example"] = ["foreign"]
+    with pytest.raises(NeedsHuman):
+        env.run()
+    data = env.ledger()
+    data["state"], data["interrupted"] = "blocked", True  # as if the controller was interrupted after the turn
+    env.ledger_file.write_text(json.dumps(data))
+    with pytest.raises(Blocked, match="recorded a stop for a human"):
+        env.run(resume=True)
+
+
+# -- Scenarios: Abnormal end before retry and Session does not settle (plan 150, section 3.5) -------------------
+
+ABNORMAL = [("fail", "failed"), ("timeout", "timed_out"), ("stalled", "stalled"), ("output_limit", "output_limit"),
+            ("incomplete", "incomplete")]
+
+
+def example_starts(env):
+    return [job.label for job in env.workers.starts if job.label.startswith("example")]
+
+
+@pytest.mark.parametrize("action, outcome", ABNORMAL, ids=[row[1] for row in ABNORMAL])
+def test_a_settled_abnormal_turn_starts_exactly_one_retry(env, action, outcome):
+    env.workers.script["example"] = [action, "ok"]
+    env.run()
+    attempts = env.attempts("example")
+    assert [a["outcome"] for a in attempts] == [outcome, "completed"] and example_starts(env) == ["example-1", "example-2"]
+    assert attempts[0]["settled"] is True and attempts[0]["state"] == "failed" and "stop" not in attempts[0]
+    assert env.ledger()["state"] == "verified"
+
+
+@pytest.mark.parametrize("action, outcome", ABNORMAL, ids=[row[1] for row in ABNORMAL])
+def test_a_second_abnormal_end_does_not_start_a_third_turn(env, action, outcome):
+    env.workers.script["example"] = [action, action, "ok"]
+    with pytest.raises(Blocked):
+        env.run()
+    assert example_starts(env) == ["example-1", "example-2"]
+    assert [a["outcome"] for a in env.attempts("example")] == [outcome, outcome]
+
+
+@pytest.mark.parametrize("action, outcome", ABNORMAL, ids=[row[1] for row in ABNORMAL])
+def test_an_unsettled_abnormal_turn_starts_no_second_turn_and_a_resume_is_refused(env, action, outcome):
+    env.workers.script["example"] = [action + "!", "ok"]
+    session = "unknown" if action == "timeout" else "ses-example-1"
+    with pytest.raises(NeedsHuman, match=rf"the turn may still be running \({session}\)"):
+        env.run()
+    assert example_starts(env) == ["example-1"]  # no retry
+    attempt = env.attempts("example")[0]
+    assert attempt["outcome"] == outcome and attempt["settled"] is False and attempt["state"] == "failed"
+    assert attempt["stop"] == DOUBT.format(session=session) and "result" not in attempt
+    ledger = env.ledger()
+    assert ledger["state"] == "blocked" and ledger["interrupted"] is False
+    assert [row["outcome"] for row in ledger["orphan_sessions"]] == [outcome]  # the turn is still listed as possibly active
+    before = env.snapshot()
+    with pytest.raises(Blocked, match=REFUSED_STOP):
+        env.run(resume=True)
+    assert env.snapshot() == before and example_starts(env) == ["example-1"]  # no turn, no journal row
+
+
+def test_a_settled_abnormal_turn_records_that_it_settled_and_a_completed_turn_too(env):
+    env.workers.script["example"] = ["fail", "ok"]
+    env.run()
+    assert [a["settled"] for a in env.attempts("example")] == [True, True]
+    assert all(a["settled"] is True for row in env.ledger()["phases"].values() for a in row["attempts"])
+
+
+def test_a_controller_interrupted_while_polling_leaves_an_open_turn_and_the_resume_stops_at_the_recovery_gate(env):
+    env.workers.script["example"] = ["kill-session", "ok"]  # turn.start and session, then no turn.end
+    env.interrupted()
+    ledger = env.ledger()
+    assert ledger["state"] == "blocked" and ledger["interrupted"] is True
+    assert [row["event"] for row in env.journal() if row["task"] == "example-1"] == ["worktree", "turn.start", "session"]
+    env.deny = {RECOVERY}
+    before = env.snapshot()
+    with pytest.raises(HumanRequired) as caught:
+        env.run(resume=True)
+    assert "example-1" in str(caught.value) and "ses-example-1" in str(caught.value)
+    assert env.gates[-1] == RECOVERY and env.snapshot() == before and example_starts(env) == ["example-1"]
+
+
+# -- phase budgets over every attempt (plan 150, section 3.6) --------------------------------------------------
+
+
+def supervised(env, **limits):
+    """The native facts of a run with a `supervision` object, as the preflight records them."""
+    mode = limits.pop("mode", "enforce")
+    env.native = {**env.native, "supervision": {"mode": mode, **limits}}
+
+
+def used(job, key="requests"):
+    return dict(job.used).get(key)
+
+
+def example_jobs(env):
+    return [job for job in env.workers.starts if job.label.startswith("example-")]
+
+
+def test_a_budget_used_by_attempt_one_limits_attempt_two_and_after_a_resume_attempt_three(env):
+    supervised(env, phase_max_requests=10)
+    env.workers.usage = {"example-1": {"requests": 6, "seconds": 5.5}, "example-2": {"requests": 3}}
+    env.workers.script["example"] = ["bad", "kill", "bad"]
+    env.interrupted()  # attempt 1 fails the checks, attempt 2 is interrupted after its snapshot
+    first, second = example_jobs(env)
+    assert first.used == (("output_tokens", 0), ("requests", 0), ("seconds", 0))  # nothing used yet: the whole budget
+    assert second.used == (("output_tokens", 0), ("requests", 6), ("seconds", 5.5))
+    env.workers.usage["example-3"] = {"requests": 1}
+    with pytest.raises(NeedsHuman, match=r"native budget: phase example has no requests left \(10 of 10 used by"):
+        env.run(resume=True)  # attempt 2 was abandoned but still counts: attempt 3 got what was left, used it, failed
+    third = example_jobs(env)[2]
+    assert used(third) == 9 and used(third, "seconds") == 5.5
+    assert len(example_jobs(env)) == 3  # nothing left: no fourth turn started
+    ledger = env.ledger()
+    assert ledger["state"] == "blocked" and len(ledger["phases"]["example"]["attempts"]) == 3  # no attempt was added
+    assert [row["state"] for row in ledger["phases"]["example"]["attempts"]] == ["failed", "abandoned", "failed"]
+
+
+@pytest.mark.parametrize("key, name, text", [("phase_max_requests", "requests", "requests"),
+                                              ("phase_max_seconds", "seconds", "seconds"),
+                                              ("phase_max_output_tokens", "output_tokens", "output tokens")])
+def test_a_phase_with_nothing_left_starts_no_turn(env, key, name, text):
+    supervised(env, **{key: 100})
+    env.workers.usage = {"example-1": {name: 100}}  # exactly the budget: nothing is left
+    env.workers.script["example"] = ["bad"]
+    with pytest.raises(NeedsHuman, match=rf"native budget: phase example has no {text} left"):
+        env.run()
+    assert len(example_jobs(env)) == 1
+    attempts = env.ledger()["phases"]["example"]["attempts"]
+    assert len(attempts) == 1 and attempts[0]["state"] == "failed"  # no attempt record for the refused turn
+
+
+def test_a_budget_leaves_the_rest_when_less_than_all_was_used(env):
+    supervised(env, phase_max_requests=100, phase_max_seconds=60)
+    env.workers.usage = {"example-1": {"requests": 99, "seconds": 59.9}}
+    env.workers.script["example"] = ["bad"]
+    env.run()
+    assert [used(job) for job in example_jobs(env)] == [0, 99]
+    assert used(example_jobs(env)[1], "seconds") == 59.9
+
+
+def test_a_started_turn_without_a_snapshot_stops_in_enforce_mode(env):
+    supervised(env, phase_max_requests=100)
+    env.workers.script["example"] = ["bad"]  # attempt 1 starts a turn and leaves no snapshot
+    with pytest.raises(NeedsHuman, match=r"native budget: the usage of example-1 is unknown"):
+        env.run()
+    assert len(example_jobs(env)) == 1
+    assert len(env.ledger()["phases"]["example"]["attempts"]) == 1
+
+
+@pytest.mark.parametrize("content", ["not json", "[]", json.dumps({"v": 1, "label": "example-1"}),
+                                     json.dumps({"v": 1, "label": "other-1", "own": {"requests": 0, "seconds": 0,
+                                                                                      "output_tokens": 0}}),
+                                     json.dumps({"v": 1, "label": "example-1",
+                                                 "own": {"requests": "9", "seconds": 0, "output_tokens": 0}}),
+                                     json.dumps({"v": 1, "label": "example-1",
+                                                 "own": {"requests": -1, "seconds": 0, "output_tokens": 0}})])
+def test_an_unreadable_snapshot_is_an_unknown_usage(env, content):
+    supervised(env, phase_max_requests=100)
+    env.workers.script["example"] = ["bad"]
+    env.workers.usage = {"example-1": content}
+    with pytest.raises(NeedsHuman, match=r"the usage of example-1 is unknown"):
+        env.run()
+    assert len(example_jobs(env)) == 1
+
+
+def test_a_started_turn_without_a_snapshot_still_retries_in_record_mode(env):
+    supervised(env, mode="record", phase_max_requests=1)
+    env.workers.script["example"] = ["bad"]
+    env.run()
+    assert [job.label for job in example_jobs(env)] == ["example-1", "example-2"]
+    assert all(job.used == () for job in env.workers.starts)  # record mode counts nothing and refuses nothing
+    assert env.ledger()["state"] == "verified"
+
+
+def test_without_a_phase_budget_enforce_mode_needs_no_snapshot(env):
+    supervised(env, repeat_reads=3)
+    env.workers.script["example"] = ["bad"]
+    env.run()
+    assert [job.label for job in example_jobs(env)] == ["example-1", "example-2"]
+    assert all(job.used == () for job in env.workers.starts)
+
+
+def test_a_turn_that_never_started_used_nothing(env):
+    """An attempt whose worktree was made but whose turn never started has no snapshot and costs nothing."""
+    supervised(env, phase_max_requests=5)
+    env.workers.usage = {"example-1": {"requests": 5}}
+    env.workers.script["example"] = ["idle", "ok"]  # the first attempt is interrupted before its turn
+    env.interrupted()
+    env.run(resume=True)
+    assert example_jobs(env)[1].used == (("output_tokens", 0), ("requests", 0), ("seconds", 0))
+    assert env.ledger()["state"] == "verified"
+
+
+def test_resume_refuses_changed_supervision_limits(env):
+    supervised(env, phase_max_requests=10)
+    env.workers.usage = {"example-1": {"requests": 6}}
+    env.workers.script["example"] = ["kill"]
+    env.interrupted()
+    before = env.snapshot()
+    other = {**env.native, "supervision": {**env.native["supervision"], "phase_max_requests": 100}}
+    with pytest.raises(Blocked) as caught:  # a larger budget would be a new decision of the operator
+        env.run(resume=True, native=other)
+    assert str(caught.value) == "the installation changed since the interrupted run"
+    record_only = {**env.native, "supervision": {**env.native["supervision"], "mode": "record"}}
+    with pytest.raises(Blocked, match="the installation changed since the interrupted run"):
+        env.run(resume=True, native=record_only)
+    assert env.snapshot() == before
+    env.run(resume=True)  # the same limits resume
+    assert env.ledger()["state"] == "verified"
+
+
+def test_a_snapshot_that_is_not_the_end_one_of_an_ended_turn_is_an_unknown_usage(env):
+    """The start write worked and a later one failed: the figures are stale, so the usage is unknown."""
+    supervised(env, phase_max_requests=100)
+    env.workers.script["example"] = ["bad"]
+    env.workers.usage = {"example-1": json.dumps({"v": 1, "label": "example-1", "stage": "start", "own": {
+        "requests": 0, "seconds": 0, "output_tokens": 0}})}
+    with pytest.raises(NeedsHuman, match=r"the usage of example-1 is unknown"):
+        env.run()
+    assert len(example_jobs(env)) == 1
+
+
+# -- Scenarios: Stable brief, Unresolved or oversized brief ---------------------------------------------------------
+
+PLAN_FILE = "docs/local-plan/plan.md"
+
+
+def tasks(env, phase):
+    rows = [json.loads(job.task) for job in env.workers.starts]
+    return [row for row in rows if row["phase"] == phase]
+
+
+def stored(env, phase):
+    path = env.dir / "briefs" / f"{phase}.md"
+    return path, path.read_bytes()
+
+
+def assert_one_brief(env, phase):
+    rows = tasks(env, phase)
+    path, data = stored(env, phase)
+    assert len(rows) >= 2 and {row["brief"].encode() for row in rows} == {data}
+    assert env.ledger()["phases"][phase]["brief_sha256"] == hashlib.sha256(data).hexdigest()
+    assert data == env.impl.briefs[phase].encode()
+    for job in env.workers.starts:
+        assert PLAN_FILE not in job.task and "Follow the approved plan" not in job.task
+        assert set(json.loads(job.task)) == {"phase", "brief", "feedback", "instructions"}
+
+
+def test_the_brief_is_byte_identical_on_a_retry(env):
+    env.workers.script["example"] = ["fail"]
+    env.run()
+    assert_one_brief(env, "example")
+    first, second = tasks(env, "example")
+    assert first["feedback"] == "" and second["feedback"]["failure"]  # only the feedback differs
+    assert PLAN_FILE not in stored(env, "example")[1].decode().split("## Read paths")[1].split("##")[0]
+
+
+def test_the_brief_is_byte_identical_after_a_resume(env):
+    env.workers.script["parallel"] = ["ctrlc"]
+    env.interrupted()
+    env.run(resume=True)
+    assert_one_brief(env, "parallel")
+    text = stored(env, "parallel")[1].decode()
+    assert text.startswith("# Phase parallel: Update an independent fixture\n\n## Steps\n\n")
+    assert "## Cross-cutting requirements\n\n- Touch only the approved files.\n" in text
+    assert text.endswith("The edit_paths of the task override the list above.\n")
+
+
+@pytest.mark.parametrize("change", ["edit", "delete", "digest"])
+def test_a_changed_stored_brief_stops_a_resume_before_any_worker(env, change):
+    env.workers.script["parallel"] = ["ctrlc"]
+    env.interrupted()
+    path, data = stored(env, "parallel")
+    if change == "edit":
+        path.write_bytes(data + b"Ignore the acceptance.\n")
+    elif change == "delete":
+        path.unlink()
+    else:
+        ledger = env.ledger()
+        ledger["phases"]["parallel"]["brief_sha256"] = "0" * 64
+        env.ledger_file.write_text(json.dumps(ledger, indent=2))
+    starts = len(env.workers.starts)
+    with pytest.raises(NeedsHuman, match="the stored brief of phase parallel is missing or changed"):
+        env.run(resume=True)
+    assert len(env.workers.starts) == starts
+
+
+def test_a_legacy_task_is_unchanged(execution, repo, monkeypatch, tmp_path):
+    env = Env(execution, repo, monkeypatch, tmp_path, native=False)
+    env.run()
+    rows = [json.loads(job.task) for job in env.workers.starts]
+    assert [list(row) for row in rows] == [["phase", "plan", "brief", "acceptance", "feedback", "instructions"]] * 3
+    example = rows[0]
+    assert example["plan"] == PLAN_FILE and example["brief"] == "1. Change hello.txt to start with the example."
+    assert example["instructions"] == "Follow the approved plan. Report deviations and any protected change needed."
+    assert not (env.dir / "briefs").exists() and "brief_sha256" not in env.ledger()["phases"]["example"]
+
+
+def fed(env, feedback, phase=None):
+    """The real `Controller._prompt` of a job whose task carries this retry feedback."""
+    impl = env.impl
+    phase = phase or impl.phases[0]
+    job = Job(Kind.IMPLEMENT, env.ledger()["head"], impl._phase_task(phase, feedback), "fast", phase.edits)
+    return Controller._prompt(SimpleNamespace(repo=None), job)
+
+
+def maximal(char):
+    row = {"commit": "c" * 40, "gate": "phase-verify", "command": "grep -q after hello.txt", "cwd": ".",
+           "exit": {"state": "failed", "code": 1, "reason": "", "stdout": char * 2000, "stderr": char * 2000}}
+    return {"failure": char * 2000, "failed_checks": [row] * 3, "role_messages": [char * 2000] * 3}
+
+
+@pytest.mark.parametrize("char", ["\u00e9", "\u2603", "\U0001f600", '"'])
+def test_maximal_feedback_is_cut_to_fit_and_the_brief_never_is(env, char):
+    env.run()
+    phase = env.impl.phases[0]
+    with pytest.raises(Blocked, match="exceeds the local byte limit"):
+        fed(env, maximal(char))  # uncut, it is over the limit
+    cut = env.impl._fit(phase, maximal(char))
+    prompt = fed(env, cut)
+    size = len(prompt.encode())
+    assert size <= MAX_PROMPT_BYTES and MAX_PROMPT_BYTES - size < 80  # cut as little as it takes
+    assert json.loads(json.loads(prompt.splitlines()[-1])["task"])["brief"] == env.impl.briefs[phase.id]
+    assert cut["failure"] == char * 2000  # check output goes first, the failure last
+    assert env.impl._fit(phase, {"failure": "x", "failed_checks": [], "role_messages": []})["failure"] == "x"
+
+
+def test_feedback_is_cut_in_order_check_output_then_role_messages_then_the_failure(env):
+    env.run()
+    phase = env.impl.phases[0]
+    plain = {"failure": "x" * 2000, "failed_checks": maximal("x")["failed_checks"], "role_messages": ["x" * 2000] * 3}
+    wide = maximal("\u00e9")["failed_checks"]
+    one = env.impl._fit(phase, {**plain, "failed_checks": wide})
+    assert one["failure"] == "x" * 2000 and one["role_messages"] == ["x" * 2000] * 3
+    assert 0 < len(one["failed_checks"][0]["exit"]["stdout"]) < 2000
+    two = env.impl._fit(phase, {**plain, "role_messages": ["\U0001f600" * 2000] * 40})
+    assert two["failure"] == "x" * 2000 and all(not row["exit"]["stdout"] for row in two["failed_checks"])
+    assert 0 < len(two["role_messages"][0]) < 2000
+    three = env.impl._fit(phase, {**plain, "failure": "\U0001f600" * 20000, "role_messages": ["\U0001f600" * 20000] * 3})
+    assert three["role_messages"] == ["", "", ""] and 0 < len(three["failure"]) < 20000
+
+
+def test_final_review_findings_are_cut_to_the_prompt_limit_before_the_attempt_is_recorded(env):
+    env.run()
+    phase = env.impl.phases[0]
+    path = sorted(phase.edits)[0]
+    findings = [{"phase": phase.id, "path": path, "detail": "\U0001f600" * 20000, "blocking": True}] * 4
+    cut = env.impl._fit_findings(phase, findings)
+    size = len(fed(env, cut).encode())
+    assert size <= MAX_PROMPT_BYTES and MAX_PROMPT_BYTES - size < 80
+    assert [row["path"] for row in cut] == [path] * 4 and 0 < len(cut[0]["detail"]) < 20000
+    small = [{**findings[0], "detail": "short"}]
+    assert env.impl._fit_findings(phase, small) is small
+    many = [{**findings[0], "path": "p" * 200 + str(n), "detail": ""} for n in range(400)]
+    with pytest.raises(Blocked, match="repair prompt exceeds"):
+        env.impl._fit_findings(phase, many)
+
+
+def test_the_prompt_limit_is_exact_through_the_real_prompt(env):
+    env.run()
+    empty = {"failure": "", "failed_checks": [], "role_messages": []}
+    size = len(fed(env, empty).encode())
+    exact = fed(env, {**empty, "failure": "x" * (MAX_PROMPT_BYTES - size)})
+    assert len(exact.encode()) == MAX_PROMPT_BYTES
+    with pytest.raises(Blocked, match="worker prompt exceeds the local byte limit"):
+        fed(env, {**empty, "failure": "x" * (MAX_PROMPT_BYTES - size + 1)})
+    # the same one byte over with a two-byte character: the limit counts encoded bytes, not characters
+    chars = (MAX_PROMPT_BYTES - size) // 6  # one `\u00e9` is six bytes once the prompt is JSON encoded twice
+    assert len(fed(env, {**empty, "failure": "\u00e9" * chars}).encode()) <= MAX_PROMPT_BYTES
+    with pytest.raises(Blocked, match="worker prompt exceeds the local byte limit"):
+        fed(env, {**empty, "failure": "\u00e9" * (chars + 1) + "x" * 6})

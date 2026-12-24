@@ -1,0 +1,12 @@
+#!/bin/sh
+# A pass-through stand-in for the administrator-provisioned runner (docs/guides/opencode-workers.md): it checks the
+# argument layout and runs the command in its project directory, as the legacy fixture runner does. It isolates
+# nothing; the tests that use it prove only what the controller hands to the runner, never containment.
+set -eu
+[ "$1" = "worker-verify" ] || { echo "runner: unsupported mode $1" >&2; exit 125; }
+[ "$4" = "-" ] && [ "$5" = "-" ] && [ "$6" = "--" ] || { echo "runner: bad arguments" >&2; exit 125; }
+[ -n "${TLD_WORKER_LIMITS:-}" ] || { echo "runner: no limits" >&2; exit 125; }
+project=$2
+shift 6
+cd "$project"
+exec "$@"
