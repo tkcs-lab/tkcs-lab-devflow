@@ -29,7 +29,8 @@ LABEL = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 START_GATES = ("manual-before", "post-integration commands")
 SEEDED_NOTE = ("The earlier attempt ended because the model's context compaction reached its output token limit. "
                "Its checked, uncommitted changes to the files in seeded_files are already in your worktree: continue "
-               "from them and do not redo them.")
+               "from them and do not redo them, but review them and report any deviation or protected change they need, "
+               "as for your own work.")
 
 
 RECOVERY_GATE = "orphan session recovery"

@@ -390,7 +390,8 @@ class NativeController(Controller):
             message = opencode_run.compaction_error(outcome.stdout) if at.typed == "failed" else None
             if message is not None:  # the turn ended on a compaction error: settlement decides what may follow
                 at.compaction, at.typed = message, "compaction_failed"
-                return replace(outcome, reason=f"native session: compaction failed ({message[:200]})")
+                shown = message if plan.safe_text(message) else "message withheld"  # scan before any cut
+                return replace(outcome, reason=f"native session: compaction failed ({shown[:200]})")
             return outcome
         if run.cancel.is_set():
             return outcome
@@ -522,14 +523,15 @@ class NativeController(Controller):
     def _salvage(self, job, at):
         """A turn that ended `compaction_failed` with the output-token-limit message, was shown finished and stopped for
         no human: take its changes through the checks of a completed turn (`_proposal`), then hand them to the
-        controller, which validates the staged commit. Any refusal is a stop for a human, never a retry. A turn that
+        controller, which validates the staged commit. The model identity must be `verified`, as for a completed turn. Any refusal is a stop for a human, never a retry. A turn that
         started from a seed is not salvaged again: there is at most one seeded retry."""
-        if (at.typed != "compaction_failed" or not at.settled or at.stop or job.seed or at.snapshots is None
+        if (at.typed != "compaction_failed" or not at.settled or at.stop or at.identity != "verified" or job.seed
+                or at.snapshots is None
                 or at.path is None or SALVAGE_MESSAGE not in (at.compaction or "")):
             return
         try:
             self._proposal(job, at, at.path, *at.snapshots, salvage=True)
-        except (Blocked, OSError, subprocess.SubprocessError) as error:
+        except (Blocked, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
             at.changes, at.commit, at.typed = (), None, "compaction_failed"
             at.stop = f"native salvage: refused, a human decides ({error})"
             outcome = "refused"

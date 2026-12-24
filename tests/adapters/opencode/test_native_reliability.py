@@ -50,6 +50,8 @@ if sys.argv[1] == "session":
     export["info"]["location"]["directory"] = os.getcwd()
     if os.path.exists(os.path.join(HERE, "unsettled-" + os.path.basename(os.getcwd()))):  # no idle message, ever
         export["messages"] = export["messages"][:-1]
+    if os.path.exists(os.path.join(HERE, "noassistant")):  # the export shows no model that answered
+        export["messages"] = [m for m in export["messages"] if m.get("type") != "assistant"]
     if os.path.exists(os.path.join(HERE, "foreign")):  # a middle assistant message answered by another model
         export["messages"][1]["model"] = {"id": "big", "providerID": "cloud", "variant": "default"}
     json.dump(export, sys.stdout)
@@ -848,3 +850,23 @@ def test_the_controller_refuses_salvaged_changes_outside_the_phase_scope(repo):
     Implementation._salvage(stub, phase, attempt, result(inside, outside))
     assert attempt["stop"].startswith("native salvage: refused, a human decides (proposal is empty or outside its exact scope")
     assert "salvage" not in attempt and "example-2" not in stub.salvaged
+
+
+def test_a_compaction_failure_whose_model_identity_is_not_verified_is_not_salvaged(compacting):
+    joined = compacting
+    (joined.tmp / "noassistant").write_text("1")
+    script(joined, "example-1", files={"hello.txt": "after\n"}, compaction=LIMIT)
+    with pytest.raises(Blocked):  # a completed turn with this export is session_invalid: nothing is trusted
+        joined.run()
+    (attempt, *_) = joined.ledger()["phases"]["example"]["attempts"]
+    assert attempt["identity"] == "unverified" and "salvage" not in attempt and not (joined.dir / "salvage").exists()
+
+
+def test_a_salvage_that_meets_bytes_it_cannot_read_is_a_refusal_for_a_human(compacting):
+    joined = compacting
+    script(joined, "example-1", compaction=LIMIT, commands=["printf '\\377' > hello.txt"])
+    with pytest.raises(NeedsHuman, match="native salvage: refused, a human decides"):
+        joined.run()
+    (attempt,) = joined.ledger()["phases"]["example"]["attempts"]
+    assert attempt["stop"].startswith("native salvage: refused") and example_calls(joined) == ["example-1"]
+    assert [row["event"] for row in joined.journal() if row["task"] == "example-1"][-1] == "turn.end"
