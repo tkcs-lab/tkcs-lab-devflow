@@ -192,3 +192,20 @@ def test_the_proposed_compaction_limit_is_never_below_one(tmp_path, count):
         assert limits["inspect_compactions"] == 1  # a floor of 1, never 0
     else:
         assert "inspect_compactions" not in limits  # an unknown count proposes nothing
+
+
+def test_runs_beyond_the_cap_are_counted_as_skipped(tmp_path, monkeypatch):
+    monkeypatch.setattr(native_report, "MAX_RUNS", 2)
+    for name in ("implement-a", "implement-b", "implement-c", "implement-d"):
+        write(tmp_path / name / "ledger.json", {"state": "verified", "phases": {
+            "p": {"attempts": [attempt("p", 1, "completed", "integrated")]}}})
+    report = native_report.build(tmp_path)
+    assert [run["run"] for run in report["runs"]] == ["implement-a", "implement-b"]  # the first two, in name order
+    assert report["unreadable_ledgers"] == 2
+
+
+def test_attempts_beyond_the_cap_are_counted_as_skipped(tmp_path, monkeypatch):
+    monkeypatch.setattr(native_report, "MAX_ATTEMPTS", 3)
+    root = state_dir(tmp_path, {"p": [attempt("p", n, "completed", "integrated") for n in range(1, 8)]})
+    report = native_report.build(root)
+    assert len(report["attempts"]) == 3 and report["unreadable_ledgers"] == 4
