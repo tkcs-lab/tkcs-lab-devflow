@@ -10,7 +10,7 @@ import pytest
 
 from tld.workers import repository as repository_module
 from tld.workers import worktree
-from tld.workers.repository import Blocked, NeedsHuman, Repository
+from tld.workers.repository import Blocked, Change, File, NeedsHuman, Repository
 from tld.workers.worktree import Proposal, Workspace
 
 OUTSIDE = "worker changed a path outside its approved scope"
@@ -547,6 +547,22 @@ def test_seed_refuses_a_link_in_a_parent_directory_before_writing_anything(env):
         env.ws.seed(second, env.base, changes)
     assert list(outside.iterdir()) == [] and (second / "a.txt").read_text() == "before\n"  # nothing was written
     assert (second / "b.txt").exists()
+
+
+def test_a_parent_swapped_for_a_link_after_the_check_is_never_followed(env):
+    from tld.workers.worktree import Workspace
+    second = env.fresh()
+    outside = env.tmp / "outside"
+    outside.mkdir()
+    shutil.rmtree(second / "pkg")
+    os.symlink(outside, second / "pkg")  # what the check saw as a directory is now a link
+    for before, after in ((None, File(0o644, b"x\n")), (File(0o644, b"x\n"), None)):
+        with pytest.raises(NeedsHuman, match="a link in the parent directories of pkg/new.txt"):
+            Workspace._put(second, Change("pkg/new.txt", before, after))
+    assert list(outside.iterdir()) == []
+    Workspace._put(second, Change("fresh/deeper/new.txt", None, File(0o755, b"y\n")))  # a new directory is created
+    assert (second / "fresh" / "deeper" / "new.txt").read_bytes() == b"y\n"
+    assert (second / "fresh" / "deeper" / "new.txt").stat().st_mode & 0o777 == 0o755
 
 
 def test_seed_refuses_a_link_or_a_file_in_the_way_and_bad_paths(env):
