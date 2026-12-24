@@ -471,6 +471,24 @@ def test_a_checkpoint_whose_journal_write_failed_is_journalled_at_turn_end(env, 
     assert capsys.readouterr().err.count("native checkpoint inspect:requests") == 1  # told either way
 
 
+def test_a_checkpoint_line_is_one_write_under_the_controller_lock(env, monkeypatch):
+    env.script([shell("true")])
+    writes = []
+
+    class Stream:
+        def write(self, text):
+            writes.append(text)
+
+        def flush(self):
+            pass
+
+    monkeypatch.setattr(native.sys, "stderr", Stream())
+    env.run(supervision={"inspect_requests": 0})
+    lines = [w for w in writes if "native checkpoint" in w]
+    assert len(lines) == 1 and lines[0].startswith("tld: native checkpoint inspect:requests") and lines[0].endswith("\n")
+    assert lines[0].count("\n") == 1
+
+
 def test_compactions_of_the_export_are_counted_at_turn_end_and_fire_the_checkpoint(env, capsys):
     (env.tmp / "compactions").write_text("2")
     env.script([shell("true")])

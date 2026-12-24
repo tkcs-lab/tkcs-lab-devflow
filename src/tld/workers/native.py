@@ -222,7 +222,9 @@ class NativeController(Controller):
                 f"{', unverified' if row.get('unverified') else ''}; "
                 f"{'judged at turn end, the turn has ended' if row.get('turn_ended') else 'the turn goes on'}")
         try:
-            print(text, file=sys.stderr, flush=True)
+            with self._lock:  # one write of the whole line: parallel jobs never mix lines
+                sys.stderr.write(text + "\n")
+                sys.stderr.flush()
         except (OSError, ValueError):
             pass
 
