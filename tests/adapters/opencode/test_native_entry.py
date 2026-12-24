@@ -607,6 +607,17 @@ def test_native_resume_requires_ledger(nat):
     nat.no_ledger()
 
 
+def test_native_resume_never_reads_a_ledger_through_a_link(nat):
+    ledger = nat.dir / "ledger.json"
+    nat.dir.mkdir(mode=0o700, exist_ok=True)
+    real = nat.dir / "real.json"
+    real.write_text("{}")
+    ledger.symlink_to(real)
+    with pytest.raises(Blocked, match="the execution ledger of this approval cannot be read"):
+        nat.run(resume=True)
+    assert nat.factory_calls == []
+
+
 def test_native_fresh_run_refuses_existing_ledger_and_branch(nat):
     with Ledger.open(nat.root, nat.ident) as ledger:
         ledger.save(state="blocked")
