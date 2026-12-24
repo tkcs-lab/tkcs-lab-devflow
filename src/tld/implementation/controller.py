@@ -634,7 +634,11 @@ class Implementation:
         """Native, `enforce` mode with a phase budget (plan 150, section 3.6): what the earlier implementation attempts
         of the phase used, as `Job.used`. The budget is cumulative over every attempt of the phase in this ledger,
         retries, repairs and attempts after a resume included. A phase with nothing left, or a started turn whose
-        usage is unknown, stops for a human before any new turn. Anything else gives `()`."""
+        usage is unknown, stops for a human before any new turn. Anything else gives `()`.
+
+        `record` mode passes nothing (`()`), on purpose: it counts nothing and refuses nothing, so the `usage` and
+        would-stop figures of its snapshots cover one turn. The report and its proposed limits read `own`, the turn
+        alone, which is the same in both modes, so the calibration sample is not under-reported."""
         found = (self.native or {}).get("supervision") or {}
         caps = {key: found.get(f"phase_max_{key}") for key in BUDGET_KEYS}
         if found.get("mode") != "enforce" or all(cap is None for cap in caps.values()):
