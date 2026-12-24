@@ -307,3 +307,12 @@ def test_main_reports_that_the_evaluation_ended_and_does_not_suggest_publishing(
     assert implement.main(base) == 0  # a normal run keeps its message
     assert capsys.readouterr().out == "Run verified. Publish with --resume-publication.\n"
     assert seen[-1].phase_eval is False
+
+
+def test_publish_itself_refuses_the_ledger_of_an_evaluation():
+    from types import SimpleNamespace
+
+    from tld.implementation import publication
+    ledger = SimpleNamespace(data={"state": "verified", "phase_eval": True})
+    with pytest.raises(Blocked, match="a phase evaluation is never published"):
+        publication.publish(ledger, None, ["reviewer"])
