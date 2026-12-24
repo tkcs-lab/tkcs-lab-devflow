@@ -198,7 +198,7 @@ def _propose(delivered):
     compactions = [row["usage"]["compactions"] for row in delivered
                    if row["usage"] and row["usage"]["compactions"] is not None]
     if compactions:
-        limits["inspect_compactions"] = math.ceil(max(compactions) * FACTOR)
+        limits["inspect_compactions"] = max(1, math.ceil(max(compactions) * FACTOR))
     warning = f"only {sample} delivered attempts: fewer than {MIN_SAMPLE}, treat these limits as provisional" \
         if sample < MIN_SAMPLE else ""
     return {"factor": FACTOR, "sample": sample, "limits": limits, "warning": warning}

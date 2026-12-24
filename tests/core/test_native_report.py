@@ -170,3 +170,13 @@ def test_json_output_and_a_missing_state(tmp_path):
     missing = subprocess.run([*tld_cmd("ops", "native-report"), "--state", str(tmp_path / "none")],
                              capture_output=True, text=True)
     assert missing.returncode == 1 and missing.stderr.startswith("native_report: ")
+
+
+@pytest.mark.parametrize("count", [0, "unknown"])
+def test_the_proposed_compaction_limit_is_never_below_one(tmp_path, count):
+    """No compaction (0) or an unknown count never yields `inspect_compactions: 0`, which the config rejects."""
+    root = state_dir(tmp_path, {"a": [attempt("a", 1, "completed", "integrated")]})
+    snapshot(root, "a-1", compactions=count)
+    limits = native_report.build(root)["proposal"]["limits"]
+    assert limits.get("inspect_compactions", 1) == 1
+    assert limits.get("inspect_compactions", 1) >= 1

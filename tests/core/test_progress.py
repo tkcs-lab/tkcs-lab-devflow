@@ -6,6 +6,7 @@ import pytest
 from tld.workers.progress import Limits, Monitor
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "opencode-native" / "run-events.jsonl"
+EVIDENCE = Path(__file__).resolve().parents[2] / "docs" / "plans" / "150" / "evidence"
 CHECK = "pytest -q tests/test_x.py"
 
 
@@ -154,6 +155,7 @@ def test_checkpoints_record_and_never_stop(tmp_path):
     compaction = line({"type": "error", "error": {"type": "compaction.failed", "message": "x"}})
     for _ in range(3):
         assert m.feed(step() + compaction) == ""
+    m.set_compactions(2)  # the count of the turn's export, judged at turn end; stream errors alone are not a count
     r = m.report()
     names = [(c["name"], c.get("reason")) for c in r["checkpoints"]]
     assert names == [("assess", None), ("inspect", "requests"), ("inspect", "compactions")] or \
@@ -291,8 +293,41 @@ def test_compaction_events_alone_never_stop(tmp_path):
     for _ in range(20):
         assert m.feed(err + other) == ""
     r = m.report()
-    assert r["counters"]["compactions"] == 20 and r["stop"] == "" and r["would_stop"] is False
+    # stream errors are not the count: without an export the count is unknown and the checkpoint is inert
+    assert r["counters"]["compactions"] == "unknown" and r["counters"]["compaction_errors"] == 20
+    assert r["checkpoints"] == [] and r["stop"] == "" and r["would_stop"] is False
+    m.set_compactions(2)
+    r = m.report()
+    assert r["counters"]["compactions"] == 2 and r["stop"] == "" and r["would_stop"] is False
     assert r["checkpoints"][0]["name"] == "inspect" and r["checkpoints"][0]["reason"] == "compactions"
+
+
+def test_the_evidence_export_counts_its_compactions_and_fires_the_checkpoint(tmp_path):
+    """Replay of the recorded export of probe mb1 (section 3): three successful compactions, none a stream error."""
+    from tld.workers import opencode_run
+    export = json.loads((EVIDENCE / "p3ok-export.json").read_text())
+    count = opencode_run.compactions(export)
+    assert count == 3 == sum(1 for x in export["messages"] if x.get("type") == "compaction" and x["status"] == "completed")
+    seen = []
+    m, _ = make(tmp_path, mode="enforce", inspect_compactions=2, notify=seen.append)
+    m.set_compactions(count)
+    r = m.report()
+    assert r["counters"]["compactions"] == 3 and r["stop"] == "" and not r["would_stop"]
+    assert [(c["name"], c["reason"]) for c in r["checkpoints"]] == [("inspect", "compactions")]
+    assert [(c["name"], c["reason"]) for c in seen] == [("inspect", "compactions")]
+    m.set_compactions(count)  # a second judgment never repeats the checkpoint
+    assert len(seen) == 1
+    quiet, _ = make(tmp_path, inspect_compactions=3)
+    quiet.set_compactions(count)  # the limit is exceeded only above it
+    assert quiet.report()["checkpoints"] == []
+
+
+def test_a_missing_export_leaves_the_compaction_count_unknown(tmp_path):
+    from tld.workers import opencode_run
+    assert opencode_run.compactions(None) is None and opencode_run.compactions({"messages": 1}) is None
+    m, _ = make(tmp_path, inspect_compactions=1)
+    m.set_compactions(None)
+    assert m.report()["counters"]["compactions"] == "unknown" and m.report()["checkpoints"] == []
 
 
 def test_denied_call_is_recorded_and_the_turn_continues(tmp_path):

@@ -65,7 +65,8 @@ class Monitor:
     def __init__(self, limits: Limits, *, cwd: str | Path, edit_paths: Iterable[str] = (),
                  read_paths: Iterable[str] = (), checks: Iterable[str] = (),
                  baseline: Mapping[str, Any] | None = None, digest: Callable[[], str] | None = None,
-                 clock: Callable[[], float], used: Mapping[str, int | float] | None = None):
+                 clock: Callable[[], float], used: Mapping[str, int | float] | None = None,
+                 notify: Callable[[dict], None] | None = None):
         self.limits = limits
         self.cwd = str(cwd)
         self._root = os.path.realpath(self.cwd)
@@ -74,6 +75,7 @@ class Monitor:
         self._baseline = dict(baseline or {})
         self._digest = digest
         self._clock = clock
+        self._notify = notify  # called once with each checkpoint row when it first fires
         used = used or {}
         self._used = {k: used.get(k, 0) for k in ("requests", "seconds", "output_tokens")}
         self._buffer = b""
@@ -81,7 +83,8 @@ class Monitor:
         self._requests = self._since_requests = self._output_tokens = 0
         self._completed = 0
         self._calls: dict[str, int] = {}
-        self._compactions = self._malformed = self._digest_errors = 0
+        self._malformed = self._digest_errors = self._compaction_errors = 0
+        self._compactions: int | None = None  # compaction messages of the turn's export; `None` is `unknown`
         self._discovered: set[str] = set()
         self._verified: set[str] = set()
         self._modifications = 0
@@ -182,7 +185,7 @@ class Monitor:
         elif kind == "error":
             error = _dict(event.get("error"))
             if error.get("type") == "compaction.failed":
-                self._compactions += 1
+                self._compaction_errors += 1
         elif kind == "tool_use" and isinstance(part, dict):
             self._tool(part)
 
@@ -345,7 +348,8 @@ class Monitor:
             self._checkpoint("assess", unverified=not self._verified)
         if limits.inspect_requests is not None and totals["requests"] > limits.inspect_requests:
             self._checkpoint("inspect:requests")
-        if limits.inspect_compactions is not None and self._compactions > limits.inspect_compactions:
+        if (limits.inspect_compactions is not None and self._compactions is not None
+                and self._compactions > limits.inspect_compactions):
             self._checkpoint("inspect:compactions")
         for name, used, cap in (("phase_max_requests", totals["requests"], limits.phase_max_requests),
                                 ("phase_max_seconds", totals["seconds"], limits.phase_max_seconds),
@@ -365,8 +369,21 @@ class Monitor:
         if name in self._checkpoint_keys:
             return
         self._checkpoint_keys.add(name)
-        self._checkpoints.append({"name": name.split(":")[0], **({"reason": name.split(":")[1]} if ":" in name else {}),
-                                  **extra, "measures": self._measures(), **self._counters()})
+        row = {"name": name.split(":")[0], **({"reason": name.split(":")[1]} if ":" in name else {}),
+               **extra, "measures": self._measures(), **self._counters()}
+        self._checkpoints.append(row)
+        if self._notify is not None:
+            try:
+                self._notify(dict(row))
+            except Exception:  # telling the operator never costs the turn
+                pass
+
+    def set_compactions(self, count: int | None) -> None:
+        """At turn end: the compaction messages of this turn's export (`None` when no export was read: `unknown`).
+        Judges `inspect_compactions` on that count; a compaction error of the stream alone is not a count."""
+        if count is None or (isinstance(count, int) and not isinstance(count, bool) and count >= 0):
+            self._compactions = count
+            self._evaluate()
 
     # ---- output ------------------------------------------------------------------------------------------------
 
@@ -374,10 +391,13 @@ class Monitor:
         return {"discovery": len(self._discovered), "modification": self._modifications,
                 "verified": len(self._verified)}
 
+    def _known_compactions(self) -> int | str:
+        return "unknown" if self._compactions is None else self._compactions
+
     def _counters(self) -> dict:
         totals = self._totals()
         return {"requests": totals["requests"], "seconds": round(totals["seconds"], 3),
-                "output_tokens": totals["output_tokens"], "compactions": self._compactions,
+                "output_tokens": totals["output_tokens"], "compactions": self._known_compactions(),
                 "requests_since_progress": self._since_requests,
                 "seconds_since_progress": round(self._clock() - self._since_time, 3)}
 
@@ -390,7 +410,8 @@ class Monitor:
         return {"mode": self.limits.mode, "limits": asdict(self.limits), "measures": self._measures(),
                 "unverified": not self._verified, "checkpoints": list(self._checkpoints),
                 "counters": {"requests": self._requests, "completed_calls": self._completed,
-                             "calls": dict(self._calls), "compactions": self._compactions,
+                             "calls": dict(self._calls), "compactions": self._known_compactions(),
+                             "compaction_errors": self._compaction_errors,
                              "malformed_lines": self._malformed, "digest_errors": self._digest_errors,
                              "unchecked_writes": self._unchecked_writes},
                 "usage": {"requests": totals["requests"], "seconds": round(totals["seconds"], 3),
