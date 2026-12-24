@@ -262,7 +262,7 @@ case " $* " in
         esac
         shift
     done
-    for name in $(sed 's/[=<>].*//' "$req") $names; do
+    for name in $(sed 's/[=<>].*//' "$req") $(for n in $names; do echo "${n%%[=<>]*}"; done); do
         : > "$dest/$name-1.0-py3-none-any.whl"
     done
     exit 0 ;;
@@ -319,7 +319,7 @@ def test_verify_seed_tools_build_makes_the_layout_with_stubs_and_prints_the_dige
                    {"PATH": "/usr/bin:/bin", "PYTHONPATH": str(ROOT / "src")}).stdout.strip()
     assert digest == expected
     calls = log.read_text()
-    assert "pip download" in calls and " pip setuptools" in calls and "tests/requirements.txt" in calls
+    assert "pip download" in calls and " pip==26.3.1 setuptools==84.2.1" in calls and "tests/requirements.txt" in calls
     assert "tld ops spec validate" in calls and "tld profile base fetch" in calls
     # a second build into a used directory is refused and changes nothing
     again = run([str(checkout / "tools" / "verify-seed" / "build"), str(out)], tmp, env, check=False)
