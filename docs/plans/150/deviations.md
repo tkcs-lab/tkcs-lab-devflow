@@ -79,4 +79,6 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## Finishing
 
-- pending
+- scope: out of plan, on the owner's request: three flaky tests fixed on this branch, one with a product change in the board server (the report upload slot is freed before the reply)
+- review: fix round changes beyond the plan design: the capability stop is an allowlist of implementer tools, record mode budget figures stay per turn (documented), the ledger is pre-read bounded and without following links before the lock, pip and setuptools are pinned in the seed build
+- final: fix round: 34 fixed, 5 declined
