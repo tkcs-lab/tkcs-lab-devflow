@@ -74,6 +74,7 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 - final: blocking: the assess and inspect checkpoints do not tell the operator while the turn runs (plan 3.6); fixed in fix-4
 - final: second review, blocking: counting compactions at turn end judges every time and budget rule again with a later clock, so a finished turn can be recorded as over a limit; awaiting the owner
 - final: the owner chose to fix the second review finding and run a third review; fixed in fix-5
+- final: third review, blocking: no test checks the turn-end wording of the checkpoint line; the fix itself was confirmed; awaiting the owner
 
 ## Finishing
 
