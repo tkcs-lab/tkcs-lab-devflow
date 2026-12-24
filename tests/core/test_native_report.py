@@ -188,5 +188,7 @@ def test_the_proposed_compaction_limit_is_never_below_one(tmp_path, count):
     root = state_dir(tmp_path, {"a": [attempt("a", 1, "completed", "integrated")]})
     snapshot(root, "a-1", compactions=count)
     limits = native_report.build(root)["proposal"]["limits"]
-    assert limits.get("inspect_compactions", 1) == 1
-    assert limits.get("inspect_compactions", 1) >= 1
+    if count == 0:
+        assert limits["inspect_compactions"] == 1  # a floor of 1, never 0
+    else:
+        assert "inspect_compactions" not in limits  # an unknown count proposes nothing
