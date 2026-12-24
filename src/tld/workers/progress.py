@@ -82,6 +82,7 @@ class Monitor:
         self._used = {k: used.get(k, 0) for k in ("requests", "seconds", "output_tokens")}
         self._buffer = b""
         self._start = self._since_time = clock()
+        self._ended: float | None = None
         self._requests = self._since_requests = self._output_tokens = 0
         self._completed = 0
         self._calls: dict[str, int] = {}
@@ -345,7 +346,8 @@ class Monitor:
 
     def _totals(self) -> dict:
         return {"requests": self._used["requests"] + self._requests,
-                "seconds": self._used["seconds"] + (self._clock() - self._start),
+                "seconds": self._used["seconds"] + ((self._ended if self._ended is not None else self._clock())
+                                                    - self._start),
                 "output_tokens": self._used["output_tokens"] + self._output_tokens}
 
     def _fire(self, rule: str, outcome: str, *, always: bool = False) -> None:
@@ -393,6 +395,12 @@ class Monitor:
                 self._notify(dict(row))
             except Exception:  # telling the operator never costs the turn
                 pass
+
+    def end(self) -> None:
+        """The turn is over: its time figure is taken now. The controller's own settlement wait after it is not turn time
+        (plan 150, section 3.6)."""
+        if self._ended is None:
+            self._ended = self._clock()
 
     def set_compactions(self, count: int | None) -> None:
         """At turn end: the compaction messages of this turn's export (`None` when no export was read: `unknown`).

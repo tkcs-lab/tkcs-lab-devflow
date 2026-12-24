@@ -552,3 +552,12 @@ def test_unreadable_write_is_counted_and_odd_path_forms_are_outside(tmp_path):
         assert m.feed(tool("edit", path=raw)) == "capability_violation", raw
     m, _ = make(tmp_path)
     assert m.feed(tool("apply_patch", path="/etc/x")) == "capability_violation"
+
+
+def test_the_time_figure_stops_at_the_end_of_the_turn(tmp_path):
+    m, clock = make(tmp_path)
+    clock.tick(12)
+    m.end()
+    clock.tick(28)  # the controller waits for the session to settle: not turn time
+    m.end()
+    assert m.report()["usage"]["seconds"] == 12.0

@@ -679,6 +679,8 @@ class NativeController(Controller):
                     at.typed = "completed" if outcome.state == State.COMPLETED else "failed"
                 if at.started and not at.ended:
                     at.ended = True
+                    if at.monitor is not None:
+                        at.monitor.end()  # the time figure of the turn is taken before the settlement wait
                     self._settle(job, run, at)  # before turn.end: a controller lost while waiting leaves an open turn
                     self._salvage(job, at)
                     self._supervised(job, at)

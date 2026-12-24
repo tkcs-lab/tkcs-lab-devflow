@@ -291,6 +291,19 @@ def test_a_cancel_after_containment_does_not_retype_the_outcome(env, monkeypatch
     assert result.outcome == typed and result.exit.state == State.CANCELLED
 
 
+def test_the_time_figure_of_a_turn_is_taken_before_the_settlement(env, monkeypatch):
+    seen = []
+    settle = NativeController._settle
+
+    def watching(self, job, run, at):
+        seen.append(at.monitor._ended)
+        settle(self, job, run, at)
+
+    monkeypatch.setattr(NativeController, "_settle", watching)
+    run_one(env, "edit")
+    assert seen and seen[0] is not None
+
+
 def test_native_invocation_in_linked_worktree(env):
     env.mode("edit")
     with env.make() as controller:
