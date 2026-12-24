@@ -10,7 +10,7 @@ import pytest
 
 from tld.workers import repository as repository_module
 from tld.workers import worktree
-from tld.workers.repository import Blocked, NeedsHuman, Repository
+from tld.workers.repository import Blocked, Change, File, NeedsHuman, Repository
 from tld.workers.worktree import Proposal, Workspace
 
 OUTSIDE = "worker changed a path outside its approved scope"
@@ -549,6 +549,22 @@ def test_seed_refuses_a_link_in_a_parent_directory_before_writing_anything(env):
     assert (second / "b.txt").exists()
 
 
+def test_a_parent_swapped_for_a_link_after_the_check_is_never_followed(env):
+    from tld.workers.worktree import Workspace
+    second = env.fresh()
+    outside = env.tmp / "outside"
+    outside.mkdir()
+    shutil.rmtree(second / "pkg")
+    os.symlink(outside, second / "pkg")  # what the check saw as a directory is now a link
+    for before, after in ((None, File(0o644, b"x\n")), (File(0o644, b"x\n"), None)):
+        with pytest.raises(NeedsHuman, match="a link in the parent directories of pkg/new.txt"):
+            Workspace._put(second, Change("pkg/new.txt", before, after))
+    assert list(outside.iterdir()) == []
+    Workspace._put(second, Change("fresh/deeper/new.txt", None, File(0o755, b"y\n")))  # a new directory is created
+    assert (second / "fresh" / "deeper" / "new.txt").read_bytes() == b"y\n"
+    assert (second / "fresh" / "deeper" / "new.txt").stat().st_mode & 0o777 == 0o755
+
+
 def test_seed_refuses_a_link_or_a_file_in_the_way_and_bad_paths(env):
     second = env.fresh()
     (second / "newdir").write_text("a file where a directory is needed\n")
@@ -573,3 +589,15 @@ def test_seed_needs_a_worktree_of_this_workspace_and_a_base(env):
     with pytest.raises(Blocked, match="bad base commit"):
         env.ws.seed(env.path, "abc", ())
     assert env.ws.seed(env.path, env.base, ()) == ()
+
+
+def test_one_helper_finds_a_link_or_a_file_in_a_parent_directory(tmp_path):
+    from tld.workers import native, worktree
+    (tmp_path / "real").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    (tmp_path / "file").write_text("x")
+    assert worktree.linked_parent(tmp_path, "link/a.txt") and worktree.linked_parent(tmp_path, "file/a.txt")
+    assert not worktree.linked_parent(tmp_path, "real/a.txt") and not worktree.linked_parent(tmp_path, "absent/b/a.txt")
+    assert not worktree.linked_parent(tmp_path, "link")  # only the parents count
+    assert native.linked_parent is worktree.linked_parent
+    assert native.FOREIGN_MARK in native.FOREIGN_STOP

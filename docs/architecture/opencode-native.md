@@ -191,7 +191,7 @@ A worktree is not an operating-system security boundary, and neither is mode 070
 
 ## 10. Reliability and supervision as built (plan 150)
 
-Added on the one controller, journal and ledger; no second orchestrator, service or database. The operator view is the [run guide](../guides/opencode-native-run.md); the plan is `docs/plans/150/plan.md` and where the code differs from it is `docs/plans/150/deviations.md`. All of it is native only: the Claude route and the legacy sandbox route do not change, and without the new configuration keys a run verifies and supervises as before, except for model identity, settlement, the phase brief and the capability stop, which apply to every native run.
+Added on the one controller, journal and ledger; no second orchestrator, service or database. The operator view is the [run guide](../guides/opencode-native-run.md); the plan is `docs/plans/150/plan.md` and where the code differs from it is `docs/plans/150/deviations.md`. All of it is native only: the Claude route and the legacy sandbox route do not change, and without the new configuration keys a run verifies and supervises as before, except for model identity, settlement, the phase brief, the baseline run of the phase verify commands, the supervision records and the capability stop, which apply to every native run.
 
 ### 10.1 Verification environment
 
@@ -215,7 +215,7 @@ Mode `record` (default) records `would_stop` and the rule and stops only for `ca
 
 ### 10.4 Settlement
 
-`opencode_run.settled(data, session, cwd)` is true only for this turn's export whose last message is `idle` with an `outcome` in `TERMINAL_OUTCOMES` (`succeeded`, `interrupted`, `failed`, the values the 2.6.4 probe captured) and `info.time.idle >= info.time.busy`. Every started implementation turn that did not end `completed` is polled every 2 seconds for up to 30 (injected clock; a cancel ends the wait at once) before any retry or salvage. `Result.settled` is false and `stop` set otherwise: no retry, no salvage. A turn with no session id is unsettled. Outcomes already in `POSSIBLY_ACTIVE` keep their name; `no_progress`, `limit_exceeded`, `capability_violation` and `compaction_failed` become `unsettled` with the cause kept in the snapshot, and `unsettled` joins `POSSIBLY_ACTIVE`. `capability_violation` always stops. A finished session does not prove that a process a tool started has ended.
+`opencode_run.settled(data, session, cwd)` is true only for this turn's export whose last message is `idle` with an `outcome` in `TERMINAL_OUTCOMES` (`succeeded`, `interrupted`, `failed`, the values the 2.6.4 probe captured) and `info.time.idle >= info.time.busy`. Every started implementation turn that did not end `completed` is polled every 2 seconds for up to 30 (injected clock; after a cancel it takes one export sample and the wait ends) before any retry or salvage. `Result.settled` is false and `stop` set otherwise: no retry, no salvage. A turn with no session id is unsettled. Outcomes already in `POSSIBLY_ACTIVE` keep their name; `no_progress`, `limit_exceeded`, `capability_violation` and `compaction_failed` become `unsettled` with the cause kept in the snapshot, and `unsettled` joins `POSSIBLY_ACTIVE`. `capability_violation` always stops. A finished session does not prove that a process a tool started has ended.
 
 ### 10.5 Compaction recovery and salvage
 
@@ -223,7 +223,7 @@ Mode `record` (default) records `would_stop` and the rule and stops only for `ca
 
 ### 10.6 Report and evaluation mode
 
-`src/tld/ops/native_report.py` reads the ledger, the journal and the snapshots of `--state` and writes nothing. `Implementation` takes `phase_eval`: the run needs the native runtime, a plan-file approval and a one-phase manifest with no `depends_on`; `_conclude` then runs only the `dod` commands on the head, the run ends `phase_verified`, and `EVAL_ATTEMPTS` (2) and `EVAL_RESUMES` (1) bound it. The ledger records `phase_eval`; a resume with another flag, `--resume-publication` and `--resume-ci` are refused, and `main` prints that the evaluation ended without suggesting publication.
+`src/tld/ops/native_report.py` reads the ledger and the snapshots of `--state` (not the journal) and writes nothing. `Implementation` takes `phase_eval`: the run needs the native runtime, a plan-file approval and a one-phase manifest with no `depends_on`; `_conclude` then runs only the `dod` commands on the head, the run ends `phase_verified`, and `EVAL_ATTEMPTS` (2) and `EVAL_RESUMES` (1) bound it. The ledger records `phase_eval`; a resume with another flag, `--resume-publication` and `--resume-ci` are refused, and `main` prints that the evaluation ended without suggesting publication.
 
 ### 10.7 Known limits
 

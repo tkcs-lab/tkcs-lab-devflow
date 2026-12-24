@@ -28,6 +28,8 @@ from tld.sysml.model import ModelError
 from tld.workers import native_config, native_preflight
 from tld.workers.local import Controller
 from tld.workers.native import NativeController
+
+LEDGER_READ_LIMIT = 16 * 1024 * 1024  # the early read of a ledger of a run to resume
 from tld.workers.repository import Blocked, Repository
 
 
@@ -211,10 +213,15 @@ def run(args, *, runtime_factory=OpenCode, remote_factory=GitHub, confirm=attend
         if fresh != {key: pre[key] for key in fresh}:
             raise Blocked("the approved plan no longer matches the trusted default")
         ledger_file = root / f"implement-{args.approval}" / "ledger.json"
-        if resume and not ledger_file.exists():
-            raise Blocked("nothing to resume: no ledger for this approval")
-        if resume and json.loads(ledger_file.read_bytes()).get("phase_eval", False) != phase_eval:
-            raise Blocked("a resume must use the --phase-eval setting of the run it resumes")
+        if resume:  # an early refusal, before any prompt; the checks under the ledger lock below stay the authority
+            try:
+                early_ledger = json.loads(read_regular(ledger_file, LEDGER_READ_LIMIT))  # no link, bounded
+            except FileNotFoundError:
+                raise Blocked("nothing to resume: no ledger for this approval") from None
+            except (OSError, ValueError):  # `Invalid` is a ValueError
+                raise Blocked("the execution ledger of this approval cannot be read") from None
+            if not isinstance(early_ledger, dict) or early_ledger.get("phase_eval", False) != phase_eval:
+                raise Blocked("a resume must use the --phase-eval setting of the run it resumes")
         config, facts, early = native_context(args, native_path, project, root, record, profile, confirm, phase_eval)
     with Ledger.open(root, args.approval) as ledger:
         if ledger.data.get("phase_eval"):

@@ -634,7 +634,11 @@ class Implementation:
         """Native, `enforce` mode with a phase budget (plan 150, section 3.6): what the earlier implementation attempts
         of the phase used, as `Job.used`. The budget is cumulative over every attempt of the phase in this ledger,
         retries, repairs and attempts after a resume included. A phase with nothing left, or a started turn whose
-        usage is unknown, stops for a human before any new turn. Anything else gives `()`."""
+        usage is unknown, stops for a human before any new turn. Anything else gives `()`.
+
+        `record` mode passes nothing (`()`), on purpose: it counts nothing and refuses nothing, so the `usage` and
+        would-stop figures of its snapshots cover one turn. The report and its proposed limits read `own`, the turn
+        alone, which is the same in both modes, so the calibration sample is not under-reported."""
         found = (self.native or {}).get("supervision") or {}
         caps = {key: found.get(f"phase_max_{key}") for key in BUDGET_KEYS}
         if found.get("mode") != "enforce" or all(cap is None for cap in caps.values()):
@@ -954,6 +958,8 @@ class Implementation:
                 if (not retry or index + 1 == ATTEMPTS or attempt.get("integration") or
                         isinstance(error, NeedsHuman) or not phase.edits):
                     raise
+                if self.phase_eval and len(self.ledger.data["phases"][phase.id]["attempts"]) >= EVAL_ATTEMPTS:
+                    raise  # the attempts are used up (a resume counts): the run reason is the error that ended the last one
                 feedback = {"failure": reason[:2000],
                             "failed_checks": [row for row in attempt.get("verification", [])
                                               if row["exit"]["state"] != State.COMPLETED][:3],
@@ -1058,6 +1064,27 @@ class Implementation:
             self._repair(worktree, findings)
             previous = findings
 
+    def _fit_findings(self, phase, findings):
+        """The findings of the final review, each `detail` cut to the longest length at which the repair prompt fits;
+        refused before any attempt is recorded when it does not fit even with empty details."""
+        base = self.ledger.data["head"]
+
+        def cut(n):
+            return [{**item, "detail": item["detail"][:n]} for item in findings]
+
+        def fits(value):
+            return len(encode_prompt(base, self._phase_task(phase, value), phase.edits).encode()) <= MAX_PROMPT_BYTES
+
+        if fits(findings):
+            return findings
+        low, high = 0, max(len(item["detail"]) for item in findings)
+        while low < high:
+            middle = (low + high + 1) // 2
+            low, high = (middle, high) if fits(cut(middle)) else (low, middle - 1)
+        if not fits(cut(low)):
+            raise Blocked("brief: the repair prompt exceeds the local byte limit even without finding details")
+        return cut(low)
+
     def _repair(self, worktree, findings):
         repairs = {}
         for item in findings:
@@ -1069,7 +1096,8 @@ class Implementation:
             if phase.id in repairs:
                 paths = frozenset(item["path"] for item in repairs[phase.id])
                 repair = replace(phase, edits=paths, reads=phase.reads | (phase.edits - paths))
-                attempt, handle = self._start(repair, self._phase_task(repair, repairs[phase.id]),
+                feedback = self._fit_findings(repair, repairs[phase.id])  # before the attempt is recorded
+                attempt, handle = self._start(repair, self._phase_task(repair, feedback),
                                               self.ledger.data["head"], repair=True)
                 self._collect(repair, attempt, handle)
                 self._try_phase(worktree, repair, attempt, retry=False)

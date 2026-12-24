@@ -280,6 +280,7 @@ def leaking(execution, repo, monkeypatch, tmp_path, request):
 # -- Scenario: Offline worker worktree ------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_offline_worker_worktree_installs_with_no_network_and_no_variable(joined):
     joined.probe()
     ledger = joined.declined()
@@ -310,6 +311,7 @@ def test_offline_worker_worktree_installs_with_no_network_and_no_variable(joined
 # -- preparation failure only in a linked worktree -------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_preparation_failure_in_a_linked_worktree_stops_for_a_human(broken):
     with pytest.raises(Blocked, match="verification environment: prepare-env failed: exit 1"):
         broken.run()
@@ -333,6 +335,7 @@ def test_preparation_failure_in_a_linked_worktree_stops_for_a_human(broken):
     assert not [row for row in broken.journal() if row["task"] != "example-1" and row["event"] == "worktree"]
 
 
+@pytest.mark.slow
 def test_preparation_failure_never_leaks_a_credential_into_the_stop(leaking):
     with pytest.raises(Blocked) as error:
         leaking.run()
@@ -355,6 +358,16 @@ def test_preparation_message_scans_the_whole_output_before_it_cuts(stderr):
     from tld.workers.process import Exit, State
     message = NativeController._tail(Exit(State.FAILED, 1, b"", stderr), "prepare-env")
     assert message == "verification environment: prepare-env failed: output withheld: it may hold a credential"
+
+
+def test_preparation_message_scans_the_cut_text_too():
+    from tld.workers.native import NativeController
+    from tld.workers.process import Exit, State
+    joined = b"db_password:\nhunter2passX9"  # an assignment only once the lines are joined into one
+    assert "withheld" in NativeController._tail(Exit(State.FAILED, 1, b"", joined), "prepare-env")
+    long = b"a " + b"x" * 600 + b" tail words"  # the cut of 500 characters falls inside the run of x
+    message = NativeController._tail(Exit(State.FAILED, 1, b"", long), "prepare-env")
+    assert message.endswith("tail words") and "xxx" not in message  # the fragment of a word is dropped
 
 
 def test_preparation_message_keeps_a_plain_tail():
@@ -399,6 +412,7 @@ def test_worktree_preparation_message_never_shows_script_output():
 # -- Scenario: Foreign model ---------------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_foreign_model_stops_the_run_after_one_turn(joined):
     (joined.tmp / "foreign").write_text("1")
     with pytest.raises(Blocked, match=r"native session: the turn used a model outside local_models \(cloud/big; ses_"):
@@ -429,6 +443,7 @@ def script(joined, label, **fields):
     (joined.tmp / f"script-{label}.json").write_text(json.dumps(fields))
 
 
+@pytest.mark.slow
 def test_forbidden_completed_action_stops_the_run_for_a_human(joined):
     script(joined, "example-1", events=[FORBIDDEN])
     with pytest.raises(Blocked, match=r"native session: the turn completed a forbidden action \(webfetch: forbidden "
@@ -455,6 +470,7 @@ def test_forbidden_completed_action_stops_the_run_for_a_human(joined):
 # -- the baseline and the watched checks ------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_one_phase_command_passing_on_the_base_and_one_failing_verified_is_one(verified):
     commands = ["test -f hello.txt", "grep -q after hello.txt"]
     script(verified, "example-1", commands=commands)
@@ -479,6 +495,7 @@ def baselines(calls):
     return [rows for gate, rows in calls if gate == "baseline"]
 
 
+@pytest.mark.slow
 def test_the_baseline_runs_once_per_phase_across_a_retry(joined, monkeypatch):
     calls = spy_verify(monkeypatch)
     script(joined, "example-1", edit="bad\n")  # the trusted fast check fails: the phase is retried once
@@ -493,6 +510,7 @@ def test_the_baseline_runs_once_per_phase_across_a_retry(joined, monkeypatch):
             for n in (1, 2)} == {"example-1", "example-2"}
 
 
+@pytest.mark.slow
 def test_the_baseline_runs_once_per_phase_across_a_resume(joined, monkeypatch):
     calls = spy_verify(monkeypatch)
     script(joined, "parallel-1", sleep=True)
@@ -509,6 +527,7 @@ def test_the_baseline_runs_once_per_phase_across_a_resume(joined, monkeypatch):
     assert [a["number"] for a in ledger["phases"]["parallel"]["attempts"]] == [1, 2]
 
 
+@pytest.mark.slow
 def test_a_failure_of_the_verification_environment_in_the_baseline_stops_before_any_turn(unprepared):
     with pytest.raises(Blocked, match="verification environment: prepare-env failed: pip said no"):
         unprepared.run()
@@ -531,6 +550,7 @@ def example_calls(joined):
     return [row["label"] for row in joined.calls() if row["label"].startswith("example")]
 
 
+@pytest.mark.slow
 def test_a_failed_turn_that_settled_is_retried_exactly_once(joined):
     script(joined, "example-1", fail=True)
     ledger = joined.declined()
@@ -540,6 +560,7 @@ def test_a_failed_turn_that_settled_is_retried_exactly_once(joined):
     assert [row["reason"] for row in ledger["orphan_sessions"]] == ["failed"]  # the failed turn is still listed
 
 
+@pytest.mark.slow
 def test_every_attempt_of_a_phase_gets_the_stored_brief_and_never_the_plan_path(joined):
     script(joined, "example-1", fail=True)
     joined.declined()
@@ -555,6 +576,7 @@ def test_every_attempt_of_a_phase_gets_the_stored_brief_and_never_the_plan_path(
     assert "## Cross-cutting requirements\n\n- Touch only the approved files." in stored.decode()
 
 
+@pytest.mark.slow
 def test_a_failed_turn_that_never_settles_stops_the_run_with_no_second_turn(joined):
     script(joined, "example-1", fail=True)
     (joined.tmp / "unsettled-example-1").write_text("1")
@@ -577,6 +599,7 @@ def test_a_failed_turn_that_never_settles_stops_the_run_with_no_second_turn(join
     assert len(joined.calls()) == 1 and joined.ledger()["resumes"] == 0
 
 
+@pytest.mark.slow
 def test_a_controller_interrupted_while_polling_leaves_an_open_turn_and_the_resume_stops_at_the_gate(joined,
                                                                                                     monkeypatch):
     script(joined, "example-1", fail=True)
@@ -620,6 +643,7 @@ def enforce(joined, **limits):
                         supervision={"mode": "enforce", "probed_opencode_version": VERSION, **limits})
 
 
+@pytest.mark.slow
 def test_a_budget_used_by_earlier_attempts_limits_the_next_attempt_also_after_a_resume(joined):
     enforce(joined, phase_max_requests=5)
     # attempt 1 completes with 3 requests and fails the trusted check; attempt 2 is interrupted after its first request
@@ -650,7 +674,7 @@ def test_a_budget_used_by_earlier_attempts_limits_the_next_attempt_also_after_a_
     assert [a["number"] for a in ledger["phases"]["example"]["attempts"]] == [1, 2, 3]
 
 
-# -- Scenarios: Recovery succeeds, Recovery fails, Salvage passes every check --------------------------------------
+# -- Scenarios: Recovery succeeds, Recovery fails, Salvage fails a check --------------------------------------
 # These runs use no verification seed (it only makes every fresh tree install its requirements) and a first phase that
 # may edit two files, so that an attempt and its seeded retry can each write one.
 
@@ -678,6 +702,7 @@ def tree_digest(path):
             if item.is_file() and ".git" not in item.relative_to(path).parts[:1]}
 
 
+@pytest.mark.slow
 def test_a_compaction_output_limit_failure_is_recovered_by_one_seeded_retry(compacting):
     joined = compacting
     joined.write_config(verify_path=joined.path, supervision={
@@ -732,6 +757,7 @@ def test_a_compaction_output_limit_failure_is_recovered_by_one_seeded_retry(comp
     assert example_calls(joined) == ["example-1", "example-2"]
 
 
+@pytest.mark.slow
 def test_a_second_failure_ends_with_two_turns_and_a_message_that_is_not_the_limit_is_not_seeded(compacting):
     joined = compacting
     script(joined, "example-1", files={"hello.txt": "after\n"}, compaction="Compaction failed: the provider said no")
@@ -750,6 +776,7 @@ def test_a_second_failure_ends_with_two_turns_and_a_message_that_is_not_the_limi
     assert (one["state"], two["state"]) == ("failed", "failed")
 
 
+@pytest.mark.slow
 def test_a_seeded_attempt_that_fails_again_is_not_salvaged_and_ends_the_phase(compacting):
     joined = compacting
     script(joined, "example-1", files={"hello.txt": "after\n"}, compaction=LIMIT)
@@ -763,6 +790,7 @@ def test_a_seeded_attempt_that_fails_again_is_not_salvaged_and_ends_the_phase(co
     assert not (joined.dir / "salvage" / "example-2").exists()
 
 
+@pytest.mark.slow
 def test_a_compaction_failure_that_never_settles_seeds_nothing(compacting):
     joined = compacting
     script(joined, "example-1", files={"hello.txt": "after\n"}, compaction=LIMIT)
@@ -788,6 +816,7 @@ def test_a_compaction_failure_that_never_settles_seeds_nothing(compacting):
     ("a protected path", {"files": {"hello.txt": "after\n", ".tld/toolkit.yaml": "x\n"}},
      "worker changed a path outside its approved scope"),
 ])
+@pytest.mark.slow
 def test_salvage_is_refused_and_the_run_stops_for_a_human(compacting, name, fields, refusal):
     joined = compacting
     script(joined, "example-1", compaction=LIMIT, **fields)
@@ -852,6 +881,7 @@ def test_the_controller_refuses_salvaged_changes_outside_the_phase_scope(repo):
     assert "salvage" not in attempt and "example-2" not in stub.salvaged
 
 
+@pytest.mark.slow
 def test_a_compaction_failure_whose_model_identity_is_not_verified_is_not_salvaged(compacting):
     joined = compacting
     (joined.tmp / "noassistant").write_text("1")
@@ -862,6 +892,7 @@ def test_a_compaction_failure_whose_model_identity_is_not_verified_is_not_salvag
     assert attempt["identity"] == "unverified" and "salvage" not in attempt and not (joined.dir / "salvage").exists()
 
 
+@pytest.mark.slow
 def test_a_salvage_that_meets_bytes_it_cannot_read_is_a_refusal_for_a_human(compacting):
     joined = compacting
     script(joined, "example-1", compaction=LIMIT, commands=["printf '\\377' > hello.txt"])

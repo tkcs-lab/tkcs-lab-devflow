@@ -87,6 +87,10 @@ The approval binds the tree difference from the base to the plan commit, not the
 | approval record `version` | `<state>/<id>.json` | 1 (Plan session) or 2 (plan file); an older tld rejects 2, fail closed; a newer tld still verifies 1 |
 | installed tld | `tld.version` in the profile | raised by the release that ships this, not by the plan |
 
+## Native runs
+
+A native run builds one brief per phase and refuses the plan before any ledger unless it holds: exactly one non-empty subsection whose heading ends in `Cross-cutting requirements` (write `None.` to declare none); every plan section a step names as `section N.N` (also `sections N.N, N.N and N.N` and `N.N to N.N`) resolvable in the plan; and, for each `` Scenario `name` `` item in an acceptance list, that scenario in the approved spec files. `/tld:make-plan` does not write the cross-cutting subsection, so add it by hand. See the [native run guide](../guides/opencode-native-run.md#the-phase-brief).
+
 ## Limits
 
 - `sysml_change` plans are not approvable with `--approve-plan` yet; use the Claude implement route.

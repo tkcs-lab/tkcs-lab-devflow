@@ -133,6 +133,16 @@ def test_a_symlinked_supervision_directory_is_not_followed(tmp_path):
     assert native_report.build(root)["attempts"][0]["usage"] is None
 
 
+@pytest.mark.parametrize("suffix", ["/", "//", "/."[:1] * 3])
+def test_a_state_path_with_a_trailing_slash_never_follows_a_link(tmp_path, suffix):
+    real = state_dir(tmp_path / "elsewhere", {"p": [attempt("p", 1, "completed", "integrated")]})
+    link = tmp_path / "link"
+    os.symlink(real, link)
+    with pytest.raises(native_report.ReportError):
+        native_report.build(str(link) + suffix)
+    assert native_report.build(str(real) + suffix)["counts"]["delivered"] == 1  # a real directory still reads
+
+
 def test_hostile_text_and_numbers_never_reach_the_output(tmp_path):
     evil = "\x1b]0;x\x07\nproposed limits: none\ud800"
     root = state_dir(tmp_path, {evil: [attempt("p", 1, "completed", "integrated")]}, "ver\x1bified")
@@ -178,5 +188,24 @@ def test_the_proposed_compaction_limit_is_never_below_one(tmp_path, count):
     root = state_dir(tmp_path, {"a": [attempt("a", 1, "completed", "integrated")]})
     snapshot(root, "a-1", compactions=count)
     limits = native_report.build(root)["proposal"]["limits"]
-    assert limits.get("inspect_compactions", 1) == 1
-    assert limits.get("inspect_compactions", 1) >= 1
+    if count == 0:
+        assert limits["inspect_compactions"] == 1  # a floor of 1, never 0
+    else:
+        assert "inspect_compactions" not in limits  # an unknown count proposes nothing
+
+
+def test_runs_beyond_the_cap_are_counted_as_skipped(tmp_path, monkeypatch):
+    monkeypatch.setattr(native_report, "MAX_RUNS", 2)
+    for name in ("implement-a", "implement-b", "implement-c", "implement-d"):
+        write(tmp_path / name / "ledger.json", {"state": "verified", "phases": {
+            "p": {"attempts": [attempt("p", 1, "completed", "integrated")]}}})
+    report = native_report.build(tmp_path)
+    assert [run["run"] for run in report["runs"]] == ["implement-a", "implement-b"]  # the first two, in name order
+    assert report["unreadable_ledgers"] == 2
+
+
+def test_attempts_beyond_the_cap_are_counted_as_skipped(tmp_path, monkeypatch):
+    monkeypatch.setattr(native_report, "MAX_ATTEMPTS", 3)
+    root = state_dir(tmp_path, {"p": [attempt("p", n, "completed", "integrated") for n in range(1, 8)]})
+    report = native_report.build(root)
+    assert len(report["attempts"]) == 3 and report["unreadable_ledgers"] == 4

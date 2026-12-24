@@ -26,7 +26,7 @@ from tld.workers import native_config, opencode_run, process, progress, verify_s
 from tld.workers.local import Controller, Kind, Result
 from tld.workers.process import Exit, Limits, State
 from tld.workers.repository import Blocked, NeedsHuman, materialize
-from tld.workers.worktree import Workspace
+from tld.workers.worktree import Workspace, linked_parent
 
 INVARIANTS = "native invariants:"
 SETTLE_SECONDS = 30  # how long an ended turn may take to show itself finished in the server's export
@@ -36,21 +36,16 @@ SETTLE_OUTCOMES = ("failed", "timed_out", "stalled", "cancelled", "output_limit"
                    "session_invalid", "compaction_failed", "no_progress", "limit_exceeded", "capability_violation")
 # a cause that is not itself a doubt about the server becomes `unsettled`; the others already say it
 UNSETTLED_CAUSES = ("no_progress", "limit_exceeded", "capability_violation", "compaction_failed")
+FOREIGN_STOP = "native session: the turn used a model outside local_models ({models}; {session})"
+FOREIGN_MARK = "outside local_models"
 SALVAGE_MESSAGE = "output token limit"  # only this compaction failure is recovered from (plan 150, section 3.7)
 SNAPSHOT_SECONDS = 30  # the monitor writes its evidence at turn start, this often while the turn runs, and at its end
 DIGEST_BYTES = 8 * 1024 * 1024  # a larger edit-path file is digested by size and time only
 
 
-def _linked_parent(cwd, relative):
-    here = str(cwd)
-    for part in Path(relative).parts[:-1]:
-        here = os.path.join(here, part)
-        try:
-            if stat.S_ISLNK(os.lstat(here).st_mode):
-                return True
-        except OSError:
-            return False
-    return False
+def _checkpoint_key(row):
+    """The one name of a checkpoint row: `name:reason` when it has a reason, else `name`."""
+    return f"{row['name']}:{row['reason']}" if row.get("reason") else row["name"]
 
 
 class _Attempt:
@@ -163,7 +158,11 @@ class NativeController(Controller):
             for relative in paths:
                 path = os.path.join(cwd, relative)
                 result.update(relative.encode("utf-8", "surrogateescape") + b"\0")
-                if _linked_parent(cwd, relative):  # a link in the way: never read through it
+                try:
+                    linked = linked_parent(cwd, relative)
+                except OSError:
+                    linked = False
+                if linked:  # a link in the way: never read through it
                     result.update(b"p")
                     continue
                 try:
@@ -204,14 +203,15 @@ class NativeController(Controller):
 
     def _announce(self, job, at, row):
         """A checkpoint fired: write its `supervision` event at once and tell the operator on stderr, one line with
-        counts only. It never stops the turn and never repeats at turn end. A checkpoint judged at turn end (compactions) says so."""
+        counts only. It never stops the turn and never repeats at turn end. A checkpoint judged at turn end (compactions)
+        says so."""
         name = row["name"]
-        key = f"{name}:{row['reason']}" if row.get("reason") else name
+        key = _checkpoint_key(row)
         if key in at.announced:
             return
-        at.announced.add(key)
         try:
             self._log(job, "supervision", session=at.session, phase="checkpoint", outcome=name)
+            at.announced.add(key)  # only a checkpoint that is in the journal is done: turn end writes the others
         except Blocked:
             pass  # the turn.end record that follows reports a journal that cannot be written
         seconds, requests = row.get("seconds"), row.get("requests")
@@ -222,7 +222,9 @@ class NativeController(Controller):
                 f"{', unverified' if row.get('unverified') else ''}; "
                 f"{'judged at turn end, the turn has ended' if row.get('turn_ended') else 'the turn goes on'}")
         try:
-            print(text, file=sys.stderr, flush=True)
+            with self._lock:  # one write of the whole line: parallel jobs never mix lines
+                sys.stderr.write(text + "\n")
+                sys.stderr.flush()
         except (OSError, ValueError):
             pass
 
@@ -308,7 +310,7 @@ class NativeController(Controller):
             return
         fired = [("rule", row["rule"]) for row in report["fired"] if not (at.logged and row["rule"] == "capability")]
         fired += [("checkpoint", row["name"]) for row in report["checkpoints"]
-                  if (f"{row['name']}:{row['reason']}" if row.get("reason") else row["name"]) not in at.announced]
+                  if _checkpoint_key(row) not in at.announced]
         if at.watch_errors or at.snapshot_failed:
             fired.append(("observer", "observer_failed"))
         for kind, name in fired:
@@ -474,12 +476,15 @@ class NativeController(Controller):
                 f"{found.get('why', 'capability violation')}; {at.session or 'unknown session'}); "
                 "the server may still be running the turn")
 
-    def _violation(self, at, outcome, cancelled=False):
-        """A completed forbidden tool or a write outside the worktree always stops for a human, in every mode."""
+    def _violation_stop(self, at):
         if not at.stop or at.provisional:
             at.stop, at.provisional = self._violation_text(at), False
         elif "forbidden action" not in at.stop:  # another stop (a foreign model) stays and is joined, never replaced
             at.stop = f"{at.stop}; {self._violation_text(at)}"
+
+    def _violation(self, at, outcome, cancelled=False):
+        """A completed forbidden tool or a write outside the worktree always stops for a human, in every mode."""
+        self._violation_stop(at)
         if cancelled:  # the stop stays; the outcome of a cancelled turn is still `cancelled`
             return outcome
         at.typed = progress.CAPABILITY_VIOLATION
@@ -507,12 +512,14 @@ class NativeController(Controller):
         if not opencode_run.this_turn(data, at.session, cwd):
             return None
         at.data = data
+        if self._export_violation(job, at, data, cwd):
+            at.watch_stop = progress.CAPABILITY_VIOLATION  # the stdout of a stopped or killed turn is never read to its end
         foreign = opencode_run.foreign_models(data, self.config.local_models)
         if not foreign:
             # an export that shows no assistant message proves nothing: it is never `verified`
             at.identity = "verified" if opencode_run.shows_models(data) else "unverified"
             return None
-        at.stop, at.provisional = f"native session: the turn used a model outside local_models ({', '.join(foreign)}; {at.session})", False
+        at.stop, at.provisional = FOREIGN_STOP.format(models=", ".join(foreign), session=at.session), False
         if outcome.state == State.COMPLETED and not run.cancel.is_set():
             at.typed = "rejected_capability"
             return replace(outcome, state=State.FAILED, reason=at.stop)
@@ -521,6 +528,27 @@ class NativeController(Controller):
         except Blocked:
             pass
         return None
+
+    def _export_violation(self, job, at, data, cwd):
+        """Run the capability check over the tool parts of an export of this turn. `True` when it newly found a
+        violation: it is journalled at once, like one seen in the stream."""
+        if at.monitor is None:
+            return False
+        try:
+            found = progress.export_violation(data, cwd)
+            if found is None or not at.monitor.adopt_violation(found):
+                return False
+        except Exception as error:
+            if len(at.watch_errors) < 5:
+                at.watch_errors.append(f"{type(error).__name__}: {str(error)[:200]}")
+            return False
+        self._violation_stop(at)
+        try:
+            self._log(job, "supervision", session=at.session, phase="rule", outcome="capability")
+            at.logged = True
+        except Blocked:
+            pass
+        return True
 
     def _proposal(self, job, at, path, state_before, refs_before, *, salvage=False):
         """The checks of a completed turn. With `salvage` (a turn that ended `compaction_failed`) the evidence goes to
@@ -581,9 +609,9 @@ class NativeController(Controller):
     def _foreign(self, at, data, job):
         """A model outside `local_models` seen in a polled export: a stop for a human, kept in the journal."""
         foreign = opencode_run.foreign_models(data, self.config.local_models)
-        if not foreign or "outside local_models" in at.stop:
+        if not foreign or FOREIGN_MARK in at.stop:
             return
-        text = f"native session: the turn used a model outside local_models ({', '.join(foreign)}; {at.session})"
+        text = FOREIGN_STOP.format(models=", ".join(foreign), session=at.session)
         at.stop = f"{at.stop}; {text}" if at.stop else text
         at.identity = "unverified"
         try:
@@ -609,6 +637,8 @@ class NativeController(Controller):
                 data = None
             if data is not None and opencode_run.this_turn(data, at.session, at.path):
                 self._foreign(at, data, job)  # a later export may show what the first one lacked
+                if self._export_violation(job, at, data, at.path) and at.typed != "cancelled":
+                    at.typed = progress.CAPABILITY_VIOLATION
             if data is not None and opencode_run.settled(data, at.session, at.path):
                 return True
             if run.cancel.is_set() or self._settle_clock() - start >= SETTLE_SECONDS:
@@ -645,11 +675,14 @@ class NativeController(Controller):
                 with run.lock:
                     if run.cancel.is_set():
                         outcome = replace(outcome, state=State.CANCELLED, reason="")
-                        at.typed = "cancelled"
+                        if at.typed not in ("rejected_capability", "capability_violation"):  # contained, not interrupted
+                            at.typed = "cancelled"
                 if not at.typed:
                     at.typed = "completed" if outcome.state == State.COMPLETED else "failed"
                 if at.started and not at.ended:
                     at.ended = True
+                    if at.monitor is not None:
+                        at.monitor.end()  # the time figure of the turn is taken before the settlement wait
                     self._settle(job, run, at)  # before turn.end: a controller lost while waiting leaves an open turn
                     self._salvage(job, at)
                     self._supervised(job, at)
@@ -676,32 +709,43 @@ class NativeController(Controller):
         return process.run(list(argv), tree, env, limits, run.cancel, lambda: None)
 
 
+    WITHHELD = "output withheld: it may hold a credential"
+
     @staticmethod
     def _tail(done, script, output=True):
         """The failure of a preparation script as one printable line; output that may hold a credential is withheld."""
-        withheld = "output withheld: it may hold a credential"
         if not output:
             # a worktree preparation never shows script output: only the exit
             code = f"exit {done.code}" if done.code is not None else (done.reason or done.state.value)
-            return f"verification environment: {script} failed: {code if plan.safe_text(code) else withheld}"
+            return (f"verification environment: {script} failed: "
+                    f"{code if plan.safe_text(code) else NativeController.WITHHELD}")
+        return f"verification environment: {script} failed: {NativeController.output_tail(done)}"
+
+    @staticmethod
+    def output_tail(done):
+        """The end of the stderr of a failed command as one printable line, or `WITHHELD`. The whole output is scanned
+        in several readings before it is cut, and the cut text again: a cut can start inside a word, and joining lines
+        can make a credential-looking assignment that no earlier reading had."""
+        withheld = NativeController.WITHHELD
         raw = done.stderr.decode("utf-8", "replace")
         if len(done.stderr) > 16384 or done.reason == process.OUTPUT_LIMIT or done.state == State.TIMED_OUT:
             # cut by the supervisor or too long to scan: the end may be a fragment of a credential
             tail = done.reason or done.state.value
-            if not plan.safe_text(tail):
-                tail = withheld
-            return f"verification environment: {script} failed: {tail}"
+            return tail if plan.safe_text(tail) else withheld
         plain = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", raw)
         spaced = "".join(c if c.isprintable() or c == "\n" else " " for c in plain)
         joined = "".join(c for c in plain if c.isprintable())
         variants = (raw, spaced, joined, spaced.replace("\n", ""), re.sub(r"\s+", "", joined))
         if any(secret_scan.scan_text(text, skip_marked=False) for text in variants):
-            tail = withheld
-        else:
-            tail = " ".join(spaced.split())[-500:].strip() or done.reason or done.state.value
-            if not plan.safe_text(tail):
-                tail = withheld
-        return f"verification environment: {script} failed: {tail}"
+            return withheld
+        whole = " ".join(spaced.split())
+        tail = whole[-500:]
+        if len(whole) > 500 and not whole[-501].isspace():  # the cut fell inside a word: that fragment is dropped
+            tail = tail.partition(" ")[2]
+        tail = tail.strip() or done.reason or done.state.value
+        if not plan.safe_text(tail) or secret_scan.scan_text(tail, skip_marked=False):
+            return withheld
+        return tail
 
     @staticmethod
     def _seed_env(seed):

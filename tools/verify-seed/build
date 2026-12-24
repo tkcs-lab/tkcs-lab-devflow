@@ -23,7 +23,8 @@ dir=$(cd "$dir" && pwd -P)
 mkdir "$dir/bin" "$dir/wheels" "$dir/cache" "$dir/base"
 
 # Every requirement with its dependencies, and the targets of `venv --upgrade-deps` (setuptools only before 3.12).
-python3 -m pip download -q --only-binary=:all: -d "$dir/wheels" -r "$root/tests/requirements.txt" pip setuptools
+# pip and setuptools are pinned like the requirements; wheel hashes are not checked yet.
+python3 -m pip download -q --only-binary=:all: -d "$dir/wheels" -r "$root/tests/requirements.txt" pip==26.3.1 setuptools==84.2.1
 
 # The OpenSpec package is installed into the cache by the first validation; its executable links are not seed content.
 (cd "$root" && TLD_CACHE_DIR="$dir/cache" "$tld" ops spec validate)

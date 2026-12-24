@@ -11,7 +11,7 @@ entry of the released version at the top of the GitHub release, above the list o
 
 ### Changed
 
-- Every native run now builds a phase brief that needs one `Cross-cutting requirements` subsection in the plan, checks the answering model against `local_models`, stops for a human on a forbidden completed tool call, and starts no new attempt for a phase until the earlier session is shown finished (otherwise outcome `unsettled`, a stop for a human). The run guide and the architecture document describe the new behavior.
+- Every native run now builds a phase brief that needs one `Cross-cutting requirements` subsection in the plan, checks the answering model against `local_models`, stops for a human on a forbidden completed tool call, and starts no new attempt for a phase until the earlier session is shown finished (otherwise a stop for a human; `no_progress`, `limit_exceeded`, `capability_violation` and `compaction_failed` then become outcome `unsettled`, the other outcomes keep their name). The run guide and the architecture document describe the new behavior.
 
 ### Fixed
 

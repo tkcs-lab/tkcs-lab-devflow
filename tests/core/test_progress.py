@@ -362,6 +362,20 @@ def test_forbidden_tool_completed_stops_in_both_modes(tmp_path, name):
         assert m.report()["violation"]["tool"] == name
 
 
+@pytest.mark.parametrize("name", ["mcp_search_query", "fetch", "lsp"])
+def test_a_completed_tool_outside_the_implementers_tools_stops_in_both_modes(tmp_path, name):
+    for mode in ("record", "enforce"):
+        m, _ = make(tmp_path, mode=mode)
+        assert m.feed(tool(name)) == "capability_violation"
+        assert m.report()["violation"]["tool"] == name
+
+
+def test_the_implementers_own_tools_do_not_stop_the_turn(tmp_path):
+    m, _ = make(tmp_path)
+    assert m.feed(tool("read", filePath="a.py") + tool("glob") + tool("grep") + tool("todowrite")
+                  + shell("true")) == ""
+
+
 def test_malformed_event_then_forbidden_tool_still_stops(tmp_path):
     m, _ = make(tmp_path)
     assert m.feed(b"{not json\n[1, 2]\n" + b'{"type":"tool_use","part":{"tool":"shell"}}\n'
@@ -538,3 +552,12 @@ def test_unreadable_write_is_counted_and_odd_path_forms_are_outside(tmp_path):
         assert m.feed(tool("edit", path=raw)) == "capability_violation", raw
     m, _ = make(tmp_path)
     assert m.feed(tool("apply_patch", path="/etc/x")) == "capability_violation"
+
+
+def test_the_time_figure_stops_at_the_end_of_the_turn(tmp_path):
+    m, clock = make(tmp_path)
+    clock.tick(12)
+    m.end()
+    clock.tick(28)  # the controller waits for the session to settle: not turn time
+    m.end()
+    assert m.report()["usage"]["seconds"] == 12.0

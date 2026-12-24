@@ -18,7 +18,7 @@ from tld.workers import native, native_config, progress
 from tld.workers.local import Job, Kind
 from tld.workers.native import NativeController
 from tld.workers.native_config import NativeConfig
-from tld.workers.repository import Repository
+from tld.workers.repository import Blocked, Repository
 
 FIXTURE = ROOT / "tests" / "fixtures" / "opencode-native" / "run-events.jsonl"
 EXPORT = ROOT / "tests" / "fixtures" / "opencode-native" / "session-export.json"
@@ -44,6 +44,9 @@ if sys.argv[1] == "session":
             export["messages"].insert(1, {"type": "compaction", "id": "msg_c%d" % n, "status": "completed", "reason": "auto"})
     if os.path.exists(os.path.join(HERE, "foreign")):  # a middle assistant message answered by another model
         export["messages"][1]["model"] = {"id": "big", "providerID": "cloud", "variant": "default"}
+    if os.path.exists(os.path.join(HERE, "exportforbidden")):  # a completed tool part the stdout never showed
+        export["messages"][1].setdefault("content", []).append({"type": "tool", "id": "call_x", "name": open(
+            os.path.join(HERE, "exportforbidden")).read(), "state": {"status": "completed", "input": {}}})
     json.dump(export, sys.stdout)
     sys.exit(0)
 script = json.load(open(os.path.join(HERE, "script.json")))
@@ -181,6 +184,16 @@ def test_forbidden_completed_action_in_one_write_before_exit_0(env, newline, sup
     assert snapshot["would_stop"] and snapshot["rule"] == "capability"
     events = [(row["event"], row.get("outcome")) for row in env.journal()]
     assert ("turn.end", "capability_violation") in events and events.count(("supervision", "capability")) == 1
+
+
+@pytest.mark.parametrize("name", ["webfetch", "mcp_lookup"])
+def test_forbidden_completed_tool_only_in_the_export_still_stops(env, name):
+    """The stdout never showed the tool (a rule stop or a kill cut it): the export of the turn still does."""
+    (env.tmp / "exportforbidden").write_text(name)
+    env.script()
+    result = env.run()
+    violation(result)
+    assert f"{name}:" in result.stop
 
 
 @pytest.mark.parametrize("newline", [True, False])
@@ -441,6 +454,47 @@ def test_a_checkpoint_is_journaled_and_printed_when_it_fires_not_at_turn_end(env
     assert [c["name"] for c in env.snapshot(result.job.label)["checkpoints"]] == ["inspect"]
 
 
+def test_a_checkpoint_whose_journal_write_failed_is_journalled_at_turn_end(env, monkeypatch, capsys):
+    env.script([shell("true")])
+    real, calls = native_config.append, []
+
+    def append(path, record):
+        if record.get("phase") == "checkpoint" and not calls:
+            calls.append(record)
+            raise Blocked("journal: write failed")
+        return real(path, record)
+
+    monkeypatch.setattr(native_config, "append", append)
+    result = env.run(supervision={"inspect_requests": 0})
+    assert calls and result.outcome == "completed"
+    assert [(r["phase"], r["outcome"]) for r in env.journal() if r["event"] == "supervision"] == [("checkpoint", "inspect")]
+    assert capsys.readouterr().err.count("native checkpoint inspect:requests") == 1  # told either way
+
+
+def test_a_checkpoint_line_is_one_write_under_the_controller_lock(env, monkeypatch):
+    env.script([shell("true")])
+    writes = []
+
+    class Stream:
+        def write(self, text):
+            writes.append(text)
+
+        def flush(self):
+            pass
+
+    monkeypatch.setattr(native.sys, "stderr", Stream())
+    env.run(supervision={"inspect_requests": 0})
+    lines = [w for w in writes if "native checkpoint" in w]
+    assert len(lines) == 1 and lines[0].startswith("tld: native checkpoint inspect:requests") and lines[0].endswith("\n")
+    assert lines[0].count("\n") == 1
+
+
+def test_one_helper_names_a_checkpoint():
+    assert native._checkpoint_key({"name": "inspect", "reason": "compactions"}) == "inspect:compactions"
+    assert native._checkpoint_key({"name": "assess"}) == "assess"
+    assert native._checkpoint_key({"name": "assess", "reason": ""}) == "assess"
+
+
 def test_compactions_of_the_export_are_counted_at_turn_end_and_fire_the_checkpoint(env, capsys):
     (env.tmp / "compactions").write_text("2")
     env.script([shell("true")])
@@ -450,7 +504,10 @@ def test_compactions_of_the_export_are_counted_at_turn_end_and_fire_the_checkpoi
     assert snapshot["counters"]["compactions"] == 2
     assert [(c["name"], c["reason"]) for c in snapshot["checkpoints"]] == [("inspect", "compactions")]
     assert [(r["phase"], r["outcome"]) for r in env.journal() if r["event"] == "supervision"] == [("checkpoint", "inspect")]
-    assert capsys.readouterr().err.count("native checkpoint inspect:compactions") == 1
+    err = capsys.readouterr().err
+    assert err.count("native checkpoint inspect:compactions") == 1
+    line = next(row for row in err.splitlines() if "native checkpoint inspect:compactions" in row)
+    assert "judged at turn end, the turn has ended" in line and "the turn goes on" not in line
 
 
 def test_snapshot_is_refreshed_while_the_turn_runs(env, monkeypatch):
