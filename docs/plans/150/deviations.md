@@ -61,7 +61,7 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p12-eval-phase
 
-- pending
+- review: left for the final review: publish() does not check phase_eval itself and relies on the caller guard and the state name; after a resume a failed second attempt records the attempt-limit message instead of the real failure
 
 ## p13-retire
 
