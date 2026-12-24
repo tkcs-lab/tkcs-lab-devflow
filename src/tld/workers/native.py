@@ -209,9 +209,9 @@ class NativeController(Controller):
         key = f"{name}:{row['reason']}" if row.get("reason") else name
         if key in at.announced:
             return
-        at.announced.add(key)
         try:
             self._log(job, "supervision", session=at.session, phase="checkpoint", outcome=name)
+            at.announced.add(key)  # only a checkpoint that is in the journal is done: turn end writes the others
         except Blocked:
             pass  # the turn.end record that follows reports a journal that cannot be written
         seconds, requests = row.get("seconds"), row.get("requests")

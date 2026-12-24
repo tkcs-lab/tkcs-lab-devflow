@@ -18,7 +18,7 @@ from tld.workers import native, native_config, progress
 from tld.workers.local import Job, Kind
 from tld.workers.native import NativeController
 from tld.workers.native_config import NativeConfig
-from tld.workers.repository import Repository
+from tld.workers.repository import Blocked, Repository
 
 FIXTURE = ROOT / "tests" / "fixtures" / "opencode-native" / "run-events.jsonl"
 EXPORT = ROOT / "tests" / "fixtures" / "opencode-native" / "session-export.json"
@@ -452,6 +452,23 @@ def test_a_checkpoint_is_journaled_and_printed_when_it_fires_not_at_turn_end(env
     assert len(err) == 1 and err[0].startswith("tld: native checkpoint inspect:requests of p1-")
     assert "the turn goes on" in err[0] and "grep" not in err[0] and "a.txt" not in err[0]
     assert [c["name"] for c in env.snapshot(result.job.label)["checkpoints"]] == ["inspect"]
+
+
+def test_a_checkpoint_whose_journal_write_failed_is_journalled_at_turn_end(env, monkeypatch, capsys):
+    env.script([shell("true")])
+    real, calls = native_config.append, []
+
+    def append(path, record):
+        if record.get("phase") == "checkpoint" and not calls:
+            calls.append(record)
+            raise Blocked("journal: write failed")
+        return real(path, record)
+
+    monkeypatch.setattr(native_config, "append", append)
+    result = env.run(supervision={"inspect_requests": 0})
+    assert calls and result.outcome == "completed"
+    assert [(r["phase"], r["outcome"]) for r in env.journal() if r["event"] == "supervision"] == [("checkpoint", "inspect")]
+    assert capsys.readouterr().err.count("native checkpoint inspect:requests") == 1  # told either way
 
 
 def test_compactions_of_the_export_are_counted_at_turn_end_and_fire_the_checkpoint(env, capsys):
