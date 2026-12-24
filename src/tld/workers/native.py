@@ -204,7 +204,7 @@ class NativeController(Controller):
 
     def _announce(self, job, at, row):
         """A checkpoint fired: write its `supervision` event at once and tell the operator on stderr, one line with
-        counts only. It never stops the turn and never repeats at turn end."""
+        counts only. It never stops the turn and never repeats at turn end. A checkpoint judged at turn end (compactions) says so."""
         name = row["name"]
         key = f"{name}:{row['reason']}" if row.get("reason") else name
         if key in at.announced:
@@ -219,7 +219,8 @@ class NativeController(Controller):
         text = (f"tld: native checkpoint {key} of {job.label}: {requests} requests, {seconds} s, "
                 f"{row.get('compactions')} compactions, discovery {measures.get('discovery')}, "
                 f"modification {measures.get('modification')}, verified {measures.get('verified')}"
-                f"{', unverified' if row.get('unverified') else ''}; the turn goes on")
+                f"{', unverified' if row.get('unverified') else ''}; "
+                f"{'judged at turn end, the turn has ended' if row.get('turn_ended') else 'the turn goes on'}")
         try:
             print(text, file=sys.stderr, flush=True)
         except (OSError, ValueError):

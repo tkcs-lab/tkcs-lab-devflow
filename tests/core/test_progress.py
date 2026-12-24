@@ -322,6 +322,21 @@ def test_the_evidence_export_counts_its_compactions_and_fires_the_checkpoint(tmp
     assert quiet.report()["checkpoints"] == []
 
 
+def test_set_compactions_judges_only_its_checkpoint_after_the_turn_settled(tmp_path):
+    m, clock = make(tmp_path, mode="enforce", phase_max_seconds=60, no_progress_requests=0, no_progress_seconds=60,
+                    assess_seconds=30, inspect_compactions=1)
+    m.feed(step())
+    before = m.report()
+    assert before["stop"] == "" and not before["would_stop"] and before["checkpoints"] == []
+    clock.tick(500)  # the turn ended long ago; the clock moved on before the export was read
+    m.set_compactions(2)
+    r = m.report()
+    assert [(c["name"], c.get("reason")) for c in r["checkpoints"]] == [("inspect", "compactions")]
+    assert r["checkpoints"][0]["turn_ended"] is True
+    assert r["stop"] == "" and r["rule"] == "" and r["would_stop"] is False
+    assert m._fired == [] and not any(c["name"] == "assess" for c in r["checkpoints"])
+
+
 def test_a_missing_export_leaves_the_compaction_count_unknown(tmp_path):
     from tld.workers import opencode_run
     assert opencode_run.compactions(None) is None and opencode_run.compactions({"messages": 1}) is None
