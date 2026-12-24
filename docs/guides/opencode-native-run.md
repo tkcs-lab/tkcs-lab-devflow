@@ -93,7 +93,7 @@ A JSON file outside the checkout and the controller state, at most 64 KiB, regul
 
 The configuration version stays 1 and every new key is optional. Without them a run verifies and supervises as before, except for what applies to every native run: the [model identity check](#model-identity), the [phase brief](#the-phase-brief), the baseline run of the phase's verify commands on the base, the [supervision records](#supervision-and-budgets) (snapshots and journal events), the [capability stop](#supervision-and-budgets) and [settlement before a retry](#settlement-and-retries).
 
-Before any ledger exists the entry refuses on: assets missing or inconsistent, `tld` differing from the asset manifest version, the OpenCode version differing from the configured one, or no answer from the server.
+Before any ledger exists the entry refuses on: assets missing or inconsistent, `tld` differing from the asset manifest version, the OpenCode version differing from the configured one, no answer from the server, a `verify_seed` that cannot be read, or a `verify_seed` whose digest differs from `verify_seed_sha256` (a stop for a human).
 
 ## Running a plan
 
