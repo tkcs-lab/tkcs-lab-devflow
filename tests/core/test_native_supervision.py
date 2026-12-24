@@ -504,7 +504,10 @@ def test_compactions_of_the_export_are_counted_at_turn_end_and_fire_the_checkpoi
     assert snapshot["counters"]["compactions"] == 2
     assert [(c["name"], c["reason"]) for c in snapshot["checkpoints"]] == [("inspect", "compactions")]
     assert [(r["phase"], r["outcome"]) for r in env.journal() if r["event"] == "supervision"] == [("checkpoint", "inspect")]
-    assert capsys.readouterr().err.count("native checkpoint inspect:compactions") == 1
+    err = capsys.readouterr().err
+    assert err.count("native checkpoint inspect:compactions") == 1
+    line = next(row for row in err.splitlines() if "native checkpoint inspect:compactions" in row)
+    assert "judged at turn end, the turn has ended" in line and "the turn goes on" not in line
 
 
 def test_snapshot_is_refreshed_while_the_turn_runs(env, monkeypatch):
