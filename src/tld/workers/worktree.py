@@ -80,6 +80,23 @@ def _under(path, prefix):
     return path == prefix or path.startswith(prefix + "/")
 
 
+def linked_parent(root, name):
+    """A parent directory of `name` under `root` that is a link or not a directory (an absent one is fine: a seed
+    creates it). The one check of the digest of the edit paths and of the seed."""
+    here = Path(root)
+    for part in Path(name).parts[:-1]:
+        here = here / part
+        try:
+            info = os.lstat(here)
+        except FileNotFoundError:
+            return False
+        except NotADirectoryError:
+            return True
+        if not stat.S_ISDIR(info.st_mode):
+            return True
+    return False
+
+
 class Workspace:
     def __init__(self, repo, root: Path, run_id: str, feature_ref: str):
         if not RUN_ID.fullmatch(run_id) or ".." in run_id:
@@ -142,7 +159,7 @@ class Workspace:
         for change in rows:
             if not isinstance(change, Change) or not isinstance(change.path, str) or not visible_path(change.path):
                 raise NeedsHuman("native seed: a path is not a visible regular file path")
-            if self._linked(root, change.path):
+            if linked_parent(root, change.path):
                 raise NeedsHuman(f"native seed: a link in the parent directories of {change.path}")
         todo = []
         for change in rows:
@@ -155,22 +172,6 @@ class Workspace:
         for change in todo:
             self._put(root, change)
         return tuple(change.path for change in todo)
-
-    @staticmethod
-    def _linked(root, name):
-        """A parent directory of `name` that is a link or not a directory (an absent one is fine: it is created)."""
-        here = root
-        for part in Path(name).parts[:-1]:
-            here = here / part
-            try:
-                info = os.lstat(here)
-            except FileNotFoundError:
-                return False
-            except NotADirectoryError:
-                return True
-            if not stat.S_ISDIR(info.st_mode):
-                return True
-        return False
 
     @staticmethod
     def _put(root, change):

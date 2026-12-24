@@ -26,7 +26,7 @@ from tld.workers import native_config, opencode_run, process, progress, verify_s
 from tld.workers.local import Controller, Kind, Result
 from tld.workers.process import Exit, Limits, State
 from tld.workers.repository import Blocked, NeedsHuman, materialize
-from tld.workers.worktree import Workspace
+from tld.workers.worktree import Workspace, linked_parent
 
 INVARIANTS = "native invariants:"
 SETTLE_SECONDS = 30  # how long an ended turn may take to show itself finished in the server's export
@@ -36,6 +36,8 @@ SETTLE_OUTCOMES = ("failed", "timed_out", "stalled", "cancelled", "output_limit"
                    "session_invalid", "compaction_failed", "no_progress", "limit_exceeded", "capability_violation")
 # a cause that is not itself a doubt about the server becomes `unsettled`; the others already say it
 UNSETTLED_CAUSES = ("no_progress", "limit_exceeded", "capability_violation", "compaction_failed")
+FOREIGN_STOP = "native session: the turn used a model outside local_models ({models}; {session})"
+FOREIGN_MARK = "outside local_models"
 SALVAGE_MESSAGE = "output token limit"  # only this compaction failure is recovered from (plan 150, section 3.7)
 SNAPSHOT_SECONDS = 30  # the monitor writes its evidence at turn start, this often while the turn runs, and at its end
 DIGEST_BYTES = 8 * 1024 * 1024  # a larger edit-path file is digested by size and time only
@@ -44,18 +46,6 @@ DIGEST_BYTES = 8 * 1024 * 1024  # a larger edit-path file is digested by size an
 def _checkpoint_key(row):
     """The one name of a checkpoint row: `name:reason` when it has a reason, else `name`."""
     return f"{row['name']}:{row['reason']}" if row.get("reason") else row["name"]
-
-
-def _linked_parent(cwd, relative):
-    here = str(cwd)
-    for part in Path(relative).parts[:-1]:
-        here = os.path.join(here, part)
-        try:
-            if stat.S_ISLNK(os.lstat(here).st_mode):
-                return True
-        except OSError:
-            return False
-    return False
 
 
 class _Attempt:
@@ -168,7 +158,11 @@ class NativeController(Controller):
             for relative in paths:
                 path = os.path.join(cwd, relative)
                 result.update(relative.encode("utf-8", "surrogateescape") + b"\0")
-                if _linked_parent(cwd, relative):  # a link in the way: never read through it
+                try:
+                    linked = linked_parent(cwd, relative)
+                except OSError:
+                    linked = False
+                if linked:  # a link in the way: never read through it
                     result.update(b"p")
                     continue
                 try:
@@ -525,7 +519,7 @@ class NativeController(Controller):
             # an export that shows no assistant message proves nothing: it is never `verified`
             at.identity = "verified" if opencode_run.shows_models(data) else "unverified"
             return None
-        at.stop, at.provisional = f"native session: the turn used a model outside local_models ({', '.join(foreign)}; {at.session})", False
+        at.stop, at.provisional = FOREIGN_STOP.format(models=", ".join(foreign), session=at.session), False
         if outcome.state == State.COMPLETED and not run.cancel.is_set():
             at.typed = "rejected_capability"
             return replace(outcome, state=State.FAILED, reason=at.stop)
@@ -615,9 +609,9 @@ class NativeController(Controller):
     def _foreign(self, at, data, job):
         """A model outside `local_models` seen in a polled export: a stop for a human, kept in the journal."""
         foreign = opencode_run.foreign_models(data, self.config.local_models)
-        if not foreign or "outside local_models" in at.stop:
+        if not foreign or FOREIGN_MARK in at.stop:
             return
-        text = f"native session: the turn used a model outside local_models ({', '.join(foreign)}; {at.session})"
+        text = FOREIGN_STOP.format(models=", ".join(foreign), session=at.session)
         at.stop = f"{at.stop}; {text}" if at.stop else text
         at.identity = "unverified"
         try:

@@ -573,3 +573,15 @@ def test_seed_needs_a_worktree_of_this_workspace_and_a_base(env):
     with pytest.raises(Blocked, match="bad base commit"):
         env.ws.seed(env.path, "abc", ())
     assert env.ws.seed(env.path, env.base, ()) == ()
+
+
+def test_one_helper_finds_a_link_or_a_file_in_a_parent_directory(tmp_path):
+    from tld.workers import native, worktree
+    (tmp_path / "real").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    (tmp_path / "file").write_text("x")
+    assert worktree.linked_parent(tmp_path, "link/a.txt") and worktree.linked_parent(tmp_path, "file/a.txt")
+    assert not worktree.linked_parent(tmp_path, "real/a.txt") and not worktree.linked_parent(tmp_path, "absent/b/a.txt")
+    assert not worktree.linked_parent(tmp_path, "link")  # only the parents count
+    assert native.linked_parent is worktree.linked_parent
+    assert native.FOREIGN_MARK in native.FOREIGN_STOP
