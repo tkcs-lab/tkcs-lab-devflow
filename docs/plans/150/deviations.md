@@ -47,7 +47,7 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p9-phase-brief
 
-- pending
+- review: left for the final review: retry feedback of a final-review repair is not cut to fit the prompt limit, so that path can stop with Blocked after an attempt is recorded (it fails closed); the unknown-dependency refusal is tested only at unit level
 
 ## p10-compaction-recovery
 
