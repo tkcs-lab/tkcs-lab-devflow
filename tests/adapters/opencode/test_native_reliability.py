@@ -26,9 +26,10 @@ from test_worker import runner_fixture  # noqa: F401
 
 from types import SimpleNamespace
 
+from tld.implementation.controller import Implementation, Phase
 from tld.workers import verify_seed
 from tld.workers.native import NativeController
-from tld.workers.repository import Blocked, NeedsHuman
+from tld.workers.repository import Blocked, Change, File, NeedsHuman, Repository
 
 TOOLS = ROOT / "tools" / "verify-seed"
 TOKEN = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
@@ -72,14 +73,23 @@ if os.path.exists(probe) and os.path.isdir(os.path.join(os.getcwd(), "tests")) a
 task = data["task"]
 scripted = os.path.join(HERE, "script-" + label + ".json")  # one script per worktree label
 script = json.load(open(scripted)) if os.path.exists(scripted) else {}
+with open(os.path.join(HERE, "seen.jsonl"), "a") as handle:  # what the worktree holds before the worker does anything
+    seen = {path: (open(path).read() if os.path.exists(path) else None) for path in data["edit_paths"]}
+    handle.write(json.dumps({"label": label, "seen": seen}) + "\n")
 role = re.match(r"Role ([a-z-]+) at ([a-z_]+); mode", task)
 if role:
     text = "Reviewed.\nAGENT-REPORT %s at=%s verdict=pass blocking=0 non_blocking=0" % role.groups()
 elif task.startswith("Review the complete"):
     text = json.dumps({"verdict": "approve", "findings": []})
 else:
-    for path in data["edit_paths"]:
+    for path in (data["edit_paths"] if "files" not in script else ()):
         open(path, "w").write(script.get("edit", "after\n"))
+    for path, content in script.get("files", {}).items():  # exactly these files: a text, or null to delete
+        if content is None:
+            os.remove(path)
+        else:
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+            open(path, "w").write(content)
     text = "The change is ready."
 out = sys.stdout
 out.write(lines[0].replace(OLD, sid))
@@ -98,6 +108,11 @@ for number, command in enumerate(script.get("commands", ())):  # real shell call
                   "metadata": {"metadata": {"exit": done.returncode}}}}}) + "\n")
 for event in script.get("events", ()):  # raw events; the word SESSION stands for this turn's session id
     out.write(json.dumps(event).replace("SESSION", sid) + "\n")
+if script.get("compaction"):  # the compaction summary failed: an error event, then the client exits 1
+    out.write(json.dumps({"type": "error", "sessionID": sid, "error": {
+        "type": "compaction.failed", "message": script["compaction"]}}) + "\n")
+    out.flush()
+    sys.exit(1)
 out.write(json.dumps({"type": "text", "sessionID": sid, "part": {"type": "text", "sessionID": sid,
                                                                  "text": text}}) + "\n")
 out.write(lines[-1].replace(OLD, sid))
@@ -165,10 +180,22 @@ def build_seed(root, *, failing=None, where="[ -f .git ]"):
 
 class Joined(Native):
     def __init__(self, execution, repo, monkeypatch, tmp_path, request, *, failing=None, where="[ -f .git ]",
-                 verify=None):
+                 verify=None, seeded=True, wide=False):
         if verify:  # the approved plan holds these `verify` rows for its phases
             plan = test_native_entry.v2_text
             monkeypatch.setattr(test_native_entry, "v2_text", lambda *a, **k: plan(*a, verify=verify, **k))
+        if wide:  # the first phase may edit a second file: a salvaged attempt and its retry can each write one
+            narrow = test_native_entry.v2_text
+
+            def widened(*a, **k):
+                text = narrow(*a, **k)
+                for old, new in (("    touches: [hello.txt]\n", "    touches: [hello.txt, extra.txt]\n"),
+                                 ('    edit: ["hello.txt"]\n', '    edit: ["hello.txt", "extra.txt"]\n')):
+                    assert text.count(old) == 1
+                    text = text.replace(old, new)
+                return text
+
+            monkeypatch.setattr(test_native_entry, "v2_text", widened)
         project, pin = repo
         (project / ".gitignore").write_text(".venv/\n")
         (project / "tests").mkdir(exist_ok=True)
@@ -185,10 +212,14 @@ class Joined(Native):
             .replace("CLOSED", repr(f"http://127.0.0.1:{closed_port()}"))
             .replace("INSTALL_COMMAND", repr(INSTALL)))
         self.exe.chmod(self.exe.stat().st_mode | stat.S_IXUSR)
-        self.seed = build_seed(tmp_path / "seed", failing=failing, where=where)
         self.path = f"{Path(sys.executable).parent}:{Path(shutil.which('python3')).parent}:/usr/bin:/bin"
-        self.write_config(verify_path=self.path, verify_seed=str(self.seed),
-                          verify_seed_sha256=verify_seed.digest(self.seed))
+        self.seed = None
+        if seeded:  # a verification seed makes every fresh tree install its requirements: slow, and not what is tested
+            self.seed = build_seed(tmp_path / "seed", failing=failing, where=where)
+            self.write_config(verify_path=self.path, verify_seed=str(self.seed),
+                              verify_seed_sha256=verify_seed.digest(self.seed))
+        else:
+            self.write_config(verify_path=self.path)
         (tmp_path / "home").mkdir()
         # the settlement clock and sleep: a wait only moves this clock, so nothing here waits (plan 150, section 3.5)
         self.settle = SimpleNamespace(now=0.0, waits=[])
@@ -615,3 +646,205 @@ def test_a_budget_used_by_earlier_attempts_limits_the_next_attempt_also_after_a_
     third = json.loads((joined.dir / "supervision" / "example-3.json").read_text())
     assert third["used"]["requests"] == 3 and third["usage"]["requests"] == 5 and third["outcome"] == "completed"
     assert [a["number"] for a in ledger["phases"]["example"]["attempts"]] == [1, 2, 3]
+
+
+# -- Scenarios: Recovery succeeds, Recovery fails, Salvage passes every check --------------------------------------
+# These runs use no verification seed (it only makes every fresh tree install its requirements) and a first phase that
+# may edit two files, so that an attempt and its seeded retry can each write one.
+
+LIMIT = "Compaction summary reached the output token limit"
+
+
+@pytest.fixture
+def compacting(execution, repo, monkeypatch, tmp_path, request):
+    return Joined(execution, repo, monkeypatch, tmp_path, request, seeded=False, wide=True)
+
+
+def example(joined):
+    """The calls of the first phase and what its worktree held before the worker did anything."""
+    seen = [json.loads(line) for line in (joined.tmp / "seen.jsonl").read_text().splitlines()]
+    return {row["label"]: row["seen"] for row in seen if row["label"].startswith("example")}
+
+
+def tasks(joined):
+    return {row["label"]: json.loads(json.loads(row["argv"][-1].splitlines()[-1])["task"])
+            for row in joined.calls() if row["label"].startswith("example")}
+
+
+def tree_digest(path):
+    return {str(item.relative_to(path)): item.read_bytes() for item in sorted(Path(path).rglob("*"))
+            if item.is_file() and ".git" not in item.relative_to(path).parts[:1]}
+
+
+def test_a_compaction_output_limit_failure_is_recovered_by_one_seeded_retry(compacting):
+    joined = compacting
+    joined.write_config(verify_path=joined.path, supervision={
+        "mode": "enforce", "probed_opencode_version": VERSION, "phase_max_requests": 50, "phase_max_output_tokens": 500})
+    script(joined, "example-1", files={"hello.txt": "after\n"}, events=[STEP, STEP], compaction=LIMIT)  # A, then the failure
+    script(joined, "example-2", files={"extra.txt": "B\n"}, events=[STEP])  # B only: it must find A where it started
+    ledger = joined.declined()
+    one, two = ledger["phases"]["example"]["attempts"]
+    assert (one["state"], one["outcome"], one["settled"], one.get("stop")) == ("failed", "compaction_failed", True, None)
+    assert one["salvage"] == ["hello.txt"] and "result" not in one and "ref" not in one
+    assert (two["state"], two["outcome"], two["seeded"]) == ("integrated", "completed", ["hello.txt"])
+    assert "seeded" not in one and "salvage" not in two
+    # attempt 2 saw A before it did anything, and no B; attempt 1 saw the base
+    seen = example(joined)
+    assert seen["example-1"] == {"hello.txt": "trusted\n", "extra.txt": None}
+    assert seen["example-2"] == {"hello.txt": "after\n", "extra.txt": None}
+    # the commit holds both
+    integration = ledger["phases"]["example"]["integration"]
+    assert git(joined.project, "show", f"{integration}:hello.txt") == "after"
+    assert git(joined.project, "show", f"{integration}:extra.txt") == "B"
+    assert git(joined.project, "diff", "--name-only", f"{one['base']}..{two['result']}").split() == [
+        "extra.txt", "hello.txt"]
+    # the brief is identical, and only the feedback differs
+    prompts = tasks(joined)
+    stored = (joined.dir / "briefs" / "example.md").read_bytes()
+    assert prompts["example-1"]["brief"].encode() == stored == prompts["example-2"]["brief"].encode()
+    assert prompts["example-1"]["feedback"] == ""
+    feedback = prompts["example-2"]["feedback"]
+    assert feedback["seeded_files"] == ["hello.txt"] and "compaction" in feedback["seeded_note"]
+    assert "compaction failed" in feedback["failure"] and LIMIT in feedback["failure"]
+    # the first worktree is unchanged: still A and nothing of B, and its evidence is under salvage
+    first = Path(one["worktree"])
+    assert tree_digest(first)["hello.txt"] == b"after\n" and not (first / "extra.txt").exists()
+    assert git(first, "status", "--porcelain") == "M hello.txt"
+    assert (joined.dir / "salvage" / "example-1" / "refs.txt").is_file()
+    assert not (joined.dir / "evidence" / "example-1").exists()
+    assert ledger["orphan_sessions"] == []  # a settled compaction failure left nothing running
+    # the budgets add up: attempt 2 had what attempt 1 left, and the turns together are what the phase used
+    first_snapshot = json.loads((joined.dir / "supervision" / "example-1.json").read_text())
+    second_snapshot = json.loads((joined.dir / "supervision" / "example-2.json").read_text())
+    assert first_snapshot["own"]["requests"] == 2 and first_snapshot["outcome"] == "compaction_failed"
+    assert first_snapshot["own"]["output_tokens"] == 10
+    assert second_snapshot["used"]["requests"] == first_snapshot["own"]["requests"]
+    assert second_snapshot["used"]["output_tokens"] == first_snapshot["own"]["output_tokens"]
+    assert second_snapshot["usage"]["requests"] == first_snapshot["own"]["requests"] + second_snapshot["own"]["requests"]
+    # the journal: two turns, the second from a seeded worktree
+    rows = [row for row in joined.journal() if row["task"] in ("example-1", "example-2")]
+    assert [(row["task"], row["outcome"]) for row in rows if row["event"] == "turn.end"] == [
+        ("example-1", "compaction_failed"), ("example-2", "completed")]
+    assert [row["task"] for row in rows if row["event"] == "worktree" and row["outcome"] == "seeded"] == ["example-2"]
+    assert [row["outcome"] for row in rows if row["event"] == "supervision" and row["phase"] == "salvage"] == ["accepted"]
+    assert example_calls(joined) == ["example-1", "example-2"]
+
+
+def test_a_second_failure_ends_with_two_turns_and_a_message_that_is_not_the_limit_is_not_seeded(compacting):
+    joined = compacting
+    script(joined, "example-1", files={"hello.txt": "after\n"}, compaction="Compaction failed: the provider said no")
+    script(joined, "example-2", files={"extra.txt": "B\n"}, compaction="Compaction failed: still no")
+    with pytest.raises(Blocked, match=r"native session: compaction failed \(Compaction failed: still no\)"):
+        joined.run()
+    ledger = joined.ledger()
+    one, two = ledger["phases"]["example"]["attempts"]
+    assert ledger["state"] == "blocked" and (one["outcome"], two["outcome"]) == ("compaction_failed",) * 2
+    assert "salvage" not in one and "seeded" not in two  # another message: an ordinary failed attempt, retried from nothing
+    assert example(joined)["example-2"] == {"hello.txt": "trusted\n", "extra.txt": None}
+    assert "seeded_files" not in tasks(joined)["example-2"]["feedback"]
+    assert example_calls(joined) == ["example-1", "example-2"]  # the second failure ends the phase: no third turn
+    assert [row["event"] for row in joined.journal() if row["task"].startswith("example")].count("turn.start") == 2
+    assert not (joined.dir / "salvage").exists() and ledger["head"] == ledger["anchor"]
+    assert (one["state"], two["state"]) == ("failed", "failed")
+
+
+def test_a_seeded_attempt_that_fails_again_is_not_salvaged_and_ends_the_phase(compacting):
+    joined = compacting
+    script(joined, "example-1", files={"hello.txt": "after\n"}, compaction=LIMIT)
+    script(joined, "example-2", files={"extra.txt": "B\n"}, compaction=LIMIT)
+    with pytest.raises(Blocked, match="native session: compaction failed"):
+        joined.run()
+    one, two = joined.ledger()["phases"]["example"]["attempts"]
+    assert one["salvage"] == ["hello.txt"] and two["seeded"] == ["hello.txt"] and "salvage" not in two
+    assert example_calls(joined) == ["example-1", "example-2"]
+    assert [row["event"] for row in joined.journal() if row["task"] == "example-2"].count("turn.start") == 1
+    assert not (joined.dir / "salvage" / "example-2").exists()
+
+
+def test_a_compaction_failure_that_never_settles_seeds_nothing(compacting):
+    joined = compacting
+    script(joined, "example-1", files={"hello.txt": "after\n"}, compaction=LIMIT)
+    (joined.tmp / "unsettled-example-1").write_text("1")
+    with pytest.raises(NeedsHuman, match=r"native session: the turn may still be running \(ses_"):
+        joined.run()
+    ledger = joined.ledger()
+    (attempt,) = ledger["phases"]["example"]["attempts"]
+    assert attempt["outcome"] == "unsettled" and attempt["settled"] is False and "salvage" not in attempt
+    assert attempt["stop"].startswith("native session: the turn may still be running")
+    assert example_calls(joined) == ["example-1"] and not (joined.dir / "salvage").exists()
+    snapshot = json.loads((joined.dir / "supervision" / "example-1.json").read_text())
+    assert snapshot["cause"] == "compaction_failed" and snapshot["outcome"] == "unsettled"
+    assert [(row["label"], row["reason"]) for row in ledger["orphan_sessions"]] == [("example-1", "unsettled")]
+
+
+@pytest.mark.parametrize("name, fields, refusal", [
+    ("a changed shared ref", {"commands": ["git update-ref refs/heads/stray HEAD"]},
+     r"native invariants: a shared ref changed"),
+    ("a changed Git config", {"commands": ["git config user.name Changed"]}, r"native invariants: config changed"),
+    ("an out-of-scope file", {"files": {"hello.txt": "after\n", "tests/requirements.txt": "other==2\n"}},
+     "worker changed a path outside its approved scope"),
+    ("a protected path", {"files": {"hello.txt": "after\n", ".tld/toolkit.yaml": "x\n"}},
+     "worker changed a path outside its approved scope"),
+])
+def test_salvage_is_refused_and_the_run_stops_for_a_human(compacting, name, fields, refusal):
+    joined = compacting
+    script(joined, "example-1", compaction=LIMIT, **fields)
+    with pytest.raises(NeedsHuman, match=r"native salvage: refused, a human decides \(" + refusal):
+        joined.run()
+    ledger = joined.ledger()
+    (attempt,) = ledger["phases"]["example"]["attempts"]  # a stop for a human is never retried
+    assert ledger["state"] == "blocked" and attempt["outcome"] == "compaction_failed" and attempt["settled"] is True
+    assert attempt["stop"].startswith("native salvage: refused") and "salvage" not in attempt
+    assert "result" not in attempt and "ref" not in attempt and ledger["head"] == ledger["anchor"]
+    assert example_calls(joined) == ["example-1"] and not (joined.tmp / "seen.jsonl").read_text().count("example-2")
+    assert [row["outcome"] for row in joined.journal() if row["event"] == "supervision" and row["phase"] == "salvage"] == [
+        "refused"]
+    with pytest.raises(Blocked, match="this run stopped for a human decision"):
+        joined.run(resume=True)  # a recorded stop is never resumed
+    assert example_calls(joined) == ["example-1"]
+
+
+def salvaged(repo):
+    """A stub of the controller that holds the checked changes of attempt example-1, and the base they were made from."""
+    project, pin = repo
+    made = (Change("hello.txt", File(0o644, b"trusted\n"), File(0o644, b"after\n")),
+            Change("extra.txt", None, File(0o644, b"B\n")))
+    return SimpleNamespace(salvaged={"example-1": made}, repo=Repository(project, {})), pin[1]
+
+
+def test_a_path_whose_base_content_moved_is_not_seeded(repo):
+    stub, base = salvaged(repo)
+    seeded = Implementation._seed(stub, {"label": "example-1"}, base)
+    assert [change.path for change in seeded] == ["hello.txt", "extra.txt"] and stub.salvaged == {}  # used once
+    assert Implementation._seed(stub, {"label": "example-1"}, base) == () and Implementation._seed(stub, {}, base) == ()
+    project, _ = repo
+    stub, _ = salvaged(repo)
+    (project / "hello.txt").write_text("moved\n")
+    git(project, "add", "hello.txt")
+    git(project, "commit", "-qm", "moved")
+    moved = git(project, "rev-parse", "HEAD")
+    assert [change.path for change in Implementation._seed(stub, {"label": "example-1"}, moved)] == ["extra.txt"]
+    stub, _ = salvaged(repo)
+    (project / "extra.txt").write_text("exists\n")
+    git(project, "add", "extra.txt")
+    git(project, "commit", "-qm", "extra")
+    assert Implementation._seed(stub, {"label": "example-1"}, git(project, "rev-parse", "HEAD")) == ()
+
+
+def test_the_controller_refuses_salvaged_changes_outside_the_phase_scope(repo):
+    stub, base = salvaged(repo)
+    stub.salvaged = {}
+    phase = Phase("example", (), ("hello.txt",), frozenset({"hello.txt"}), frozenset(), "", (), "standard", False, False)
+
+    def result(*changes):
+        return SimpleNamespace(salvage=changes)
+
+    inside = Change("hello.txt", File(0o644, b"trusted\n"), File(0o644, b"after\n"))
+    attempt = {"base": base, "label": "example-1"}
+    Implementation._salvage(stub, phase, attempt, result(inside))
+    assert attempt["salvage"] == ["hello.txt"] and "stop" not in attempt and stub.salvaged["example-1"] == (inside,)
+    outside = Change("extra.txt", None, File(0o644, b"B\n"))
+    attempt = {"base": base, "label": "example-2"}
+    Implementation._salvage(stub, phase, attempt, result(inside, outside))
+    assert attempt["stop"].startswith("native salvage: refused, a human decides (proposal is empty or outside its exact scope")
+    assert "salvage" not in attempt and "example-2" not in stub.salvaged

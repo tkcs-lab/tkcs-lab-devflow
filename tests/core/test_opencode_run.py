@@ -299,3 +299,34 @@ def test_settled_data_and_confirm_still_need_a_succeeded_outcome():
 def test_a_directory_that_cannot_be_a_path_is_not_this_turn():
     for bad in ("/work/\x00tree", "/work/\ud800tree"):
         assert not is_settled(at(TERMINAL["succeeded"], bad))
+
+
+# -- compaction_error (plan 150, section 3.7) ---------------------------------------------------------------
+
+LIMIT = "Compaction summary reached the output token limit"
+
+
+def _error(kind="compaction.failed", message=LIMIT, event="error"):
+    return (json.dumps({"type": event, "sessionID": SESSION, "error": {"type": kind, "message": message}}) + "\n").encode()
+
+
+def test_compaction_error_reads_the_message_of_the_captured_event():
+    evidence = FIXTURES.parents[2] / "docs" / "plans" / "150" / "evidence" / "p3fail-401-events.jsonl"
+    assert opencode_run.compaction_error(evidence.read_bytes()) == LIMIT  # the captured 2.6.4 stream
+    assert opencode_run.compaction_error(STREAM.read_bytes() + _error()) == LIMIT
+
+
+def test_compaction_error_takes_the_first_event_and_ignores_other_errors_and_lines():
+    stream = b"not json\n[1]\n" + _error("other.error", "x") + _error(event="step_finish") + _error(message="one") \
+        + _error(message="two")
+    assert opencode_run.compaction_error(stream) == "one"
+    assert opencode_run.compaction_error(STREAM.read_bytes()) is None
+    assert opencode_run.compaction_error(b"") is None
+    assert opencode_run.compaction_error(b'{"type": "error", "error": "compaction.failed"}\n') is None
+
+
+def test_compaction_error_counts_whole_lines_only_and_names_a_message_that_is_not_text():
+    assert opencode_run.compaction_error(_error()[:-1]) is None  # a client killed in the middle of the line
+    assert opencode_run.compaction_error(b'{"type": "error"\n' + _error()) == LIMIT
+    assert opencode_run.compaction_error(_error(message=7)) == "compaction.failed"
+    assert opencode_run.compaction_error(_error(message=None)) == "compaction.failed"

@@ -106,6 +106,7 @@ class Job:
     checks: tuple[str, ...] = ()  # native only: the phase `verify` commands the monitor watches for
     baseline: tuple[tuple[str, int | str], ...] = ()  # native only: command -> exit code on the phase base, or "unknown"
     used: tuple[tuple[str, int | float], ...] = ()  # native enforce only: requests, seconds, output_tokens of earlier attempts
+    seed: tuple[Change, ...] = ()  # native only: checked changes of an earlier attempt, written uncommitted into the worktree
 
     @property
     def editable(self):
@@ -143,6 +144,7 @@ class Result:
     stop: str = ""
     identity: str = ""  # native only: `verified` or `unverified`; empty on the legacy route
     settled: bool = True  # native only: the server showed the turn finished (False: it may still be running)
+    salvage: tuple[Change, ...] = ()  # native only: the checked changes of a turn that ended `compaction_failed`
 
 
 @dataclass(frozen=True)
@@ -283,7 +285,8 @@ class Controller:
     def _prompt(self, job):
         if (job.kind not in tuple(Kind) or job.level not in LEVELS or not plan.safe_text(job.task)
                 or len(job.paths | job.read_paths) > MAX_SCOPE or bool(job.paths) != job.editable
-                or (job.kind == Kind.ROLE) != (job.role is not None)):
+                or (job.kind == Kind.ROLE) != (job.role is not None)
+                or job.seed and (job.kind != Kind.IMPLEMENT or {change.path for change in job.seed} - job.paths)):
             raise Blocked("invalid local worker request or missing explicit edit scope")
         if job.role:
             name, point, mode = job.role.name, job.role.point, job.role.mode

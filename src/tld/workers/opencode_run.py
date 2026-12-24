@@ -92,10 +92,36 @@ def _finished(last) -> bool:
     """A turn is complete only when the stream ends with a `step_finish` whose reason is `stop`.
 
     The captured OpenCode 2.6.4 streams (docs/plans/143/evidence) end a finished turn this way, and an intermediate
-    step ends with `tool-calls`. A cancelled client left `step_start` as its last line. No error event was captured, so
-    none is decoded here: a stream that does not end in `step_finish`/`stop` is incomplete, whatever it holds."""
+    step ends with `tool-calls`. A cancelled client left `step_start` as its last line. An error event never makes a
+    turn complete (`compaction_error` reads the one that is captured): a stream that does not end in
+    `step_finish`/`stop` is incomplete, whatever it holds."""
     part = last.get("part") if last else None
     return bool(last) and last.get("type") == "step_finish" and isinstance(part, dict) and part.get("reason") == "stop"
+
+
+COMPACTION_FAILED = "compaction.failed"
+
+
+def compaction_error(stdout):
+    """The message of the first `compaction.failed` error event of a run stream, or None when there is none.
+
+    The captured event (docs/plans/150/evidence, probe 3) is `{"type": "error", "error": {"type": "compaction.failed",
+    "message": "..."}}`. Only whole lines count and a line that is not a JSON object is ignored, so a client that was
+    killed in the middle of a line still shows an earlier error. A message that is not text reads as the event type."""
+    if not stdout:
+        return None
+    for line in stdout.split(b"\n")[:-1]:  # the last piece is empty or a partial line
+        if COMPACTION_FAILED.encode() not in line:
+            continue
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        error = event.get("error") if isinstance(event, dict) and event.get("type") == "error" else None
+        if isinstance(error, dict) and error.get("type") == COMPACTION_FAILED:
+            message = error.get("message")
+            return message if isinstance(message, str) else COMPACTION_FAILED
+    return None
 
 
 CANCEL_EXPORT_SECONDS = 5

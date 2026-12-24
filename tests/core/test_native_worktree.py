@@ -10,7 +10,7 @@ import pytest
 
 from tld.workers import repository as repository_module
 from tld.workers import worktree
-from tld.workers.repository import Blocked, Repository
+from tld.workers.repository import Blocked, NeedsHuman, Repository
 from tld.workers.worktree import Proposal, Workspace
 
 OUTSIDE = "worker changed a path outside its approved scope"
@@ -485,3 +485,91 @@ def test_shared_state_config_worktree_and_head_changes_rejected(env):
     before = env.ws.shared_state(env.path)
     git(env.path, "-c", "user.name=W", "-c", "user.email=w@example.invalid", "commit", "-q", "--allow-empty", "-m", "moved")
     assert env.ws.compare(before, env.ws.shared_state(env.path)) == ["native invariants: HEAD changed"]
+
+
+# -- Workspace.seed (plan 150, section 3.7) -----------------------------------------------------------------
+
+
+def worked(env):
+    """An earlier attempt's checked changes: an edit, a deletion, a new file and a new file in a new directory."""
+    (env.path / "a.txt").write_text("edited\n")
+    (env.path / "b.txt").unlink()
+    (env.path / "pkg" / "new.txt").write_text("fresh\n")
+    (env.path / "newdir").mkdir()
+    (env.path / "newdir" / "n1.txt").write_text("deep\n")
+    return propose(env).changes
+
+
+def test_seed_reproduces_the_changes_uncommitted_and_deletion_applies(env):
+    changes = worked(env)
+    names = [change.path for change in changes]
+    assert names == ["a.txt", "b.txt", "newdir/n1.txt", "pkg/new.txt"]
+    second = env.fresh()
+    assert env.ws.seed(second, env.base, changes) == tuple(names)
+    assert (second / "a.txt").read_text() == "edited\n" and not (second / "b.txt").exists()
+    assert (second / "pkg" / "new.txt").read_text() == "fresh\n" and (second / "newdir" / "n1.txt").read_text() == "deep\n"
+    assert git(second, "rev-parse", "HEAD") == env.base and git(second, "diff", "--cached", "--name-only") == ""
+    assert propose(env, second).changes == changes  # the seed is exactly the proposal it came from
+    assert (second / "pkg" / "x.txt").read_text() == "before\n"  # what the seed does not name is untouched
+
+
+def test_seed_leaves_the_first_worktree_and_the_modes_alone(env):
+    changes = worked(env)
+    before = sha(env.path / "a.txt")
+    (env.path / "run.sh").write_text("#!/bin/sh\necho\n")
+    changes = propose(env).changes
+    second = env.fresh()
+    env.ws.seed(second, env.base, changes)
+    assert sha(env.path / "a.txt") == before and (env.path / "run.sh").read_text() == "#!/bin/sh\necho\n"
+    assert (second / "run.sh").stat().st_mode & 0o777 == 0o755  # an executable keeps its mode
+    assert (second / "pkg" / "new.txt").stat().st_mode & 0o777 == 0o644
+
+
+def test_seed_skips_a_path_whose_base_content_moved(env):
+    changes = worked(env)
+    second = env.fresh()
+    (second / "a.txt").write_text("moved\n")  # another content than the change was made from
+    (second / "pkg" / "new.txt").write_text("exists\n")  # a new file that is not new any more
+    written = env.ws.seed(second, env.base, changes)
+    assert written == ("b.txt", "newdir/n1.txt")
+    assert (second / "a.txt").read_text() == "moved\n" and (second / "pkg" / "new.txt").read_text() == "exists\n"
+    assert not (second / "b.txt").exists()
+
+
+def test_seed_refuses_a_link_in_a_parent_directory_before_writing_anything(env):
+    changes = worked(env)
+    second = env.fresh()
+    outside = env.tmp / "outside"
+    outside.mkdir()
+    shutil.rmtree(second / "pkg")
+    os.symlink(outside, second / "pkg")
+    with pytest.raises(NeedsHuman, match="a link in the parent directories of pkg/new.txt"):
+        env.ws.seed(second, env.base, changes)
+    assert list(outside.iterdir()) == [] and (second / "a.txt").read_text() == "before\n"  # nothing was written
+    assert (second / "b.txt").exists()
+
+
+def test_seed_refuses_a_link_or_a_file_in_the_way_and_bad_paths(env):
+    second = env.fresh()
+    (second / "newdir").write_text("a file where a directory is needed\n")
+    new = repository_module.Change("newdir/n1.txt", None, repository_module.File(0o644, b"x\n"))
+    with pytest.raises(NeedsHuman, match="a link in the parent directories"):
+        env.ws.seed(second, env.base, (new,))
+    (second / "a.txt").unlink()
+    os.symlink("b.txt", second / "a.txt")  # the file itself is a link
+    old = repository_module.Change("a.txt", repository_module.File(0o644, b"before\n"),
+                                   repository_module.File(0o644, b"x\n"))
+    with pytest.raises(NeedsHuman, match="link or special file: a.txt"):
+        env.ws.seed(second, env.base, (old,))
+    for bad in (".git/config", "../a.txt", "/etc/passwd", ".env"):
+        change = repository_module.Change(bad, None, repository_module.File(0o644, b"x\n"))
+        with pytest.raises(NeedsHuman, match="not a visible regular file path"):
+            env.ws.seed(second, env.base, (change,))
+
+
+def test_seed_needs_a_worktree_of_this_workspace_and_a_base(env):
+    with pytest.raises(Blocked, match="not provisioned here"):
+        env.ws.seed(env.tmp, env.base, ())
+    with pytest.raises(Blocked, match="bad base commit"):
+        env.ws.seed(env.path, "abc", ())
+    assert env.ws.seed(env.path, env.base, ()) == ()
