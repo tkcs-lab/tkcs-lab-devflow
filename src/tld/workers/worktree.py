@@ -16,8 +16,8 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from tld.workers.repository import (MAX_EDIT_BYTES, REGULAR, Blocked, Change, File, Repository,
-                                    checked_changes)
+from tld.workers.repository import (MAX_EDIT_BYTES, REGULAR, Blocked, Change, File, NeedsHuman, Repository,
+                                    checked_changes, visible_path)
 
 LABEL = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -121,6 +121,78 @@ class Workspace:
     @staticmethod
     def _key(path):
         return str(Path(path).absolute())
+
+    def seed(self, path, base, changes) -> tuple[str, ...]:
+        """Write the checked changes of an earlier attempt into this freshly provisioned worktree, uncommitted (plan 150,
+        section 3.7). Returns the paths written, a deletion included.
+
+        A change whose base content in the worktree is not the content it was made from is skipped: the base moved, and
+        the worker starts that file from the new base. A link in a parent directory, or a path that is not a visible
+        regular file path, is refused with `NeedsHuman` before anything is written. The last component is opened
+        without following a link; a swap of a parent directory by a process of the same user between the check and the
+        write is not prevented (a detective limit, like the other worktree checks). No Git state is touched."""
+        try:
+            self._dirs[self._key(path)]
+        except KeyError:
+            raise Blocked("native worktree: not provisioned here") from None
+        root = Path(path)
+        if not isinstance(base, str) or not BASE.fullmatch(base):
+            raise Blocked("native worktree: bad base commit")
+        rows = sorted(changes, key=lambda change: change.path)
+        for change in rows:
+            if not isinstance(change, Change) or not isinstance(change.path, str) or not visible_path(change.path):
+                raise NeedsHuman("native seed: a path is not a visible regular file path")
+            if self._linked(root, change.path):
+                raise NeedsHuman(f"native seed: a link in the parent directories of {change.path}")
+        todo = []
+        for change in rows:
+            try:
+                current = self._read_file(root, change.path)
+            except Blocked as error:
+                raise NeedsHuman(f"native seed: {error}") from None
+            if current == change.before:
+                todo.append(change)
+        for change in todo:
+            self._put(root, change)
+        return tuple(change.path for change in todo)
+
+    @staticmethod
+    def _linked(root, name):
+        """A parent directory of `name` that is a link or not a directory (an absent one is fine: it is created)."""
+        here = root
+        for part in Path(name).parts[:-1]:
+            here = here / part
+            try:
+                info = os.lstat(here)
+            except FileNotFoundError:
+                return False
+            except NotADirectoryError:
+                return True
+            if not stat.S_ISDIR(info.st_mode):
+                return True
+        return False
+
+    @staticmethod
+    def _put(root, change):
+        target = root / change.path
+        if change.after is None:
+            os.unlink(target)
+            return
+        here = root
+        for part in Path(change.path).parts[:-1]:
+            here = here / part
+            if not os.path.lexists(here):
+                os.mkdir(here, 0o755)
+            elif stat.S_ISLNK(os.lstat(here).st_mode):  # a link that appeared since the check
+                raise NeedsHuman(f"native seed: a link in the parent directories of {change.path}")
+        flags = os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC | (os.O_TRUNC if change.before else os.O_CREAT | os.O_EXCL)
+        try:
+            fd = os.open(target, flags, 0o600)
+        except OSError as error:
+            raise NeedsHuman(f"native seed: cannot write {change.path}: {error.strerror or error}") from None
+        with os.fdopen(fd, "wb") as stream:
+            os.fchmod(stream.fileno(), change.after.mode)
+            stream.write(change.after.data)
 
     # -- shared Git state ---------------------------------------------------------------------
 

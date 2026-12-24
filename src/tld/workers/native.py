@@ -35,6 +35,7 @@ SETTLE_OUTCOMES = ("failed", "timed_out", "stalled", "cancelled", "output_limit"
                    "session_invalid", "compaction_failed", "no_progress", "limit_exceeded", "capability_violation")
 # a cause that is not itself a doubt about the server becomes `unsettled`; the others already say it
 UNSETTLED_CAUSES = ("no_progress", "limit_exceeded", "capability_violation", "compaction_failed")
+SALVAGE_MESSAGE = "output token limit"  # only this compaction failure is recovered from (plan 150, section 3.7)
 SNAPSHOT_SECONDS = 30  # the monitor writes its evidence at turn start, this often while the turn runs, and at its end
 DIGEST_BYTES = 8 * 1024 * 1024  # a larger edit-path file is digested by size and time only
 
@@ -77,6 +78,9 @@ class _Attempt:
         self.logged = False  # the capability rule is already in the journal
         self.settled = True  # the server showed the turn finished (an implementation turn that ended abnormally is checked)
         self.cause = ""  # the typed outcome an `unsettled` turn had before it was not shown finished
+        self.compaction = None  # the message of a `compaction.failed` error event of the stream
+        self.snapshots = None  # shared Git state and refs of the worktree before the turn (an implementation turn)
+        self.salvage = ()  # the checked changes of a settled `compaction_failed` turn
 
 
 class NativeController(Controller):
@@ -316,10 +320,16 @@ class NativeController(Controller):
                     raise
                 self._log(job, "worktree", outcome="provisioned", worktree=str(cwd))
                 state_before, refs_before = self.workspace.shared_state(cwd), self.workspace.refs()
+                at.snapshots = (state_before, refs_before)
                 done = self._prepare_worktree(run, cwd)
                 if done is not None:
                     at.typed = "cancelled"
                     return done
+                if job.seed:  # the changes of the attempt that ended in a compaction failure, before the worker starts
+                    seeded = self.workspace.seed(cwd, job.base, job.seed)
+                    if len(seeded) != len(job.seed):  # the controller chose the seed from the same base: a race is a stop
+                        raise NeedsHuman("native seed: the base content of a seeded path changed")
+                    self._log(job, "worktree", outcome="seeded", worktree=str(cwd))
                 prompt = f"Run git rev-parse HEAD first and stop if it is not {job.base}.\n" + prompt
             else:
                 scratch = stack.enter_context(tempfile.TemporaryDirectory(prefix="tld-worker-"))
@@ -377,6 +387,11 @@ class NativeController(Controller):
         if outcome.state != State.COMPLETED:
             # the client was killed at the output cap: the server may still be running the turn
             at.typed = "output_limit" if outcome.reason == process.OUTPUT_LIMIT else "failed"
+            message = opencode_run.compaction_error(outcome.stdout) if at.typed == "failed" else None
+            if message is not None:  # the turn ended on a compaction error: settlement decides what may follow
+                at.compaction, at.typed = message, "compaction_failed"
+                shown = message if plan.safe_text(message) else "message withheld"  # scan before any cut
+                return replace(outcome, reason=f"native session: compaction failed ({shown[:200]})")
             return outcome
         if run.cancel.is_set():
             return outcome
@@ -475,20 +490,25 @@ class NativeController(Controller):
             pass
         return None
 
-    def _proposal(self, job, at, path, state_before, refs_before):
+    def _proposal(self, job, at, path, state_before, refs_before, *, salvage=False):
+        """The checks of a completed turn. With `salvage` (a turn that ended `compaction_failed`) the evidence goes to
+        `<state>/salvage/<label>/` and a changed shared ref also refuses the changes: a completed turn only records it."""
         workspace = self.workspace
         try:
             problems = workspace.compare(state_before, workspace.shared_state(path))
             if problems:
                 names = ", ".join(row.removeprefix(INVARIANTS).strip() for row in problems)
                 raise Blocked(f"{INVARIANTS} {names}")
-            evidence = self.state / "evidence" / job.label
+            evidence = self.state / ("salvage" if salvage else "evidence") / job.label
             evidence.mkdir(mode=0o700, parents=True, exist_ok=True)
             if evidence.is_symlink() or evidence.parent.is_symlink():
                 raise OSError("native evidence: directory is a symlink")
+            moved = workspace.refs_diff(refs_before, workspace.refs())
             fd = os.open(evidence / "refs.txt", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
             with os.fdopen(fd, "w") as handle:
-                handle.write(workspace.refs_diff(refs_before, workspace.refs()))
+                handle.write(moved)
+            if salvage and moved:
+                raise Blocked(f"{INVARIANTS} a shared ref changed")
             proposal = workspace.proposal(path, job.base, job.paths, evidence=evidence)
         except Blocked as error:
             at.typed = "rejected_invariants" if str(error).startswith(INVARIANTS) else "rejected_scope"
@@ -497,6 +517,32 @@ class NativeController(Controller):
         if proposal.changes:
             at.changes = proposal.changes
             at.commit = self.repo.stage(job.base, proposal.changes, "TLD local worker proposal")
+
+    # -- compaction recovery (plan 150, section 3.7) --------------------------------------------
+
+    def _salvage(self, job, at):
+        """A turn that ended `compaction_failed` with the output-token-limit message, was shown finished and stopped for
+        no human: take its changes through the checks of a completed turn (`_proposal`), then hand them to the
+        controller, which validates the staged commit. The model identity must be `verified`, as for a completed turn. Any refusal is a stop for a human, never a retry. A turn that
+        started from a seed is not salvaged again: there is at most one seeded retry."""
+        if (at.typed != "compaction_failed" or not at.settled or at.stop or at.identity != "verified" or job.seed
+                or at.snapshots is None
+                or at.path is None or SALVAGE_MESSAGE not in (at.compaction or "")):
+            return
+        try:
+            self._proposal(job, at, at.path, *at.snapshots, salvage=True)
+        except (Blocked, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
+            at.changes, at.commit, at.typed = (), None, "compaction_failed"
+            detail = str(error) if plan.safe_text(str(error)) else "detail withheld"
+            at.stop = f"native salvage: refused, a human decides ({detail})"
+            outcome = "refused"
+        else:
+            at.salvage, at.changes, at.commit = at.changes, (), None
+            outcome = "accepted" if at.salvage else "empty"
+        try:
+            self._log(job, "supervision", session=at.session, phase="salvage", outcome=outcome)
+        except Blocked:
+            pass
 
     # -- settlement (plan 150, section 3.5) -----------------------------------------------------
 
@@ -573,6 +619,7 @@ class NativeController(Controller):
                 if at.started and not at.ended:
                     at.ended = True
                     self._settle(job, run, at)  # before turn.end: a controller lost while waiting leaves an open turn
+                    self._salvage(job, at)
                     self._supervised(job, at)
                     self._log(job, "turn.end", session=at.session, outcome=at.typed)
             except Blocked as error:
@@ -587,7 +634,8 @@ class NativeController(Controller):
             report, changes, commit = "", (), None
         return Result(job, tuple(run.events), outcome, report, changes, commit, session=at.session,
                       workspace=str(at.path) if at.path else None, unexpected=tuple(at.unexpected),
-                      outcome=at.typed, stop=at.stop, identity=at.identity, settled=at.settled)
+                      outcome=at.typed, stop=at.stop, identity=at.identity, settled=at.settled,
+                      salvage=tuple(at.salvage) if outcome.state == State.FAILED else ())
 
     def _offline(self, tree, home, argv, run, extra=None):
         env = {"HOME": str(home), "PATH": str(self.config.verify_path), "LANG": "C.UTF-8", "TMPDIR": str(home),

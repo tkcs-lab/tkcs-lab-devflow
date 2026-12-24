@@ -27,6 +27,10 @@ ATTEMPT_BUDGET = 4
 BUDGET_KEYS = ("requests", "seconds", "output_tokens")  # the phase budgets of the native `supervision` key
 LABEL = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 START_GATES = ("manual-before", "post-integration commands")
+SEEDED_NOTE = ("The earlier attempt ended because the model's context compaction reached its output token limit. "
+               "Its checked, uncommitted changes to the files in seeded_files are already in your worktree: continue "
+               "from them and do not redo them, but review them and report any deviation or protected change they need, "
+               "as for your own work. The list may be cut: run git status for the rest.")
 
 
 RECOVERY_GATE = "orphan session recovery"
@@ -139,6 +143,7 @@ class Implementation:
         self.phases = self._scopes(scopes)
         self.refs = []
         self.briefs = {}
+        self.salvaged = {}  # attempt label -> the checked changes of a compaction failure, for the one seeded retry
         if self.native is not None:
             for phase in self.phases:
                 if not LABEL.fullmatch(phase.id):
@@ -454,6 +459,7 @@ class Implementation:
             return True
         return any(row["event"] == "turn.end" and row.get("outcome") in ("rejected_capability", "capability_violation")
                    or row["event"] == "supervision" and row.get("phase") == "rule" and row.get("outcome") == "capability"
+                   or row["event"] == "supervision" and row.get("phase") == "salvage" and row.get("outcome") == "refused"
                    for row in native_config.read(self._journal_path()))
 
     def _resume(self, parallelism, plan=None):
@@ -632,7 +638,7 @@ class Implementation:
                                  f"({round(used[key], 3)} of {cap} used by earlier attempts)")
         return tuple(sorted((key, round(value, 3)) for key, value in used.items()))
 
-    def _start(self, phase, task, base, *, repair=False):
+    def _start(self, phase, task, base, *, repair=False, seed=()):
         state = self.ledger.data["phases"][phase.id]
         baseline = self._baseline(phase, base) if phase.edits else {}
         if len(state["attempts"]) >= ATTEMPT_BUDGET:
@@ -641,6 +647,8 @@ class Implementation:
         attempt = {"base": base, "state": "running", "number": len(state["attempts"]) + 1}
         if repair:
             attempt["repair"] = True
+        if seed:
+            attempt["seeded"] = sorted(change.path for change in seed)
         state["attempts"].append(attempt)
         state["state"] = "running"
         self.ledger.save()
@@ -659,7 +667,7 @@ class Implementation:
                 self.ledger.save()
             job = Job(Kind.IMPLEMENT, base, task, phase.level, phase.edits, phase.reads - phase.edits, label=label,
                       checks=tuple(row["run"] for row in phase.verify) if self.native is not None else (),
-                      baseline=tuple(sorted(baseline.items())), used=used)
+                      baseline=tuple(sorted(baseline.items())), used=used, seed=tuple(seed))
             handle = self.workers.start(job)
             attempt["worker"] = handle.events[0].worker_id
             self.ledger.save()
@@ -698,6 +706,8 @@ class Implementation:
                      "outcome": result.outcome, "worktree": result.workspace})
         if result.stop:
             attempt["stop"] = result.stop
+        if result.salvage:
+            self._salvage(phase, attempt, result)
         attempt["deviations"] = [line.partition(":")[2].strip() for line in result.report.splitlines()
                                  if line.startswith("Deviations:") and line.partition(":")[2].strip().lower()
                                  not in ("", "none", "none.")]
@@ -709,6 +719,29 @@ class Implementation:
             else:
                 self._retain(phase, attempt, result.commit)
         self.ledger.save()
+
+    def _salvage(self, phase, attempt, result):
+        """The changes of a turn that ended `compaction_failed` (plan 150, section 3.7) go through the check of a completed
+        turn's commit: staged by the controller, then `git.validate`. A refusal stops for a human and nothing is kept."""
+        base = attempt["base"]
+        try:
+            staged = self.repo.stage(base, result.salvage, "TLD salvage of an interrupted worker turn")
+            git.validate(self.repo, base, staged, phase.edits, parents=(base,))
+        except Blocked as error:
+            attempt["stop"] = (_safe(f"native salvage: refused, a human decides ({error})")
+                               or "native salvage: refused, a human decides")  # never an empty stop
+            return
+        attempt["salvage"] = sorted(change.path for change in result.salvage)
+        self.salvaged[attempt["label"]] = tuple(result.salvage)
+
+    def _seed(self, attempt, base):
+        """The salvaged changes of `attempt` for a retry from `base`: only those whose base content is still the content
+        they were made from. A path whose base content moved is not seeded; the retry starts it from the new base."""
+        changes = self.salvaged.pop(attempt.get("label"), ())
+        if not changes:
+            return ()
+        current = self.repo.files(self.repo.catalog(base), {change.path for change in changes})
+        return tuple(change for change in changes if current.get(change.path) == change.before)
 
     @staticmethod
     def _native_task(phase_id, text, feedback):
@@ -761,7 +794,12 @@ class Implementation:
                                                    for k in ("stdout", "stderr")], default=0),
                    "role_messages": lambda v: max([len(str(row)) for row in v["role_messages"]], default=0),
                    "failure": lambda v: len(v["failure"])}
-        for key, cut in (("failed_checks", checks), ("role_messages", messages), ("failure", failure)):
+        def seeded(value, n):
+            return {**value, "seeded_files": value["seeded_files"][:n]} if "seeded_files" in value else value
+
+        longest["seeded_files"] = lambda v: len(v.get("seeded_files", ()))
+        order = (("failed_checks", checks), ("role_messages", messages), ("failure", failure), ("seeded_files", seeded))
+        for key, cut in order:
             if fits(feedback):
                 return feedback
             low, high = 0, longest[key](feedback)
@@ -897,9 +935,14 @@ class Implementation:
                             "failed_checks": [row for row in attempt.get("verification", [])
                                               if row["exit"]["state"] != State.COMPLETED][:3],
                             "role_messages": attempt.get("implement_phase", {}).get("messages", ())}
+                head = self.ledger.data["head"]
+                seed = self._seed(attempt, head) if self.native is not None else ()
+                if seed:  # the one seeded retry: the same brief, and a note of the files already in the worktree
+                    feedback = {**feedback, "seeded_files": sorted(change.path for change in seed),
+                                "seeded_note": SEEDED_NOTE}
                 if self.native is not None:
                     feedback = self._fit(phase, feedback)
-                attempt, handle = self._start(phase, self._phase_task(phase, feedback), self.ledger.data["head"])
+                attempt, handle = self._start(phase, self._phase_task(phase, feedback), head, seed=seed)
                 self._collect(phase, attempt, handle)
             else:
                 return
