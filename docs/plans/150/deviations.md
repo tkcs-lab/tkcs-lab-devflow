@@ -51,7 +51,8 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p10-compaction-recovery
 
-- pending
+- worker: salvage also refuses a changed shared ref (a completed turn only records it) and requires a verified model identity, which section 3.7 does not say; a seeded attempt is never salvaged again; an untracked file outside the edit scope is listed, not refused
+- review: left: a parent directory swapped for a link between check and write in Workspace.seed (same-user, detective limit); a failed compaction names no model in the export, so its model is not checked (unchanged from p4)
 
 ## p11-report
 
