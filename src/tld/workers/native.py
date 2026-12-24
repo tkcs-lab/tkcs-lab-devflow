@@ -709,32 +709,43 @@ class NativeController(Controller):
         return process.run(list(argv), tree, env, limits, run.cancel, lambda: None)
 
 
+    WITHHELD = "output withheld: it may hold a credential"
+
     @staticmethod
     def _tail(done, script, output=True):
         """The failure of a preparation script as one printable line; output that may hold a credential is withheld."""
-        withheld = "output withheld: it may hold a credential"
         if not output:
             # a worktree preparation never shows script output: only the exit
             code = f"exit {done.code}" if done.code is not None else (done.reason or done.state.value)
-            return f"verification environment: {script} failed: {code if plan.safe_text(code) else withheld}"
+            return (f"verification environment: {script} failed: "
+                    f"{code if plan.safe_text(code) else NativeController.WITHHELD}")
+        return f"verification environment: {script} failed: {NativeController.output_tail(done)}"
+
+    @staticmethod
+    def output_tail(done):
+        """The end of the stderr of a failed command as one printable line, or `WITHHELD`. The whole output is scanned
+        in several readings before it is cut, and the cut text again: a cut can start inside a word, and joining lines
+        can make a credential-looking assignment that no earlier reading had."""
+        withheld = NativeController.WITHHELD
         raw = done.stderr.decode("utf-8", "replace")
         if len(done.stderr) > 16384 or done.reason == process.OUTPUT_LIMIT or done.state == State.TIMED_OUT:
             # cut by the supervisor or too long to scan: the end may be a fragment of a credential
             tail = done.reason or done.state.value
-            if not plan.safe_text(tail):
-                tail = withheld
-            return f"verification environment: {script} failed: {tail}"
+            return tail if plan.safe_text(tail) else withheld
         plain = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", raw)
         spaced = "".join(c if c.isprintable() or c == "\n" else " " for c in plain)
         joined = "".join(c for c in plain if c.isprintable())
         variants = (raw, spaced, joined, spaced.replace("\n", ""), re.sub(r"\s+", "", joined))
         if any(secret_scan.scan_text(text, skip_marked=False) for text in variants):
-            tail = withheld
-        else:
-            tail = " ".join(spaced.split())[-500:].strip() or done.reason or done.state.value
-            if not plan.safe_text(tail):
-                tail = withheld
-        return f"verification environment: {script} failed: {tail}"
+            return withheld
+        whole = " ".join(spaced.split())
+        tail = whole[-500:]
+        if len(whole) > 500 and not whole[-501].isspace():  # the cut fell inside a word: that fragment is dropped
+            tail = tail.partition(" ")[2]
+        tail = tail.strip() or done.reason or done.state.value
+        if not plan.safe_text(tail) or secret_scan.scan_text(tail, skip_marked=False):
+            return withheld
+        return tail
 
     @staticmethod
     def _seed_env(seed):

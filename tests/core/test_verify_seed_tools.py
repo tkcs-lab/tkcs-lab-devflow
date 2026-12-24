@@ -373,3 +373,53 @@ def test_verify_seed_tools_check_runs_two_commands_each_in_its_own_prepared_tree
     assert bad.returncode == 1 and "digest differs" in bad.stderr
     usage = run([sys.executable, "-m", "tld.workers.verify_seed", "check"], tmp, env, check=False)
     assert usage.returncode == 2 and "usage" in usage.stderr
+
+
+def test_verify_seed_check_withholds_a_credential_in_the_stderr_of_a_failed_command(tmp, monkeypatch, capsys):
+    seed = make_seed(tmp)
+    project = tmp / "project"
+    project.mkdir()
+    run(["git", "init", "-q", "-b", "main"], project)
+    run(["git", "config", "user.name", "Fixture"], project)
+    run(["git", "config", "user.email", "fixture@example.invalid"], project)
+    (project / ".tld").mkdir()
+    failing = "false"
+    (project / ".tld" / "toolkit.yaml").write_text(json.dumps({
+        "docs": {"must_read": []}, "git": {"main_branch": "main", "branch_pattern": "<type>/<kebab-case>"},
+        "verify": {"fast": [failing], "dod": [failing]}, "stacks": []}))
+    run(["git", "add", "-A"], project)
+    run(["git", "commit", "-qm", "base"], project)
+    commit = git(project, "rev-parse", "HEAD")
+    sha = run([PYTHON3, "-m", "tld.workers.verify_seed", "digest", str(seed)], tmp,
+              {"PATH": "/usr/bin:/bin", "PYTHONPATH": str(ROOT / "src")}).stdout.strip()
+    config = {"version": 1, "server": "http://127.0.0.1:1", "executable": "/bin/true", "opencode_version": "2.6.4",
+              "models": dict.fromkeys(("fast", "standard", "strong"), "m/x"), "local_models": ["m/x"],
+              "agents": {"implement": "i", "review": "r"}, "worktree_root": str(tmp / "trees"),
+              "assets_dir": str(tmp / "assets"), "verify_path": f"{Path(PYTHON3).parent}:/usr/bin:/bin",
+              "deadline_seconds": 120, "stall_seconds": 120, "verify_seconds": 240,
+              "verify_seed": str(seed), "verify_seed_sha256": sha}
+    (tmp / "native.json").write_text(json.dumps(config))
+    from types import SimpleNamespace
+
+    from tld.workers import native, verify_seed
+    from tld.workers.process import Exit, State
+    stderr = b"db_password:\nhunter2passX9\n"  # a credential-looking assignment that only shows once lines are joined
+
+    class Controller(native.NativeController):
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def verify_commands(self, sha, gate, rows):
+            return [SimpleNamespace(command="x", exit=Exit(State.FAILED, 3, b"", stderr))]
+
+    monkeypatch.setattr(native, "NativeController", Controller)
+    assert verify_seed.check(str(tmp / "native.json"), str(project), commit) == 1
+    seen = capsys.readouterr()
+    assert seen.out.startswith("FAILED fast:") and "hunter2" not in seen.out + seen.err
+    assert "output withheld: it may hold a credential" in seen.err

@@ -121,9 +121,8 @@ def check(config_path, project, commit) -> int:
                     code = "" if item.exit.code is None else f" exit {item.exit.code}"
                     print(f"{'ok' if done else 'FAILED'} {gate}: {item.command} ({item.exit.state.value}{code})")
                     if not done:
-                        tail = " ".join(item.exit.stderr.decode("utf-8", "replace")[-300:].split())
-                        tail = "".join(c for c in tail if c.isprintable())
-                        print(f"  {item.exit.reason or tail}", file=sys.stderr)
+                        # the tail of stderr is scanned for a credential first, and withheld on a hit
+                        print(f"  {item.exit.reason or NativeController.output_tail(item.exit)}", file=sys.stderr)
     if not ran:
         raise Blocked("the resolved profile has no verify.fast or verify.dod command")
     return 1 if failed else 0

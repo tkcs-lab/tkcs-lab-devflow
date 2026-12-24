@@ -357,6 +357,16 @@ def test_preparation_message_scans_the_whole_output_before_it_cuts(stderr):
     assert message == "verification environment: prepare-env failed: output withheld: it may hold a credential"
 
 
+def test_preparation_message_scans_the_cut_text_too():
+    from tld.workers.native import NativeController
+    from tld.workers.process import Exit, State
+    joined = b"db_password:\nhunter2passX9"  # an assignment only once the lines are joined into one
+    assert "withheld" in NativeController._tail(Exit(State.FAILED, 1, b"", joined), "prepare-env")
+    long = b"a " + b"x" * 600 + b" tail words"  # the cut of 500 characters falls inside the run of x
+    message = NativeController._tail(Exit(State.FAILED, 1, b"", long), "prepare-env")
+    assert message.endswith("tail words") and "xxx" not in message  # the fragment of a word is dropped
+
+
 def test_preparation_message_keeps_a_plain_tail():
     from tld.workers.native import NativeController
     from tld.workers.process import Exit, State
