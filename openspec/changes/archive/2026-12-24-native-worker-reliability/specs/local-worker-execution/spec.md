@@ -73,7 +73,7 @@ The controller SHALL record discovery, modification activity and verified progre
 
 ### Requirement: Native phase budgets
 
-Time, request and token budgets SHALL be cumulative over every implementation attempt of a phase in one run, and a phase whose usage is exhausted or unknown SHALL stop for a human.
+Time, request and token budgets SHALL be cumulative over every implementation attempt of a phase in one run. In enforce mode with a phase budget, a phase whose usage is exhausted or unknown SHALL stop for a human.
 
 #### Scenario: Budget spans attempts
 
