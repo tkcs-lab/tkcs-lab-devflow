@@ -25,7 +25,8 @@ from conftest import ROOT
 from plan_contract_support import reseal
 from test_implement import FakeGitHub as LegacyGitHub, execution  # noqa: F401
 from test_plan import BRANCH, git, repo  # noqa: F401
-from test_plan_contract_controller import FakeGitHub, plan_file_args, v2_text
+from test_plan_contract_controller import FakeGitHub, execution_text, plan_file_args
+from test_plan_contract_controller import v2_text as plan_v2_text
 from test_worker import runner_fixture  # noqa: F401
 
 import implement
@@ -163,6 +164,22 @@ def interrupt_when_ready(ready, seconds=60):
     threading.Thread(target=go, daemon=True).start()
 
 
+CROSS_CUTTING = "\n### 3.1 Cross-cutting requirements\n\n- Touch only the approved files.\n"
+
+
+def native_base():
+    """The execution plan with the cross-cutting requirements subsection that a native brief needs."""
+    base = execution_text()
+    old = "Display the example first, with its description on the next line.\n"
+    assert base.count(old) == 1
+    return base.replace(old, old + CROSS_CUTTING)
+
+
+def v2_text(*args, **kwargs):
+    """The native fixtures' plan: the shared version 2 plan plus the cross-cutting subsection."""
+    return plan_v2_text(*args, **{"base": native_base(), **kwargs})
+
+
 class Native:
     def __init__(self, execution, repo, monkeypatch, tmp_path, request):
         args, self.ledger_file, self.sha = plan_file_args(execution, repo, monkeypatch, v2_text())
@@ -243,6 +260,16 @@ class Native:
 
     def no_ledger(self):
         assert not self.dir.exists()
+
+
+@pytest.fixture
+def cross_execution(monkeypatch, request):
+    """The manual-route `execution` fixture, its plan with the cross-cutting subsection a native brief needs. Ask for
+    it before `nat`: the fixture value is built once, here, with the patched plan."""
+    import test_implement
+    old = "Display the example first, with its description on the next line.\n"
+    monkeypatch.setattr(test_implement, "PLAN", test_implement.PLAN.replace(old, old + CROSS_CUTTING))
+    return request.getfixturevalue("execution")
 
 
 @pytest.fixture
@@ -455,8 +482,9 @@ def test_resume_refuses_a_different_scope_file(nat, tmp_path):
         nat.run(resume=True, scopes=scopes)
 
 
-def test_resume_refuses_scopes_that_differ_from_the_interrupted_run(nat, execution):
+def test_resume_refuses_scopes_that_differ_from_the_interrupted_run(cross_execution, nat):
     """A scope-file (manual route) approval: the scopes differ from the ones the run was interrupted with."""
+    execution = cross_execution
     args = execution[0]
     nat.args = SimpleNamespace(**{**vars(nat.args), "approval": args.approval, "scopes": args.scopes})
     nat.ident, nat.dir = args.approval, execution[1].parent
@@ -704,3 +732,40 @@ def test_claude_route_isolated():
                 text = path.read_text(errors="replace")
                 assert not [name for name in names if name in text], f"{path} mentions the native route"
     assert "--runtime" not in (ROOT / "playbooks" / "implement.md").read_text()
+
+
+# -- Scenarios: Incomplete contract, Unresolved or oversized brief ----------------------------------------------
+
+STEPS = '"1. Change hello.txt to start with the example."'
+REFUSALS = {
+    "missing-section": (lambda text: text.replace(STEPS, '"1. Change hello.txt as section 9.9 says."'),
+                        "the plan has no section 9.9"),
+    "no-cross-cutting": (lambda text: text.replace(CROSS_CUTTING, ""), r"exactly one subsection.*\(it has 0\)"),
+    "two-cross-cutting": (lambda text: text.replace(CROSS_CUTTING, CROSS_CUTTING +
+                                                    "\n### 3.2 More Cross-cutting requirements\n\nMore.\n"),
+                          r"exactly one subsection.*\(it has 2\)"),
+    "empty-cross-cutting": (lambda text: text.replace("- Touch only the approved files.\n", ""), "is empty"),
+    "missing-scenario": (lambda text: text.replace('acceptance: ["grep -q Example hello.txt exits 0"]',
+                                                   'acceptance: ["Scenario `Nope` passes as a test"]'),
+                         "no Scenario `Nope`"),
+    "oversized": (lambda text: text.replace(STEPS, '"1. Change hello.txt. ' + "x" * 43000 + '"'),
+                  "over the limit of 48000"),
+}
+
+
+@pytest.mark.parametrize("case", REFUSALS)
+def test_an_incomplete_or_oversized_brief_is_refused_before_any_ledger_ref_or_gate(case, execution, repo, monkeypatch,
+                                                                                    tmp_path, request):
+    change, match = REFUSALS[case]
+    original = v2_text
+    monkeypatch.setattr(sys.modules[__name__], "v2_text", lambda *a, **k: change(original(*a, **k)))
+    nat = Native(execution, repo, monkeypatch, tmp_path, request)
+    with pytest.raises(Blocked, match=match):
+        nat.run()
+    nat.no_ledger()  # no ledger: the approval is unused
+    assert nat.gates == [] and nat.github.branch == nat.github.start
+    assert not (tmp_path / "calls.jsonl").exists()
+    local = subprocess.run(["git", "-C", str(nat.project), "rev-parse", "--verify", "-q", f"refs/heads/{BRANCH}"])
+    assert local.returncode == 1
+    assert subprocess.run(["git", "-C", str(nat.project), "for-each-ref", "refs/heads/feature"],
+                          capture_output=True, text=True).stdout == ""

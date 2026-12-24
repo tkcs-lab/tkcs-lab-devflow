@@ -507,6 +507,21 @@ def test_a_failed_turn_that_settled_is_retried_exactly_once(joined):
     assert [row["reason"] for row in ledger["orphan_sessions"]] == ["failed"]  # the failed turn is still listed
 
 
+def test_every_attempt_of_a_phase_gets_the_stored_brief_and_never_the_plan_path(joined):
+    script(joined, "example-1", fail=True)
+    joined.declined()
+    prompts = {row["label"]: json.loads(row["argv"][-1].splitlines()[-1]) for row in joined.calls()
+               if row["label"].startswith("example")}
+    stored = (joined.dir / "briefs" / "example.md").read_bytes()
+    assert sorted(prompts) == ["example-1", "example-2"]
+    for label, data in prompts.items():
+        task = json.loads(data["task"])
+        assert task["brief"].encode() == stored and data["edit_paths"] == ["hello.txt"]
+        assert "docs/local-plan/plan.md" not in json.dumps(data) and "Follow the approved plan" not in data["task"]
+    assert json.loads(prompts["example-2"]["task"])["feedback"]["failure"]
+    assert "## Cross-cutting requirements\n\n- Touch only the approved files." in stored.decode()
+
+
 def test_a_failed_turn_that_never_settles_stops_the_run_with_no_second_turn(joined):
     script(joined, "example-1", fail=True)
     (joined.tmp / "unsettled-example-1").write_text("1")
