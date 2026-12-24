@@ -348,9 +348,7 @@ class Monitor:
             self._checkpoint("assess", unverified=not self._verified)
         if limits.inspect_requests is not None and totals["requests"] > limits.inspect_requests:
             self._checkpoint("inspect:requests")
-        if (limits.inspect_compactions is not None and self._compactions is not None
-                and self._compactions > limits.inspect_compactions):
-            self._checkpoint("inspect:compactions")
+        self._judge_compactions()
         for name, used, cap in (("phase_max_requests", totals["requests"], limits.phase_max_requests),
                                 ("phase_max_seconds", totals["seconds"], limits.phase_max_seconds),
                                 ("phase_max_output_tokens", totals["output_tokens"], limits.phase_max_output_tokens)):
@@ -364,6 +362,12 @@ class Monitor:
             self._fire("repeated_read", NO_PROGRESS)
         if limits.repeat_failures is not None and any(n > limits.repeat_failures for n in self._failures.values()):
             self._fire("repeated_failure", NO_PROGRESS)
+
+    def _judge_compactions(self, **extra: Any) -> None:
+        """The `inspect:compactions` checkpoint alone: both `_evaluate` and the turn-end judgment call it."""
+        limit = self.limits.inspect_compactions
+        if limit is not None and self._compactions is not None and self._compactions > limit:
+            self._checkpoint("inspect:compactions", **extra)
 
     def _checkpoint(self, name: str, **extra: Any) -> None:
         if name in self._checkpoint_keys:
@@ -380,10 +384,11 @@ class Monitor:
 
     def set_compactions(self, count: int | None) -> None:
         """At turn end: the compaction messages of this turn's export (`None` when no export was read: `unknown`).
-        Judges `inspect_compactions` on that count; a compaction error of the stream alone is not a count."""
+        Judges `inspect_compactions` on that count and nothing else: the turn has ended, so no other rule is evaluated
+        and no stop or would-stop is recorded. A compaction error of the stream alone is not a count."""
         if count is None or (isinstance(count, int) and not isinstance(count, bool) and count >= 0):
             self._compactions = count
-            self._evaluate()
+            self._judge_compactions(turn_ended=True)
 
     # ---- output ------------------------------------------------------------------------------------------------
 
