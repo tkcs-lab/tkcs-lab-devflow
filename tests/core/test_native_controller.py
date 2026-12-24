@@ -18,7 +18,7 @@ from tld.workers import native_config, opencode_run
 from tld.workers.local import Job, Kind, Role
 from tld.workers.native import NativeController
 from tld.workers.native_config import NativeConfig
-from tld.workers.process import State
+from tld.workers.process import Exit, State
 from tld.workers.repository import Blocked, Repository
 
 FIXTURE = ROOT / "tests" / "fixtures" / "opencode-native" / "run-events.jsonl"
@@ -276,6 +276,19 @@ def run_one(env, mode, job=None, **over):
     env.mode(mode)
     with env.make(**over) as controller:
         return controller.execute(job or env.job())
+
+
+@pytest.mark.parametrize("typed", ["rejected_capability", "capability_violation"])
+def test_a_cancel_after_containment_does_not_retype_the_outcome(env, monkeypatch, typed):
+    def work(self, run, job, at):
+        at.typed = typed
+        run.cancel.set()
+        return Exit(State.FAILED, reason="contained")
+
+    monkeypatch.setattr(NativeController, "_work", work)
+    with env.make() as controller:
+        result = controller.execute(env.job("p1-1"))
+    assert result.outcome == typed and result.exit.state == State.CANCELLED
 
 
 def test_native_invocation_in_linked_worktree(env):

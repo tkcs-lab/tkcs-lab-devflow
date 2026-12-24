@@ -673,7 +673,8 @@ class NativeController(Controller):
                 with run.lock:
                     if run.cancel.is_set():
                         outcome = replace(outcome, state=State.CANCELLED, reason="")
-                        at.typed = "cancelled"
+                        if at.typed not in ("rejected_capability", "capability_violation"):  # contained, not interrupted
+                            at.typed = "cancelled"
                 if not at.typed:
                     at.typed = "completed" if outcome.state == State.COMPLETED else "failed"
                 if at.started and not at.ended:
