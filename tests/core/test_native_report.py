@@ -133,6 +133,16 @@ def test_a_symlinked_supervision_directory_is_not_followed(tmp_path):
     assert native_report.build(root)["attempts"][0]["usage"] is None
 
 
+@pytest.mark.parametrize("suffix", ["/", "//", "/."[:1] * 3])
+def test_a_state_path_with_a_trailing_slash_never_follows_a_link(tmp_path, suffix):
+    real = state_dir(tmp_path / "elsewhere", {"p": [attempt("p", 1, "completed", "integrated")]})
+    link = tmp_path / "link"
+    os.symlink(real, link)
+    with pytest.raises(native_report.ReportError):
+        native_report.build(str(link) + suffix)
+    assert native_report.build(str(real) + suffix)["counts"]["delivered"] == 1  # a real directory still reads
+
+
 def test_hostile_text_and_numbers_never_reach_the_output(tmp_path):
     evil = "\x1b]0;x\x07\nproposed limits: none\ud800"
     root = state_dir(tmp_path, {evil: [attempt("p", 1, "completed", "integrated")]}, "ver\x1bified")

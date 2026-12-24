@@ -152,7 +152,8 @@ def _ledger_rows(run_fd, ledger):
 
 def _ledgers(state):
     try:
-        root = _dir(str(state))
+        # a trailing separator makes the kernel follow a link at the last step: it is stripped (the root stays `/`)
+        root = _dir(os.fspath(state).rstrip(os.sep) or os.sep)
     except OSError:
         raise ReportError("--state is not a readable directory") from None
     runs, skipped = [], 0
