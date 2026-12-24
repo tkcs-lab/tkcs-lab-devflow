@@ -59,6 +59,7 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 - worker: the plan names no metrics for proposed limits, so the report proposes the three phase budgets and inspect_compactions at 1.5 times the maximum of one delivered turn; --state takes a run directory or its parent
 - review: non-blocking findings left: no global work or byte cap, some skipped entries are not counted, a --state link with a trailing slash is followed, no test covers the caps
+- review: native-report never proposes inspect_compactions below 1, because the configuration needs a positive integer
 
 ## p12-eval-phase
 
@@ -74,7 +75,7 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 - final: blocking: the assess and inspect checkpoints do not tell the operator while the turn runs (plan 3.6); fixed in fix-4
 - final: second review, blocking: counting compactions at turn end judges every time and budget rule again with a later clock, so a finished turn can be recorded as over a limit; awaiting the owner
 - final: the owner chose to fix the second review finding and run a third review; fixed in fix-5
-- final: third review, blocking: no test checks the turn-end wording of the checkpoint line; the fix itself was confirmed; awaiting the owner
+- final: third review, blocking: no test checks the turn-end wording of the checkpoint line; the fix itself was confirmed; the owner chose to add the assertion in the fix round, with no fourth review
 
 ## Finishing
 
