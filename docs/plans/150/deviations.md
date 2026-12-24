@@ -69,7 +69,8 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## Final review
 
-- pending
+- final: blocking: successful compactions are never counted, so inspect_compactions cannot fire and the report can propose 0 (plan 3.6); fixed in fix-4
+- final: blocking: the assess and inspect checkpoints do not tell the operator while the turn runs (plan 3.6); fixed in fix-4
 
 ## Finishing
 
