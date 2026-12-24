@@ -82,3 +82,13 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 - scope: out of plan, on the owner's request: three flaky tests fixed on this branch, one with a product change in the board server (the report upload slot is freed before the reply)
 - review: fix round changes beyond the plan design: the capability stop is an allowlist of implementer tools, record mode budget figures stay per turn (documented), the ledger is pre-read bounded and without following links before the lock, pip and setuptools are pinned in the seed build
 - final: fix round: 34 fixed, 5 declined
+
+## Owner review correction round (fix-7)
+
+- review: the owner's independent review of e008305 asked for this round beyond the plan design: native runs need an administrator-provisioned `runner` and refuse to start without one (plan 150 runs verification as a plain child process)
+- review: role and review turns work in a `.snapshots` directory under worktree_root instead of the controller's temporary directory, and their exports are checked for capability violations too
+- worker: the runner is refused only inside the checkout, the state or worktree_root; its ownership and isolation are not checked and are a deployment acceptance item
+- worker: the server password reaches every OpenCode client, role turns included, and nothing else
+- worker: the seed build takes an optional trusted hash manifest; prepare-env does not repeat the hash check, and the npm cache and organization base are not hash-checked
+- review: left: a review snapshot is used by path after it is built by descriptor, and the controller's Git commands read the shared config; both are documented residual risks
+- worker: the kernel isolation test is skipped where unprivileged namespaces are unavailable
