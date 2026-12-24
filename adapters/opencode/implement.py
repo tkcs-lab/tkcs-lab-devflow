@@ -161,9 +161,16 @@ def load_scopes(paths):
     return json.loads(read_regular(paths["scopes"], local.MAX_CANDIDATE), object_pairs_hook=local.unique)
 
 
-def native_context(args, native_path, project, root, record, profile, confirm, phase_eval=False):
-    """Load the native config and refuse an unusable installation or profile before any ledger exists."""
+def native_config_first(native_path, project, root):
+    """The native config, with its runner checked: before the approval is read and before any ledger exists. Without
+    an administrator-provisioned runner no native run starts (no fallback, no variable replaces it)."""
     config = native_config.load(native_path, project=project, state=root)
+    native_config.checked_runner(config, project=project, state=root)
+    return config
+
+
+def native_context(args, config, project, root, record, profile, confirm, phase_eval=False):
+    """Refuse an unusable installation or profile before any ledger exists."""
     facts = native_preflight.check(config, project)
     given = external_paths(args, ("scopes", "openspec_package"), project, root)
     scopes = load_scopes(given)
@@ -207,6 +214,7 @@ def run(args, *, runtime_factory=OpenCode, remote_factory=GitHub, confirm=attend
     if native and not (args.resume_ci or args.resume_publication):
         if not args.title:
             raise Blocked("execution requires --native-config and --title")
+        config = native_config_first(native_path, project, root)
         record = approved()
         pre = record["binding"]
         fresh, profile = context(project, args.branch, pre["spec"], pre["sysml"])
@@ -222,7 +230,7 @@ def run(args, *, runtime_factory=OpenCode, remote_factory=GitHub, confirm=attend
                 raise Blocked("the execution ledger of this approval cannot be read") from None
             if not isinstance(early_ledger, dict) or early_ledger.get("phase_eval", False) != phase_eval:
                 raise Blocked("a resume must use the --phase-eval setting of the run it resumes")
-        config, facts, early = native_context(args, native_path, project, root, record, profile, confirm, phase_eval)
+        config, facts, early = native_context(args, config, project, root, record, profile, confirm, phase_eval)
     with Ledger.open(root, args.approval) as ledger:
         if ledger.data.get("phase_eval"):
             if args.resume_ci or args.resume_publication:

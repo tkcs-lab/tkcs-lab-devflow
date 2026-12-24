@@ -18,7 +18,7 @@ EXAMPLE = {
     "worktree_root": "/workspace/tld-worktrees", "assets_dir": "/home/coder/.config/opencode",
     "verify_path": "/opt/tkcs-python/bin:/usr/local/bin:/usr/bin:/bin",
     "deadline_seconds": 3600, "stall_seconds": 1800, "verify_seconds": 1800, "output_bytes": 16777216,
-    "max_parallel": 1, "dir_flag": False,
+    "max_parallel": 1, "dir_flag": False, "runner": "/usr/local/libexec/tld-worker-runner",
 }
 REV = "a" * 40
 
@@ -48,6 +48,7 @@ def test_native_config_loads(dirs):
     assert config.agents == {"implement": "tld-implementer", "review": "tld-code-reviewer"}
     assert config.worktree_root == native_config.Path("/workspace/tld-worktrees")
     assert (config.version, config.max_parallel, config.output_bytes, config.dir_flag) == (1, 1, 16777216, False)
+    assert config.runner == native_config.Path("/usr/local/libexec/tld-worker-runner")
     short = {k: v for k, v in EXAMPLE.items() if k not in ("output_bytes", "max_parallel", "dir_flag")}
     assert load(write(dirs[2] / "d.json", short), dirs).output_bytes == 16777216
 
@@ -71,6 +72,8 @@ def case(**changes):
     return data
 
 
+RUNNER_MSG = ("native config: runner must be an absolute path outside the checkout, the controller state and the "
+              "worktree root")
 PATH_MSG = "native config: {} must be an absolute path outside the checkout and the controller state"
 CASES = {
     "relative": (case(worktree_root="tree"), PATH_MSG.format("worktree_root")),
@@ -102,6 +105,12 @@ CASES = {
                              "native config: dir_flag is not supported by OpenCode 2.6.4 (it has no --dir)"),
     "verify_path": (case(verify_path="/bin:bin"), "native config: verify_path is missing or invalid"),
     "missing_level": (case(models={"fast": "bifrost/local-coder"}), "native config: models is missing or invalid"),
+    "no_runner": ({k: v for k, v in EXAMPLE.items() if k != "runner"}, "native config: runner is missing or invalid"),
+    "runner_null": (case(runner=None), RUNNER_MSG),
+    "runner_relative": (case(runner="bin/runner"), RUNNER_MSG),
+    "runner_in_project": (case(runner="@project/runner"), RUNNER_MSG),
+    "runner_in_state": (case(runner="@state/runner"), RUNNER_MSG),
+    "runner_in_worktree_root": (case(runner="/workspace/tld-worktrees/runner"), RUNNER_MSG),
 }
 
 

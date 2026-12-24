@@ -202,7 +202,8 @@ class Native:
                          opencode_version=VERSION, models={level: MODEL for level in ("fast", "standard", "strong")},
                          local_models=[MODEL], agents={"implement": "tld-implementer", "review": "tld-code-reviewer"},
                          worktree_root=str(self.wt), assets_dir=str(self.assets), verify_path="/usr/bin:/bin",
-                         deadline_seconds=120, stall_seconds=120, verify_seconds=120, max_parallel=1)
+                         deadline_seconds=120, stall_seconds=120, verify_seconds=120, max_parallel=1,
+                         runner=str(FIXTURES / "runner"))
         self.config_file = tmp_path / "native.json"
         self.write_config()
         self.args = SimpleNamespace(**{**vars(args), "runtime": "native", "native_config": self.config_file,
@@ -321,6 +322,24 @@ def test_main_native_resume_without_pull_request_reports_verified_run(monkeypatc
     assert out.out == "Run verified. Publish with --resume-publication.\n"
     assert out.err == ""
     assert (seen[0].runtime, seen[0].resume) == ("native", True)
+
+
+def test_native_without_a_runner_fails_closed_before_the_approval_and_the_ledger(nat, monkeypatch):
+    """Every verification and preparation command runs through the administrator-provisioned runner: a native run
+    without one is refused before the approval is read and before any ledger exists. No variable replaces it."""
+    used = []
+    real = implement.load_approved
+    monkeypatch.setattr(implement, "load_approved", lambda *a, **k: used.append(a) or real(*a, **k))
+    monkeypatch.setenv("TLD_NATIVE_RUNNER", str(FIXTURES / "runner"))
+    data = {key: value for key, value in nat.data.items() if key != "runner"}
+    nat.config_file.write_text(json.dumps(data))
+    with pytest.raises(Blocked, match="native config: runner is missing or invalid"):
+        nat.run()
+    nat.write_config(runner="relative/runner")
+    with pytest.raises(Blocked, match="native config: runner"):
+        nat.run()
+    assert used == []
+    nat.no_ledger()
 
 
 def test_native_refuses_legacy_options(nat):

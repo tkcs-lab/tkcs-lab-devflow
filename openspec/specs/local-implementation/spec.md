@@ -264,12 +264,17 @@ After a native turn failed because a compaction summary reached the output limit
 
 ### Requirement: Native reliability report
 
-The system SHALL report every native attempt as delivered, integrated but undelivered, contained, interrupted or failed, and SHALL propose supervision limits from delivered attempts only.
+The system SHALL report every native attempt as delivered, integrated but undelivered, contained, interrupted or failed, and SHALL propose supervision limits from delivered attempts only, counting an attempt's usage only from its own final supervision snapshot.
 
 #### Scenario: Contained is not delivered
 
 - **WHEN** an attempt was stopped by the controller
 - **THEN** the report SHALL class it as contained, also when a later attempt of the same phase was delivered
+
+#### Scenario: Stale usage evidence
+
+- **WHEN** an attempt's supervision snapshot has another version, run, attempt or session, or a stage other than the end of the turn
+- **THEN** its usage SHALL be unknown and SHALL NOT count toward a proposed limit
 
 ### Requirement: Native phase evaluation
 

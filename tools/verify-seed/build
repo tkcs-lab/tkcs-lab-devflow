@@ -1,19 +1,50 @@
 #!/bin/sh
-# Build the verification seed of plan 150, section 3.2: `build <dir>`. The only step of the seed that uses the network.
-# Layout of <dir>: bin/prepare-repo, bin/prepare-env, wheels/, cache/, base/. Prints the digest to pin as
-# `verify_seed_sha256`. Needs python3 with pip, `tld` (or $TLD) and npm on PATH, run from any directory.
-# Starts no background process.
+# Build the verification seed of plan 150, section 3.2: `build [--hashes <manifest>] <dir>`. The only step of the seed
+# that uses the network. Layout of <dir>: bin/prepare-repo, bin/prepare-env, wheels/, cache/, base/, PROVENANCE.
+# Prints the digest to pin as `verify_seed_sha256`. Needs python3 with pip, `tld` (or $TLD) and npm on PATH, run from
+# any directory. Starts no background process.
+#
+# --hashes names a trusted hash manifest the operator supplies: a pip requirements file in which every line pins one
+# package with `==` and its `--hash=sha256:` values, pip and setuptools included. pip then downloads in hash-checking
+# mode, every wheel of the seed must be in the manifest, and the requirements of tests/requirements.txt must resolve
+# from those wheels alone; any mismatch fails and prints no digest. Without --hashes the wheels are not hash-checked:
+# the build says so on stderr and in PROVENANCE, and the digest pin then proves only that the seed is unchanged since
+# this build, not that its packages are authentic. The npm (OpenSpec) cache and the organization base are never
+# hash-checked here.
 set -eu
 
-if [ $# -ne 1 ] || [ -z "$1" ]; then
-    echo "usage: build <dir>" >&2
+usage() {
+    echo "usage: build [--hashes <manifest>] <dir>" >&2
     exit 2
+}
+hashes=""
+if [ $# -ge 1 ] && [ "$1" = "--hashes" ]; then
+    [ $# -ge 2 ] && [ -n "$2" ] || usage
+    hashes=$2
+    shift 2
+fi
+if [ $# -ne 1 ] || [ -z "$1" ]; then
+    usage
 fi
 dir=$1
 here=$(cd "$(dirname "$0")" && pwd -P)
 root=$(cd "$here/../.." && pwd -P)
 tld=${TLD:-tld}
 
+if [ -n "$hashes" ]; then
+    if [ ! -f "$hashes" ] || [ -L "$hashes" ]; then
+        echo "build: the hash manifest $hashes is not a regular file" >&2
+        exit 1
+    fi
+    hashes=$(cd "$(dirname "$hashes")" && pwd -P)/$(basename "$hashes")
+    # pip, setuptools and every other line: one pinned package with at least one sha256 hash
+    for name in pip setuptools; do
+        if ! grep -Eiq "^[[:space:]]*$name==[^[:space:]]+[[:space:]].*--hash=sha256:[0-9a-f]{64}" "$hashes"; then
+            echo "build: the hash manifest has no pinned and hashed $name" >&2
+            exit 1
+        fi
+    done
+fi
 if [ -e "$dir" ] && { [ ! -d "$dir" ] || [ -n "$(ls -A "$dir")" ]; }; then
     echo "build: $dir exists and is not an empty directory" >&2
     exit 1
@@ -23,8 +54,35 @@ dir=$(cd "$dir" && pwd -P)
 mkdir "$dir/bin" "$dir/wheels" "$dir/cache" "$dir/base"
 
 # Every requirement with its dependencies, and the targets of `venv --upgrade-deps` (setuptools only before 3.12).
-# pip and setuptools are pinned like the requirements; wheel hashes are not checked yet.
-python3 -m pip download -q --only-binary=:all: -d "$dir/wheels" -r "$root/tests/requirements.txt" pip==26.3.1 setuptools==84.2.1
+if [ -n "$hashes" ]; then
+    # hash-checking mode: pip refuses any file whose hash the manifest does not list, dependencies included
+    python3 -m pip download -q --only-binary=:all: --require-hashes --no-deps -d "$dir/wheels" -r "$hashes"
+    # every requirement (and pip and setuptools) must resolve from the hash-checked wheels alone
+    check=$(mktemp -d)
+    trap 'rm -rf "$check"' EXIT
+    if ! python3 -m pip download -q --only-binary=:all: --no-index --find-links "$dir/wheels" -d "$check" \
+            -r "$root/tests/requirements.txt" pip setuptools; then
+        echo "build: tests/requirements.txt does not resolve from the wheels of the hash manifest" >&2
+        exit 1
+    fi
+    # and no wheel of the seed is outside the manifest
+    for wheel in "$dir"/wheels/*; do
+        sum=$(python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$wheel")
+        if ! grep -q -- "--hash=sha256:$sum" "$hashes"; then
+            echo "build: $(basename "$wheel") is not in the hash manifest" >&2
+            exit 1
+        fi
+    done
+    manifest=$(python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$hashes")
+    printf 'hash-checked: every wheel matched the operator hash manifest with sha256 %s\n' "$manifest" > "$dir/PROVENANCE"
+else
+    echo "build: no trusted hash manifest (--hashes): the wheels are not hash-checked, so the digest pin proves only" \
+         "that the seed is unchanged since this build, not that its packages are authentic" >&2
+    # pip and setuptools are pinned like the requirements
+    python3 -m pip download -q --only-binary=:all: -d "$dir/wheels" -r "$root/tests/requirements.txt" pip==26.3.1 setuptools==84.2.1
+    printf 'not hash-checked: built without a trusted hash manifest; the digest proves integrity since the build only\n' \
+        > "$dir/PROVENANCE"
+fi
 
 # The OpenSpec package is installed into the cache by the first validation; its executable links are not seed content.
 (cd "$root" && TLD_CACHE_DIR="$dir/cache" "$tld" ops spec validate)

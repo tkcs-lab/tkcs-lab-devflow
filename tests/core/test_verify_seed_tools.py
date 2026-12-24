@@ -321,10 +321,66 @@ def test_verify_seed_tools_build_makes_the_layout_with_stubs_and_prints_the_dige
     calls = log.read_text()
     assert "pip download" in calls and " pip==26.3.1 setuptools==84.2.1" in calls and "tests/requirements.txt" in calls
     assert "tld ops spec validate" in calls and "tld profile base fetch" in calls
+    # built without a trusted hash manifest: said on stderr and in the seed, never silently
+    assert "no trusted hash manifest" in done.stderr
+    assert (out / "PROVENANCE").read_text().startswith("not hash-checked")
     # a second build into a used directory is refused and changes nothing
     again = run([str(checkout / "tools" / "verify-seed" / "build"), str(out)], tmp, env, check=False)
     assert again.returncode == 1 and "not an empty directory" in again.stderr
     assert run([str(checkout / "tools" / "verify-seed" / "build")], tmp, env, check=False).returncode == 2
+
+
+def hashed_checkout(tmp, requirements):
+    checkout = tmp / "checkout"
+    shutil.copytree(TOOLS, checkout / "tools" / "verify-seed")
+    (checkout / "src").symlink_to(ROOT / "src")
+    (checkout / "tests").mkdir()
+    (checkout / "tests" / "requirements.txt").write_text(requirements)
+    run(["git", "init", "-q", "-b", "main"], checkout)
+    stubs = tmp / "stubs"
+    stubs.mkdir()
+    for name, text in (("tld", STUB_TLD), ("npm", STUB_NPM)):
+        (stubs / name).write_text(text)
+        (stubs / name).chmod(0o755)
+    index = tmp / "index"  # a local index: pip itself checks the hashes, offline
+    wheels = {name: tiny_wheel(index, name, version) for name, version in
+              (("alpha", "1.0"), ("pip", "26.3.1"), ("setuptools", "84.2.1"))}
+    env = {"PATH": f"{stubs}:{Path(PYTHON3).parent}:/usr/bin:/bin", "HOME": str(tmp), "STUB_LOG": str(tmp / "log"),
+           "PIP_NO_INDEX": "1", "PIP_FIND_LINKS": str(index), "PIP_DISABLE_PIP_VERSION_CHECK": "1"}
+    return checkout, wheels, env
+
+
+def manifest(path, wheels, **override):
+    lines = []
+    for name, wheel in wheels.items():
+        version = wheel.name.split("-")[1]
+        sha = override.get(name, hashlib.sha256(wheel.read_bytes()).hexdigest())
+        if sha is not None:
+            lines.append(f"{name}=={version} --hash=sha256:{sha}\n")
+    path.write_text("".join(lines))
+    return path
+
+
+@pytest.mark.skipif(subprocess.run([PYTHON3, "-m", "pip", "--version"], capture_output=True).returncode != 0,
+                    reason="python3 has no pip")
+def test_verify_seed_tools_build_with_a_trusted_hash_manifest_checks_every_wheel(tmp):
+    checkout, wheels, env = hashed_checkout(tmp, "alpha==1.0\n")
+    build = str(checkout / "tools" / "verify-seed" / "build")
+    trusted = manifest(tmp / "hashes.txt", wheels)
+    done = run([build, "--hashes", str(trusted), str(tmp / "out")], tmp, env)
+    assert sorted(p.name for p in (tmp / "out" / "wheels").iterdir()) == sorted(w.name for w in wheels.values())
+    provenance = (tmp / "out" / "PROVENANCE").read_text()
+    assert provenance.startswith("hash-checked") and hashlib.sha256(trusted.read_bytes()).hexdigest() in provenance
+    assert len(done.stdout.strip().splitlines()[-1]) == 64
+    # a wrong hash, a manifest without setuptools, and a requirement the manifest does not cover all fail closed
+    cases = [(manifest(tmp / "bad.txt", wheels, alpha="0" * 64), "alpha==1.0\n"),
+             (manifest(tmp / "short.txt", wheels, setuptools=None), "alpha==1.0\n"),
+             (trusted, "alpha==1.0\nbeta==2.0\n")]
+    for number, (given, requirements) in enumerate(cases):
+        (checkout / "tests" / "requirements.txt").write_text(requirements)
+        failed = run([build, "--hashes", str(given), str(tmp / f"out{number}")], tmp, env, check=False)
+        assert failed.returncode != 0, (number, failed.stdout, failed.stderr)
+        assert not any(len(line) == 64 for line in failed.stdout.split()), number
 
 
 # -- the check command --------------------------------------------------------------------------------------------
@@ -357,7 +413,8 @@ def test_verify_seed_tools_check_runs_two_commands_each_in_its_own_prepared_tree
               "agents": {"implement": "i", "review": "r"}, "worktree_root": str(tmp / "trees"),
               "assets_dir": str(tmp / "assets"), "verify_path": f"{Path(PYTHON3).parent}:/usr/bin:/bin",
               "deadline_seconds": 120, "stall_seconds": 120, "verify_seconds": 240,
-              "verify_seed": str(seed), "verify_seed_sha256": sha}
+              "verify_seed": str(seed), "verify_seed_sha256": sha,
+              "runner": str(ROOT / "tests" / "fixtures" / "opencode-native" / "runner")}
     config_path = tmp / "native.json"
     config_path.write_text(json.dumps(config))
     env = hostile_env(tmp, PYTHONPATH=str(ROOT / "src"))
@@ -397,7 +454,8 @@ def test_verify_seed_check_withholds_a_credential_in_the_stderr_of_a_failed_comm
               "agents": {"implement": "i", "review": "r"}, "worktree_root": str(tmp / "trees"),
               "assets_dir": str(tmp / "assets"), "verify_path": f"{Path(PYTHON3).parent}:/usr/bin:/bin",
               "deadline_seconds": 120, "stall_seconds": 120, "verify_seconds": 240,
-              "verify_seed": str(seed), "verify_seed_sha256": sha}
+              "verify_seed": str(seed), "verify_seed_sha256": sha,
+              "runner": str(ROOT / "tests" / "fixtures" / "opencode-native" / "runner")}
     (tmp / "native.json").write_text(json.dumps(config))
     from types import SimpleNamespace
 

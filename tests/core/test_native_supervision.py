@@ -126,7 +126,8 @@ def env(tmp_path):
                 agents={"implement": "tld-implementer", "review": "tld-code-reviewer"},
                 worktree_root=tmp_path / "trees", assets_dir=tmp_path / "assets",
                 verify_path="/usr/local/bin:/usr/bin:/bin", deadline_seconds=30, stall_seconds=30,
-                verify_seconds=30, output_bytes=16 * 1024 * 1024, max_parallel=1, dir_flag=False)
+                verify_seconds=30, output_bytes=16 * 1024 * 1024, max_parallel=1, dir_flag=False,
+                runner=ROOT / "tests" / "fixtures" / "opencode-native" / "runner")
     repo = Repository(project, {})
     counter = iter(range(1, 100))
     ns = SimpleNamespace(tmp=tmp_path, project=project, base=base, state=state, repo=repo, data=data)
@@ -646,9 +647,11 @@ def test_a_violation_is_kept_when_the_turn_is_cancelled_and_a_resume_refuses_it(
     from tld.implementation.controller import Implementation
     from tld.workers.process import Exit, State
     at = SimpleNamespace(monitor=None, stop="native session: the turn completed a forbidden action (x; unknown session)",
-                         provisional=True, session="ses_a", typed="")
+                         provisional="native session: the turn completed a forbidden action (x; unknown session)",
+                         session="ses_a", typed="")
     kept = NativeController._violation(NativeController.__new__(NativeController), at, Exit(State.CANCELLED), True)
-    assert kept.state == State.CANCELLED and at.stop and at.typed == ""
+    # was `at.typed == ""`: a violation is contained whatever else ended the turn (fix round 7); the exit stays cancelled
+    assert kept.state == State.CANCELLED and at.stop and at.typed == "capability_violation"
     # the journal row written at detection is enough for a resume to refuse
     journal = env.state / "native-journal.jsonl"
     native_config.append(journal, {"v": 1, "ts": 1, "event": "supervision", "run": "run1", "task": "p1-1",

@@ -12,9 +12,17 @@ entry of the released version at the top of the GitHub release, above the list o
 ### Changed
 
 - Every native run now builds a phase brief that needs one `Cross-cutting requirements` subsection in the plan, checks the answering model against `local_models`, stops for a human on a forbidden completed tool call, and starts no new attempt for a phase until the earlier session is shown finished (otherwise a stop for a human; `no_progress`, `limit_exceeded`, `capability_violation` and `compaction_failed` then become outcome `unsettled`, the other outcomes keep their name). The run guide and the architecture document describe the new behavior.
+- The native configuration now requires `runner`, the administrator-provisioned runner: every verification command, the baseline run, `verify_seed check` and every seed preparation (a worktree's included) run through it in `worker-verify` mode, never as a plain child of the controller, and a native run without a usable runner is refused before the approval is read and before any ledger exists. Its isolation is a deployment acceptance blocker in the run guide.
+- Native role and review turns work in a snapshot under `<worktree_root>/.snapshots`, which the separately contained OpenCode server can read; a snapshot changed during the turn fails it, and it is removed afterwards.
+- `OPENCODE_PASSWORD` is forwarded to the native `opencode run` and `session export` clients only, never to verification or preparation commands.
+- A native proposal or report needs the same terminal server evidence as settlement (this session and directory, a last `idle` message with a terminal outcome, idle time not before busy time) plus outcome `succeeded`.
+- The native capability check fails closed where evidence cannot be read: a completed tool without a name, an unparsable event showing a completed tool outside the allowlist, and an export it cannot check end the turn `capability_violation`; a violation found in a later export is kept, a foreign model joins the violation text instead of replacing it, and a cancel no longer retypes a violation or rejection as `cancelled`.
+- `tld ops native-report` counts an attempt's usage only from its own final supervision snapshot (version, run, attempt and session, stage `end`); other snapshots are unknown.
+- `tools/verify-seed/build --hashes <manifest>` downloads the seed wheels in pip's hash-checking mode against an operator-supplied manifest (pip and setuptools included) and fails closed on a mismatch; the seed's `PROVENANCE` says whether it was hash-checked.
 
 ### Fixed
 
+- The native checkpoint line on stderr is written by its own thread, so a stderr consumer that stops reading no longer blocks a turn, a cancel or shutdown.
 - The board server frees its report upload slot before it writes the reply, so an immediate next upload is no longer refused as busy.
 
 ## [2.2.0] - 2026-12-22
