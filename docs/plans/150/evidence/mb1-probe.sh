@@ -1,16 +1,16 @@
 #!/bin/sh
 # mb1 probe (plan 150, section 3.10). Run INSIDE the OpenCode container as coder.
 # Starts its own server on a free port with a private HOME and a copy of the config,
-# works in a throwaway repository, writes evidence to /home/coder/mb1-evidence.
+# works in a throwaway repository, writes evidence to $HOME/mb1-evidence.
 set -u
-OC=$(command -v opencode || echo /home/coder/.opencode/bin/opencode)
-PY=/opt/tkcs-python/bin/python3
-CFG=/home/coder/.config/opencode
+OC=$(command -v opencode || echo $HOME/.opencode/bin/opencode)
+PY="${PY:-<python>}"  # a python3 interpreter
+CFG=$HOME/.config/opencode
 MODEL=bifrost/local-coder
 # A free port: never assume one is unused.
 PORT=$("$PY" -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])') || exit 1
 URL=http://127.0.0.1:$PORT
-EV=/home/coder/mb1-evidence
+EV=$HOME/mb1-evidence
 
 [ "$("$OC" --version | grep -c '2\.6\.4')" = 1 ] || { echo "STOP: not OpenCode 2.6.4"; exit 1; }
 "$OC" serve --help > /tmp/mb1-serve-help.txt 2>&1 || { echo "STOP: 'opencode serve' is not available"; cat /tmp/mb1-serve-help.txt; exit 1; }
@@ -55,7 +55,7 @@ data.setdefault("compaction", {})["keep"] = {"tokens": 2000}
 data["compaction"].pop("buffer", None)
 json.dump(data, open(path, "w"), indent=1)
 EOF
-[ -f /home/coder/.local/share/opencode/auth.json ] && cp /home/coder/.local/share/opencode/auth.json "$P/xdg/data/opencode/"
+[ -f $HOME/.local/share/opencode/auth.json ] && cp $HOME/.local/share/opencode/auth.json "$P/xdg/data/opencode/"
 
 # Throwaway repository with a linked worktree.
 git init -q "$P/main"
@@ -198,6 +198,6 @@ for path in glob.glob(ev + "/*"):
     text = re.sub(r"(?i)(bearer |sk-)[A-Za-z0-9._-]{8,}", r"\1<removed>", text)
     open(path, "w").write(text)
 EOF
-tar -czf /home/coder/mb1-evidence.tar.gz -C /home/coder mb1-evidence
+tar -czf $HOME/mb1-evidence.tar.gz -C $HOME mb1-evidence
 cat "$EV/README.md"
-echo "DONE: /home/coder/mb1-evidence.tar.gz"
+echo "DONE: $HOME/mb1-evidence.tar.gz"
