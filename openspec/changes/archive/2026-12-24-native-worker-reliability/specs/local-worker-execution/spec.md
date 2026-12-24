@@ -21,7 +21,7 @@ When the native configuration names a verification seed, the controller SHALL gi
 
 ### Requirement: Native model identity
 
-The controller SHALL check, for every native turn whose session can be exported, that each model that answered is a configured local model.
+The controller SHALL check, for every native turn whose session can be exported, that each model that answered, a completed compaction message included, is a configured local model.
 
 #### Scenario: Foreign model
 
@@ -30,7 +30,7 @@ The controller SHALL check, for every native turn whose session can be exported,
 
 ### Requirement: Native capability stop
 
-The controller SHALL stop a native implementation turn that completed a forbidden tool or a write with an edit tool outside its worktree, and SHALL NOT stop a turn for a denied call or for an event it does not recognise.
+The controller SHALL stop a native implementation turn that completed a forbidden tool or a write with an edit tool (edit, write, patch, apply_patch or multiedit) outside its worktree, and SHALL NOT stop a turn for a denied call or for an event it does not recognise.
 
 #### Scenario: Forbidden completed action
 

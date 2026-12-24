@@ -6,7 +6,7 @@ Plans (`<n>/plan.md`) and `deviations.md` are kept history, transient and not li
 ## Architecture
 
 - [architecture/opencode.md](architecture/opencode.md) - the OpenCode Plan and Build contract, guard events, compatibility matrix and handover.
-- [architecture/opencode-native.md](architecture/opencode-native.md) - the proposed native OpenCode architecture: one controller, a runtime seam, linked worktrees, correction and review binding; read when changing the OpenCode adapter or the implementation controller.
+- [architecture/opencode-native.md](architecture/opencode-native.md) - the proposed native OpenCode architecture: one controller, a runtime seam, linked worktrees, correction and review binding; section 10 describes the native reliability and supervision as built (seed, brief, budgets, settlement, recovery, evaluation mode); read when changing the OpenCode adapter, the native worker or the implementation controller.
 - [architecture/opencode-native-delivery.md](architecture/opencode-native-delivery.md) - the proposed plan contract, installation, telemetry, Board integration, ordered work packages and owner decisions for native OpenCode; read when planning R4.1 to R4.5.
 - [architecture/design.md](architecture/design.md) - the design: core and adapter, the concepts (profile and its resolver and base, playbooks, runtime actions, roles, stacks, plans, guard, ops, board), rejected alternatives, history; read before changing the architecture.
 - [architecture/hooks.md](architecture/hooks.md) - the guardrail hooks, their configuration and the commands' compatibility; read when changing a hook.
@@ -23,7 +23,7 @@ Plans (`<n>/plan.md`) and `deviations.md` are kept history, transient and not li
 
 - [guides/opencode.md](guides/opencode.md) - install and verify the OpenCode foundation and run attended full planning with a local Bifrost route.
 - [guides/opencode-native-install.md](guides/opencode-native-install.md) - install, check, upgrade, roll back and remove the native tld assets in a Docker OpenCode deployment.
-- [guides/opencode-native-run.md](guides/opencode-native-run.md) - run an approved plan natively on the persistent OpenCode server (`--runtime native`): the synchronization gate, configuration, resume, evidence, orphan sessions, residual risks and probe packs A and B; read when running, resuming or accepting a native run.
+- [guides/opencode-native-run.md](guides/opencode-native-run.md) - run an approved plan natively on the persistent OpenCode server (`--runtime native`): the synchronization gate, configuration, verification seed, phase brief, supervision and budgets, settlement, the report, evaluation mode and D5, the deployment checklist, resume, evidence, orphan sessions, residual risks and probe packs A and B; read when running, resuming or accepting a native run.
 - [guides/opencode-quick.md](guides/opencode-quick.md) - run attended local quick with the trusted controller, sandbox contract and disposable-repository checks.
 - [guides/opencode-workers.md](guides/opencode-workers.md) - run bounded local workers, roles and verification with the pinned runtime and an administrator-provisioned sandbox.
 - [guides/opencode-implement.md](guides/opencode-implement.md) - execute an approved plan locally, inspect the ledger and recover publication or CI.

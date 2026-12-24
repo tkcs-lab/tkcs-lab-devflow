@@ -35,7 +35,7 @@ After a native turn failed because a compaction summary reached the output limit
 
 #### Scenario: Salvage passes every check
 
-- **WHEN** the earlier changes break a scope, Git or shared-state invariant
+- **WHEN** the earlier changes break a scope, Git or shared-state invariant, a shared ref changed, or the model identity is not verified
 - **THEN** nothing SHALL be seeded and the run SHALL stop for a human
 
 ### Requirement: Native reliability report

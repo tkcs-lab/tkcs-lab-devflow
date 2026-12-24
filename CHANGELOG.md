@@ -5,6 +5,18 @@ entry of the released version at the top of the GitHub release, above the list o
 
 ## [Unreleased]
 
+### Added
+
+- Native OpenCode runs get deterministic reliability and supervision (issue 150): an optional digest-pinned offline verification seed (`verify_seed`, `verify_seed_sha256`, `tools/verify-seed/`, `python -m tld.workers.verify_seed check`), a self-contained stored phase brief, a local model identity check and a stop for forbidden completed actions, progress records in `<state>/supervision/` with optional enforcement and cumulative phase budgets (`supervision`), one seeded retry after a compaction output-limit failure, `implement.py --runtime native --phase-eval` for a single phase that is never published, and `tld ops native-report`, which separates delivery from containment.
+
+### Changed
+
+- Every native run now builds a phase brief that needs one `Cross-cutting requirements` subsection in the plan, checks the answering model against `local_models`, stops for a human on a forbidden completed tool call, and starts no new attempt for a phase until the earlier session is shown finished (otherwise outcome `unsettled`, a stop for a human). The run guide and the architecture document describe the new behavior.
+
+### Fixed
+
+- The board server frees its report upload slot before it writes the reply, so an immediate next upload is no longer refused as busy.
+
 ## [2.2.0] - 2026-12-22
 
 ### Fixed
