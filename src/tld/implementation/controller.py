@@ -954,6 +954,8 @@ class Implementation:
                 if (not retry or index + 1 == ATTEMPTS or attempt.get("integration") or
                         isinstance(error, NeedsHuman) or not phase.edits):
                     raise
+                if self.phase_eval and len(self.ledger.data["phases"][phase.id]["attempts"]) >= EVAL_ATTEMPTS:
+                    raise  # the attempts are used up (a resume counts): the run reason is the error that ended the last one
                 feedback = {"failure": reason[:2000],
                             "failed_checks": [row for row in attempt.get("verification", [])
                                               if row["exit"]["state"] != State.COMPLETED][:3],

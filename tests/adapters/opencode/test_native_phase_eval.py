@@ -265,6 +265,19 @@ def test_a_third_attempt_is_refused_also_for_a_resume(evaluation, monkeypatch):
     untouched(evaluation)
 
 
+def test_a_failed_second_attempt_after_a_resume_keeps_its_own_reason(evaluation, monkeypatch):
+    interrupted_turn(evaluation, "example-1", monkeypatch)
+    monkeypatch.setattr(NativeController, "_settle_sleep", staticmethod(evaluation.sleep))
+    script(evaluation, "example-2", fail=True)  # the resume's attempt fails and settles: the attempts are used up
+    with pytest.raises(Blocked) as stopped:
+        evaluation.run(resume=True, phase_eval=True)
+    assert "allows 2 attempts" not in str(stopped.value)
+    ledger = evaluation.ledger()
+    assert ledger["state"] == "blocked" and "allows 2 attempts" not in ledger["reason"]
+    assert ledger["reason"] == ledger["phases"]["example"]["attempts"][-1]["failure"]
+    untouched(evaluation)
+
+
 def test_the_controller_itself_stops_a_third_attempt(evaluation):
     """`_start` is the one place an attempt begins: it refuses past two, whatever led there."""
     from tld.implementation.controller import Implementation
