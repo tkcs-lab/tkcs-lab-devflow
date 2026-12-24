@@ -209,7 +209,8 @@ class NativeController(Controller):
 
     def _announce(self, job, at, row):
         """A checkpoint fired: write its `supervision` event at once and tell the operator on stderr, one line with
-        counts only. It never stops the turn and never repeats at turn end. A checkpoint judged at turn end (compactions) says so."""
+        counts only. It never stops the turn and never repeats at turn end. A checkpoint judged at turn end (compactions)
+        says so."""
         name = row["name"]
         key = _checkpoint_key(row)
         if key in at.announced:
