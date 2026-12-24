@@ -257,7 +257,7 @@ After a native turn failed because a compaction summary reached the output limit
 - **WHEN** the seeded retry also fails
 - **THEN** the run SHALL stop without a further automatic attempt
 
-#### Scenario: Salvage passes every check
+#### Scenario: Salvage fails a check
 
 - **WHEN** the earlier changes break a scope, Git or shared-state invariant, a shared ref changed, or the model identity is not verified
 - **THEN** nothing SHALL be seeded and the run SHALL stop for a human

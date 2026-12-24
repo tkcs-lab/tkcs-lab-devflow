@@ -674,7 +674,7 @@ def test_a_budget_used_by_earlier_attempts_limits_the_next_attempt_also_after_a_
     assert [a["number"] for a in ledger["phases"]["example"]["attempts"]] == [1, 2, 3]
 
 
-# -- Scenarios: Recovery succeeds, Recovery fails, Salvage passes every check --------------------------------------
+# -- Scenarios: Recovery succeeds, Recovery fails, Salvage fails a check --------------------------------------
 # These runs use no verification seed (it only makes every fresh tree install its requirements) and a first phase that
 # may edit two files, so that an attempt and its seeded retry can each write one.
 
