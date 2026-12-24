@@ -489,6 +489,12 @@ def test_a_checkpoint_line_is_one_write_under_the_controller_lock(env, monkeypat
     assert lines[0].count("\n") == 1
 
 
+def test_one_helper_names_a_checkpoint():
+    assert native._checkpoint_key({"name": "inspect", "reason": "compactions"}) == "inspect:compactions"
+    assert native._checkpoint_key({"name": "assess"}) == "assess"
+    assert native._checkpoint_key({"name": "assess", "reason": ""}) == "assess"
+
+
 def test_compactions_of_the_export_are_counted_at_turn_end_and_fire_the_checkpoint(env, capsys):
     (env.tmp / "compactions").write_text("2")
     env.script([shell("true")])

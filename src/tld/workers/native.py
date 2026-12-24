@@ -41,6 +41,11 @@ SNAPSHOT_SECONDS = 30  # the monitor writes its evidence at turn start, this oft
 DIGEST_BYTES = 8 * 1024 * 1024  # a larger edit-path file is digested by size and time only
 
 
+def _checkpoint_key(row):
+    """The one name of a checkpoint row: `name:reason` when it has a reason, else `name`."""
+    return f"{row['name']}:{row['reason']}" if row.get("reason") else row["name"]
+
+
 def _linked_parent(cwd, relative):
     here = str(cwd)
     for part in Path(relative).parts[:-1]:
@@ -206,7 +211,7 @@ class NativeController(Controller):
         """A checkpoint fired: write its `supervision` event at once and tell the operator on stderr, one line with
         counts only. It never stops the turn and never repeats at turn end. A checkpoint judged at turn end (compactions) says so."""
         name = row["name"]
-        key = f"{name}:{row['reason']}" if row.get("reason") else name
+        key = _checkpoint_key(row)
         if key in at.announced:
             return
         try:
@@ -310,7 +315,7 @@ class NativeController(Controller):
             return
         fired = [("rule", row["rule"]) for row in report["fired"] if not (at.logged and row["rule"] == "capability")]
         fired += [("checkpoint", row["name"]) for row in report["checkpoints"]
-                  if (f"{row['name']}:{row['reason']}" if row.get("reason") else row["name"]) not in at.announced]
+                  if _checkpoint_key(row) not in at.announced]
         if at.watch_errors or at.snapshot_failed:
             fired.append(("observer", "observer_failed"))
         for kind, name in fired:
