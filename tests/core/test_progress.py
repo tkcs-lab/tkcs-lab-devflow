@@ -362,6 +362,20 @@ def test_forbidden_tool_completed_stops_in_both_modes(tmp_path, name):
         assert m.report()["violation"]["tool"] == name
 
 
+@pytest.mark.parametrize("name", ["mcp_search_query", "fetch", "lsp"])
+def test_a_completed_tool_outside_the_implementers_tools_stops_in_both_modes(tmp_path, name):
+    for mode in ("record", "enforce"):
+        m, _ = make(tmp_path, mode=mode)
+        assert m.feed(tool(name)) == "capability_violation"
+        assert m.report()["violation"]["tool"] == name
+
+
+def test_the_implementers_own_tools_do_not_stop_the_turn(tmp_path):
+    m, _ = make(tmp_path)
+    assert m.feed(tool("read", filePath="a.py") + tool("glob") + tool("grep") + tool("todowrite")
+                  + shell("true")) == ""
+
+
 def test_malformed_event_then_forbidden_tool_still_stops(tmp_path):
     m, _ = make(tmp_path)
     assert m.feed(b"{not json\n[1, 2]\n" + b'{"type":"tool_use","part":{"tool":"shell"}}\n'

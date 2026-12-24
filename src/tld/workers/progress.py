@@ -24,6 +24,8 @@ FORBIDDEN_TOOLS = frozenset({"webfetch", "websearch", "subagent", "task"})
 WRITE_TOOLS = frozenset({"edit", "write", "patch", "apply_patch", "multiedit"})
 READ_TOOLS = frozenset({"read", "glob", "grep"})
 SHELL_TOOLS = frozenset({"shell", "bash"})
+# The implementer's tools: a completed tool outside this set (an MCP or other network tool included) is a violation.
+ALLOWED_TOOLS = WRITE_TOOLS | READ_TOOLS | SHELL_TOOLS | frozenset({"list", "todowrite", "todoread", "skill"})
 PATH_FIELDS = ("filePath", "file_path", "path")
 PENDING = frozenset({"pending", "running", "completed"})
 MAX_BUFFER = 16 * 1024 * 1024
@@ -245,6 +247,8 @@ class Monitor:
     def _capability(self, tool: str, state: dict) -> None:
         if tool in FORBIDDEN_TOOLS:
             self._violation = {"tool": tool, "why": "forbidden tool completed"}
+        elif tool not in ALLOWED_TOOLS:
+            self._violation = {"tool": tool[:100], "why": "tool outside the implementer's tools completed"}
         elif tool in WRITE_TOOLS:
             input_ = _dict(state.get("input"))
             paths = [v for f in PATH_FIELDS if isinstance(v := input_.get(f), str) and v]
