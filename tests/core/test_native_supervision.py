@@ -44,6 +44,9 @@ if sys.argv[1] == "session":
             export["messages"].insert(1, {"type": "compaction", "id": "msg_c%d" % n, "status": "completed", "reason": "auto"})
     if os.path.exists(os.path.join(HERE, "foreign")):  # a middle assistant message answered by another model
         export["messages"][1]["model"] = {"id": "big", "providerID": "cloud", "variant": "default"}
+    if os.path.exists(os.path.join(HERE, "exportforbidden")):  # a completed tool part the stdout never showed
+        export["messages"][1].setdefault("content", []).append({"type": "tool", "id": "call_x", "name": open(
+            os.path.join(HERE, "exportforbidden")).read(), "state": {"status": "completed", "input": {}}})
     json.dump(export, sys.stdout)
     sys.exit(0)
 script = json.load(open(os.path.join(HERE, "script.json")))
@@ -181,6 +184,16 @@ def test_forbidden_completed_action_in_one_write_before_exit_0(env, newline, sup
     assert snapshot["would_stop"] and snapshot["rule"] == "capability"
     events = [(row["event"], row.get("outcome")) for row in env.journal()]
     assert ("turn.end", "capability_violation") in events and events.count(("supervision", "capability")) == 1
+
+
+@pytest.mark.parametrize("name", ["webfetch", "mcp_lookup"])
+def test_forbidden_completed_tool_only_in_the_export_still_stops(env, name):
+    """The stdout never showed the tool (a rule stop or a kill cut it): the export of the turn still does."""
+    (env.tmp / "exportforbidden").write_text(name)
+    env.script()
+    result = env.run()
+    violation(result)
+    assert f"{name}:" in result.stop
 
 
 @pytest.mark.parametrize("newline", [True, False])

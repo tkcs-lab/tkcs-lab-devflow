@@ -261,6 +261,14 @@ class Monitor:
         if self._violation is not None:
             self._fire("capability", CAPABILITY_VIOLATION, always=True)
 
+    def adopt_violation(self, found: dict) -> bool:
+        """Take a violation seen outside the event stream (the export of the session); `False` when one is known."""
+        if self._violation is not None:
+            return False
+        self._violation = dict(found)
+        self._fire("capability", CAPABILITY_VIOLATION, always=True)
+        return True
+
     def _inside(self, raw: str) -> bool:
         """Fail closed: a path that cannot be resolved, `~` and `file:` forms, and a path that is outside either
         with `..` resolved lexically or through symlinks first are all outside."""
@@ -428,3 +436,23 @@ class Monitor:
                 "context": context, "oversized_reads": list(self._oversized), "denied": list(self._denied),
                 "violation": self._violation, "would_stop": bool(self._fired), "rule": first.get("rule", ""),
                 "fired": list(self._fired), "stop": self._stop, "stop_rule": self._rule}
+
+
+def export_violation(data: Any, cwd: str | Path) -> dict | None:
+    """The first completed tool part of an exported session that the capability check refuses, or `None`.
+
+    It applies the rules of the event stream (`Monitor._capability`) to the tool parts of the assistant messages, so a
+    turn whose stdout was cut after a stop or a kill is judged by what the server recorded."""
+    messages = data.get("messages") if isinstance(data, dict) else None
+    probe = Monitor(Limits(), cwd=cwd, clock=lambda: 0.0)
+    for message in messages if isinstance(messages, list) else ():
+        content = message.get("content") if isinstance(message, dict) and message.get("type") == "assistant" else None
+        for part in content if isinstance(content, list) else ():
+            if not isinstance(part, dict) or part.get("type") != "tool":
+                continue
+            name, state = part.get("name"), _dict(part.get("state"))
+            if isinstance(name, str) and state.get("status") == "completed":
+                probe._capability(name.lower(), state)
+                if probe._violation is not None:
+                    return dict(probe._violation)
+    return None

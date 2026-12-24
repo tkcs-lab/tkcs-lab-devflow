@@ -474,12 +474,15 @@ class NativeController(Controller):
                 f"{found.get('why', 'capability violation')}; {at.session or 'unknown session'}); "
                 "the server may still be running the turn")
 
-    def _violation(self, at, outcome, cancelled=False):
-        """A completed forbidden tool or a write outside the worktree always stops for a human, in every mode."""
+    def _violation_stop(self, at):
         if not at.stop or at.provisional:
             at.stop, at.provisional = self._violation_text(at), False
         elif "forbidden action" not in at.stop:  # another stop (a foreign model) stays and is joined, never replaced
             at.stop = f"{at.stop}; {self._violation_text(at)}"
+
+    def _violation(self, at, outcome, cancelled=False):
+        """A completed forbidden tool or a write outside the worktree always stops for a human, in every mode."""
+        self._violation_stop(at)
         if cancelled:  # the stop stays; the outcome of a cancelled turn is still `cancelled`
             return outcome
         at.typed = progress.CAPABILITY_VIOLATION
@@ -507,6 +510,8 @@ class NativeController(Controller):
         if not opencode_run.this_turn(data, at.session, cwd):
             return None
         at.data = data
+        if self._export_violation(job, at, data, cwd):
+            at.watch_stop = progress.CAPABILITY_VIOLATION  # the stdout of a stopped or killed turn is never read to its end
         foreign = opencode_run.foreign_models(data, self.config.local_models)
         if not foreign:
             # an export that shows no assistant message proves nothing: it is never `verified`
@@ -521,6 +526,27 @@ class NativeController(Controller):
         except Blocked:
             pass
         return None
+
+    def _export_violation(self, job, at, data, cwd):
+        """Run the capability check over the tool parts of an export of this turn. `True` when it newly found a
+        violation: it is journalled at once, like one seen in the stream."""
+        if at.monitor is None:
+            return False
+        try:
+            found = progress.export_violation(data, cwd)
+            if found is None or not at.monitor.adopt_violation(found):
+                return False
+        except Exception as error:
+            if len(at.watch_errors) < 5:
+                at.watch_errors.append(f"{type(error).__name__}: {str(error)[:200]}")
+            return False
+        self._violation_stop(at)
+        try:
+            self._log(job, "supervision", session=at.session, phase="rule", outcome="capability")
+            at.logged = True
+        except Blocked:
+            pass
+        return True
 
     def _proposal(self, job, at, path, state_before, refs_before, *, salvage=False):
         """The checks of a completed turn. With `salvage` (a turn that ended `compaction_failed`) the evidence goes to
@@ -609,6 +635,8 @@ class NativeController(Controller):
                 data = None
             if data is not None and opencode_run.this_turn(data, at.session, at.path):
                 self._foreign(at, data, job)  # a later export may show what the first one lacked
+                if self._export_violation(job, at, data, at.path) and at.typed != "cancelled":
+                    at.typed = progress.CAPABILITY_VIOLATION
             if data is not None and opencode_run.settled(data, at.session, at.path):
                 return True
             if run.cancel.is_set() or self._settle_clock() - start >= SETTLE_SECONDS:
