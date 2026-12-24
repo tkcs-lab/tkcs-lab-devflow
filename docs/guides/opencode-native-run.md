@@ -313,8 +313,8 @@ Output is `<id> TAB <title> TAB <date>`. Check with `session export <id> --serve
 
 | Failure | Handling |
 |---|---|
-| worker failure or non-zero exit | outcome `failed`, no proposal, worktree and session kept, one retry within the budget; listed as possibly active (the client died, the server turn is unknown) |
-| timeout or stall | process group killed, outcome `timed_out` or `stalled` |
+| worker failure or non-zero exit | outcome `failed`, no proposal, worktree and session kept, one retry within the budget, only when the session is shown finished, otherwise a stop for a human; listed as possibly active (the client died, the server turn is unknown) |
+| timeout or stall | process group killed, outcome `timed_out` or `stalled`; the one retry follows only when the session is shown finished, otherwise a stop for a human |
 | output cap | client killed, outcome `output_limit`, no proposal |
 | cancellation, timeout, stall, output cap, incomplete or unconfirmed turn | session, worktree and outcome listed in `orphan_sessions` as possibly active; `--resume` stops at the `orphan session recovery` gate |
 | missing or invalid session, or a session export that does not report `succeeded` | outcome `session_missing` or `session_invalid`, no proposal |
