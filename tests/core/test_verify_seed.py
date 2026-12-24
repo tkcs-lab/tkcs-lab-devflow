@@ -14,6 +14,7 @@ from tld.workers.native_config import NativeConfig
 from tld.workers.process import State
 from tld.workers.repository import Blocked, NeedsHuman, Repository
 
+RUNNER = Path(__file__).resolve().parents[1] / "fixtures" / "opencode-native" / "runner"
 PREPARE_REPO = "#!/bin/sh\nset -eu\nprintf x >> \"$HOME/seed/touched\"\n: > .prepared-repo\n"
 PREPARE_ENV = ("#!/bin/sh\nset -eu\nmkdir -p .venv/bin\n"
                "printf '#!/bin/sh\\nexit 0\\n' > .venv/bin/python\nchmod 755 .venv/bin/python\n")
@@ -64,7 +65,8 @@ class Env:
                     agents={"implement": "i", "review": "r"}, worktree_root=self.tmp / "trees",
                     assets_dir=self.tmp / "assets", verify_path="/usr/local/bin:/usr/bin:/bin", deadline_seconds=30,
                     stall_seconds=30, verify_seconds=30, output_bytes=1048576, max_parallel=1, dir_flag=False,
-                    verify_seed=seed, verify_seed_sha256=(sha or pin(seed)) if seed else None)
+                    verify_seed=seed, verify_seed_sha256=(sha or pin(seed)) if seed else None,
+                    runner=RUNNER)
         data.update(over)
         return NativeController(self.repo, NativeConfig(**data), state=self.state, run_id="run1", parallelism=1,
                                 feature="feature")
@@ -278,7 +280,9 @@ def test_verify_seed_without_keys_the_environment_is_todays(env):
     rows = env.verify(["env; test ! -e .venv && test ! -e .git"], seed=None)
     lines = rows[0].exit.stdout.decode().splitlines()
     assert rows[0].exit.state == State.COMPLETED
-    assert "GIT_ALLOW_PROTOCOL=" in lines and not any(line.startswith(("TLD_", "PIP_")) for line in lines)
+    # TLD_WORKER_LIMITS is the runner's (docs/guides/opencode-workers.md); the stand-in runner passes it on
+    assert "GIT_ALLOW_PROTOCOL=" in lines and not any(line.startswith(("TLD_", "PIP_")) for line in lines
+                                                      if not line.startswith("TLD_WORKER_LIMITS="))
 
 
 def test_verify_seed_preflight_checks_and_records_the_digest(env, monkeypatch):

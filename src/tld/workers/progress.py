@@ -3,14 +3,16 @@
 `Monitor.feed(chunk)` takes the stdout of `opencode run --format json` as it arrives and returns the typed outcome a
 rule wants the turn stopped with, or `""`. It does no I/O of its own: the clock, the digest of the edit paths and the
 usage of earlier attempts are injected. It buffers partial lines and ignores whatever it cannot parse or that lacks a
-field it needs, so an unknown event shape never stops a turn.
+field it needs, so an unknown event shape never stops a turn by a progress or budget rule.
 
-Only a completed forbidden tool or a completed write outside the worktree stops in `record` mode too; every other rule
-is only recorded there (`would_stop`)."""
+The capability check is the exception and fails closed: a completed tool outside the implementer's tools, a completed
+tool without a name (also in an event it cannot parse) and a completed write outside the worktree stop in `record` mode
+too; every other rule is only recorded there (`would_stop`)."""
 from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -32,6 +34,7 @@ MAX_BUFFER = 16 * 1024 * 1024
 TAIL = 256 * 1024  # an unterminated tail longer than this is parsed only when its line ends
 HEAD = 64 * 1024  # prefix of an overlong or unparsable line that is still scanned for a forbidden tool
 FAILURE_PREFIXES = ("FAILED ", "ERROR ")
+TOOL_NAME = re.compile(rb'"tool":"([^"]*)"')
 
 
 @dataclass(frozen=True)
@@ -149,15 +152,20 @@ class Monitor:
         return self._stop or (CAPABILITY_VIOLATION if self._violation else "")
 
     def _fallback(self, raw: bytes) -> None:
-        """A line that cannot be parsed or held still stops the turn when its prefix plainly shows a completed
-        forbidden tool: an unreadable event must never hide one."""
+        """A line that cannot be parsed or held still stops the turn when its prefix shows a completed tool outside the
+        implementer's tools, or a completed tool it cannot name: an unreadable event must never hide one."""
         head = raw[:HEAD].replace(b" ", b"")
-        if b'"status":"completed"' in head and any(b'"tool":"' + n.encode() + b'"' in head.lower()
-                                                   for n in WRITE_TOOLS):
+        if b'"status":"completed"' not in head:
+            return
+        names = [name.decode("utf-8", "replace") for name in TOOL_NAME.findall(head.lower())]
+        if any(name in WRITE_TOOLS for name in names):
             self._unchecked_writes += 1
-        if (self._violation is None and b'"status":"completed"' in head
-                and any(b'"tool":"' + name.encode() + b'"' in head.lower() for name in FORBIDDEN_TOOLS)):
-            self._violation = {"tool": "unknown", "why": "forbidden tool completed in an unreadable event"}
+        if self._violation is not None or b'"tool_use"' not in head and b'"type":"tool"' not in head:
+            return
+        outside = [name for name in names if name not in ALLOWED_TOOLS]
+        if not names or outside:
+            self._violation = {"tool": (outside[0] if outside else "unknown")[:100] or "unknown",
+                               "why": "tool outside the implementer's tools completed in an unreadable event"}
             self._fire("capability", CAPABILITY_VIOLATION, always=True)
 
     def _line(self, line: bytes, final: bool = False) -> bool:
@@ -211,7 +219,12 @@ class Monitor:
     def _tool(self, part: dict) -> None:
         tool, state = part.get("tool"), _dict(part.get("state"))
         status = state.get("status")
-        if not isinstance(tool, str) or not isinstance(status, str):
+        if not isinstance(status, str):
+            return  # no status: not shown completed
+        if not isinstance(tool, str) or not tool:
+            if status == "completed" and self._violation is None:  # a completed tool that cannot be named
+                self._violation = {"tool": "unknown", "why": "a completed tool without a name"}
+                self._fire("capability", CAPABILITY_VIOLATION, always=True)
             return
         tool = tool.lower()
         if status != "completed":
@@ -459,8 +472,11 @@ def export_violation(data: Any, cwd: str | Path) -> dict | None:
             if not isinstance(part, dict) or part.get("type") != "tool":
                 continue
             name, state = part.get("name"), _dict(part.get("state"))
-            if isinstance(name, str) and state.get("status") == "completed":
-                probe._capability(name.lower(), state)
-                if probe._violation is not None:
-                    return dict(probe._violation)
+            if state.get("status") != "completed":
+                continue
+            if not isinstance(name, str) or not name:  # a completed tool that cannot be named is never taken as allowed
+                return {"tool": "unknown", "why": "a completed tool without a name"}
+            probe._capability(name.lower(), state)
+            if probe._violation is not None:
+                return dict(probe._violation)
     return None

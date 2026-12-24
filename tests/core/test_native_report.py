@@ -26,7 +26,7 @@ def write(path, data):
 
 def snapshot(directory, label, requests=10, seconds=100.0, tokens=1000, compactions=0):
     write(directory / "supervision" / f"{label}.json",
-          {"v": 1, "label": label, "stage": "end", "own": {"requests": requests, "seconds": seconds,
+          {"v": 1, "run": "abc", "label": label, "stage": "end", "own": {"requests": requests, "seconds": seconds,
                                                            "output_tokens": tokens},
            "counters": {"compactions": compactions}})
 
@@ -72,6 +72,22 @@ def test_contained_is_not_delivered_even_when_a_later_attempt_was(tmp_path):
     assert report["counts"]["contained"] == 1 and report["counts"]["delivered"] == 1
 
 
+@pytest.mark.parametrize("change", [{"v": 2}, {"run": "other"}, {"stage": "running"}, {"stage": "start"},
+                                    {"session": "ses_other"}, {"run": None}, {"stage": None}, {"v": None}])
+def test_a_snapshot_of_another_run_attempt_or_stage_stays_unknown(tmp_path, change):
+    root = state_dir(tmp_path, {"p": [{**attempt("p", 1, "completed", "integrated"), "session": "ses_a"}]})
+    data = {"v": 1, "run": "abc", "label": "p-1", "stage": "end", "session": "ses_a",
+            "own": {"requests": 10, "seconds": 100.0, "output_tokens": 1000}, "counters": {"compactions": 1}}
+    data.update(change)
+    write(root / "supervision" / "p-1.json", {key: value for key, value in data.items() if value is not None})
+    report = native_report.build(root)
+    assert report["attempts"][0]["class"] == "delivered" and report["attempts"][0]["usage"] is None
+    assert report["proposal"]["limits"] == {}
+    data.update({"v": 1, "run": "abc", "stage": "end", "session": "ses_a"})  # the same snapshot, matching, counts
+    write(root / "supervision" / "p-1.json", data)
+    assert native_report.build(root)["proposal"]["limits"]["phase_max_requests"] == 15
+
+
 def test_a_phase_verified_ledger_delivers(tmp_path):
     root = state_dir(tmp_path, {"p": [attempt("p", 1, "completed", "integrated")]}, "phase_verified")
     assert classes(native_report.build(root)) == [("p-1", "delivered")]
@@ -111,7 +127,8 @@ def test_untrusted_state_is_skipped_not_followed(tmp_path):
                                       {"label": "../../etc/passwd", "state": "integrated", "outcome": "completed"},
                                       "not an attempt"]})
     outside = tmp_path / "outside.json"
-    write(outside, {"label": "p-1", "own": {"requests": 1, "seconds": 1, "output_tokens": 1}})
+    write(outside, {"v": 1, "run": "abc", "label": "p-1", "stage": "end",
+                    "own": {"requests": 1, "seconds": 1, "output_tokens": 1}})
     (root / "supervision").mkdir()
     os.symlink(outside, root / "supervision" / "p-1.json")  # a link is never read
     (root / "supervision" / "x.json").write_text("{")
@@ -120,7 +137,7 @@ def test_untrusted_state_is_skipped_not_followed(tmp_path):
     snapshot(root, "p-2", requests=-1)
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        assert native_report._supervision(fd, "p-2") is None
+        assert native_report._supervision(fd, "p-2", "abc", None) is None
     finally:
         os.close(fd)
 

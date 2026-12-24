@@ -17,7 +17,8 @@ MAX_FIELD = 256
 LEVELS = ("fast", "standard", "strong")
 AGENT_KEYS = ("implement", "review")
 REQUIRED = ("version", "server", "executable", "opencode_version", "models", "local_models", "agents",
-            "worktree_root", "assets_dir", "verify_path", "deadline_seconds", "stall_seconds", "verify_seconds")
+            "worktree_root", "assets_dir", "verify_path", "deadline_seconds", "stall_seconds", "verify_seconds",
+            "runner")
 OPTIONAL = ("output_bytes", "max_parallel", "dir_flag", "verify_seed", "verify_seed_sha256", "supervision")
 SUPERVISION_MODES = ("record", "enforce")
 SUPERVISION_NUMBERS = ("no_progress_requests", "no_progress_seconds", "repeat_reads", "repeat_failures",
@@ -60,6 +61,9 @@ class NativeConfig:
     verify_seed: Path | None = None
     verify_seed_sha256: str | None = None
     supervision: SupervisionLimits | None = None  # None: no `supervision` key, the monitor runs with its defaults
+    # the administrator-provisioned runner that runs every command holding repository content (`worker-verify` mode of
+    # docs/guides/opencode-workers.md); a controller without one refuses to start
+    runner: Path | None = None
 
 
 def _invalid(key):
@@ -153,6 +157,35 @@ def _seed(data, project, state, worktree_root, verify_path):
     return Path(value), sha
 
 
+def _runner(value, project, state, worktree_root):
+    """The runner: an absolute path apart from the checkout, the state and the worktree root (where a worker or the
+    server could replace it). Whether it exists and is executable is checked before any ledger (`native_preflight`)."""
+    roots = (project, state, worktree_root)
+    if (not isinstance(value, str) or not value or "\0" in value or not os.path.isabs(value)
+            or not _apart(value, roots)):
+        raise Blocked("native config: runner must be an absolute path outside the checkout, the controller state and "
+                      "the worktree root")
+    return Path(value)
+
+
+def checked_runner(config, *, project, state) -> Path:
+    """The resolved runner of `config`, or Blocked: there is no fallback and no override (docs/guides/opencode-workers.md,
+    "Administrator-provisioned runner"). A native controller and the native entry both call it before any work."""
+    if config.runner is None:
+        raise Blocked("native execution requires an administrator-provisioned runner (runner in the native config)")
+    given = Path(config.runner)
+    try:
+        resolved = given.resolve(strict=True)
+    except (OSError, RuntimeError):
+        raise Blocked("native runner: the administrator-provisioned runner does not exist") from None
+    places = (project, state, config.worktree_root)
+    if (not given.is_absolute() or not resolved.is_file() or not os.access(resolved, os.X_OK)
+            or any(resolved.is_relative_to(Path(place).resolve()) for place in places)):
+        raise Blocked("native runner: the administrator-provisioned runner must be an executable file outside the "
+                      "checkout, the controller state and the worktree root")
+    return resolved
+
+
 def _supervision(data, opencode_version):
     """The optional `supervision` object (plan 150, section 3.6): `mode`, `probed_opencode_version` and positive integers.
 
@@ -235,10 +268,11 @@ def load(path, *, project, state):
         raise Blocked("native config: dir_flag is not supported by OpenCode 2.6.4 (it has no --dir)")
     seed, seed_sha = _seed(data, project, state, paths["worktree_root"], verify_path)
     supervision = _supervision(data["supervision"], data["opencode_version"]) if "supervision" in data else None
+    runner = _runner(data["runner"], project, state, paths["worktree_root"])
     return NativeConfig(1, server, paths["executable"], data["opencode_version"], dict(models), tuple(local),
                         dict(agents), paths["worktree_root"], paths["assets_dir"], verify_path,
                         seconds["deadline_seconds"], seconds["stall_seconds"], seconds["verify_seconds"],
-                        output_bytes, max_parallel, dir_flag, seed, seed_sha, supervision)
+                        output_bytes, max_parallel, dir_flag, seed, seed_sha, supervision, runner)
 
 
 def _check(record):

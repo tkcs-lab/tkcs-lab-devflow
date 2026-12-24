@@ -7,8 +7,11 @@ DIR is the ledger directory of one run (`implement-<id>`), or a directory that h
 nothing is written under it. Every attempt is classed `delivered` (integrated, and the run state is `verified`,
 `phase_verified`, `publishing` or `pr_open`), `integrated_undelivered`, `contained` (stopped by the controller),
 `interrupted` (`abandoned`, `cancelled`) or `failed` (all else). A contained attempt stays contained when a later
-attempt of the same phase was delivered. Usage per phase comes from `supervision/<label>.json`. Proposed limits are
-1.5 times the maximum over delivered attempts only (what one turn used), with the sample size and a warning below 5.
+attempt of the same phase was delivered. Usage per phase comes from `supervision/<label>.json`, and only from a
+snapshot that is this attempt's final one: version 1, the run id of the ledger directory (`implement-<run>`), the
+attempt's label and, when the ledger names one, its session, and stage `end`. Any other snapshot, missing or stale, is
+`unknown` and never counts. Proposed limits are 1.5 times the maximum over delivered attempts with a known usage only
+(what one turn used), with the sample size and a warning below 5.
 
 Everything read below DIR is untrusted: entries must be regular, small and well typed; a link is never followed.
 An unusable ledger or run, and any attempt or run beyond the caps, is counted as skipped. DIR itself is trusted.
@@ -29,6 +32,8 @@ MAX_SNAPSHOT = 256 * 1024
 MAX_NUMBER = 10**12
 MAX_RUNS = 50
 MAX_ATTEMPTS = 5000
+SNAPSHOT_VERSION = 1
+TERMINAL_STAGE = "end"  # the snapshot written when the turn ended; `start` and `running` are not a turn's usage
 DELIVERED_STATES = ("verified", "phase_verified", "publishing", "pr_open")
 CONTAINED = ("no_progress", "limit_exceeded", "capability_violation", "rejected_capability", "rejected_scope",
              "rejected_invariants", "compaction_failed", "unsettled", "timed_out", "stalled", "output_limit")
@@ -91,19 +96,20 @@ def classify(attempt_state, outcome, run_state):
     return "failed"
 
 
-def _supervision(run_fd, label, cache=None):
-    """`{requests, seconds, output_tokens, compactions}` of one turn from its snapshot, or `None`."""
+def _supervision(run_fd, label, run_id, session, cache=None):
+    """`{requests, seconds, output_tokens, compactions}` of one turn from its snapshot, or `None` (unknown)."""
     if not isinstance(label, str) or not LABEL.fullmatch(label):
         return None
-    if cache is not None and label in cache:
-        return cache[label]
-    found = _snapshot(run_fd, label)
+    key = (label, session)
+    if cache is not None and key in cache:
+        return cache[key]
+    found = _snapshot(run_fd, label, run_id, session)
     if cache is not None:
-        cache[label] = found
+        cache[key] = found
     return found
 
 
-def _snapshot(run_fd, label):
+def _snapshot(run_fd, label, run_id, session):
     try:
         directory = _dir("supervision", run_fd)
     except OSError:
@@ -112,8 +118,11 @@ def _snapshot(run_fd, label):
         record = _load(f"{label}.json", directory, MAX_SNAPSHOT)
     finally:
         os.close(directory)
-    if record is None or record.get("label") != label:
-        return None
+    if (record is None or record.get("label") != label or record.get("v") != SNAPSHOT_VERSION
+            or not isinstance(record.get("v"), int) or isinstance(record.get("v"), bool)
+            or run_id is None or record.get("run") != run_id or record.get("stage") != TERMINAL_STAGE
+            or session is not None and record.get("session") != session):
+        return None  # another run's, another attempt's or a turn that had not ended: unknown, never counted
     own = record.get("own")
     if not isinstance(own, dict):
         return None
@@ -129,7 +138,13 @@ def _name(value):
     return value[:128] if isinstance(value, str) and LABEL.fullmatch(value[:128]) and len(value) <= 128 else "(invalid)"
 
 
-def _ledger_rows(run_fd, ledger):
+def _run_id(name):
+    """The run id of a ledger directory `implement-<run>`, or None: a snapshot then never counts."""
+    return name[len("implement-"):] if isinstance(name, str) and name.startswith("implement-") and \
+        len(name) > len("implement-") else None
+
+
+def _ledger_rows(run_fd, ledger, run_id):
     state = ledger.get("state")
     run_state = _word(state)
     phases = ledger.get("phases")
@@ -144,9 +159,10 @@ def _ledger_rows(run_fd, ledger):
             number = attempt.get("number")
             number = number if isinstance(number, int) and not isinstance(number, bool) and 0 <= number < 10**6 else 0
             label = attempt.get("label") if isinstance(attempt.get("label"), str) else ""
+            session = attempt.get("session") if isinstance(attempt.get("session"), str) else None
             rows.append({"phase": _name(phase), "attempt": number, "label": label if LABEL.fullmatch(label) else "",
                          "outcome": outcome, "class": classify(attempt.get("state"), outcome, run_state),
-                         "usage": _supervision(run_fd, label, cache)})
+                         "usage": _supervision(run_fd, label, run_id, session, cache)})
     return run_state, rows, omitted
 
 
@@ -175,10 +191,10 @@ def _ledgers(state):
                 if ledger is None:
                     skipped += 1
                     continue
-                run_state, rows, omitted = _ledger_rows(run_fd, ledger)
+                run_name = name or _name(os.path.basename(os.path.abspath(str(state))))
+                run_state, rows, omitted = _ledger_rows(run_fd, ledger, _run_id(run_name))
                 skipped += omitted
-                runs.append({"run": name or _name(os.path.basename(os.path.abspath(str(state)))),
-                             "state": run_state, "attempts": rows})
+                runs.append({"run": run_name, "state": run_state, "attempts": rows})
             finally:
                 if run_fd != root:
                     os.close(run_fd)

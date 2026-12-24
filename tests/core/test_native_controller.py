@@ -189,7 +189,8 @@ def git(where, *args):
 def build_config(data):
     return NativeConfig(**{**data, "executable": Path(data["executable"]),
                            "worktree_root": Path(data["worktree_root"]), "assets_dir": Path(data["assets_dir"]),
-                           "local_models": tuple(data["local_models"])})
+                           "local_models": tuple(data["local_models"]),
+                           "runner": Path(data["runner"]) if data.get("runner") else None})
 
 
 @pytest.fixture
@@ -218,7 +219,8 @@ def env(tmp_path, request):
                 agents={"implement": "tld-implementer", "review": "tld-code-reviewer"},
                 worktree_root=str(tmp_path / "trees"), assets_dir=str(tmp_path / "assets"),
                 verify_path="/usr/local/bin:/usr/bin:/bin", deadline_seconds=30, stall_seconds=30,
-                verify_seconds=30, output_bytes=16 * 1024 * 1024, max_parallel=1, dir_flag=False)
+                verify_seconds=30, output_bytes=16 * 1024 * 1024, max_parallel=1, dir_flag=False,
+                runner=str(ROOT / "tests" / "fixtures" / "opencode-native" / "runner"))
     repo = Repository(project, {"verify": {"fast": ["grep -qx before a.txt"]}})
     counter = iter(range(1, 100))
 
@@ -324,7 +326,8 @@ def test_native_invocation_in_linked_worktree(env):
         assert env.events() == ["worktree", "turn.start", "session", "turn.end"]
         assert [row["session"] for row in env.journal()] == [None, None, SESSION, SESSION]
         assert env.journal()[-1]["outcome"] == "completed" and env.journal()[0]["worktree"] == str(worktree)
-        # every turn of the run has its own title
+        # every turn of the run has its own title; the review turn edits nothing (an edit of its snapshot fails it)
+        env.mode("stream")
         again = controller.execute(env.review())
         assert again.outcome == "completed"
         assert env.calls()[1]["argv"][10] == "tld-run1-review-2"
@@ -565,10 +568,14 @@ def test_native_implementation_without_label_or_change_fails(env):
 def test_native_review_job_uses_scratch_snapshot_and_review_agent(env):
     result = run_one(env, "stream", env.review(read_paths=frozenset({"pkg/x.txt"})))
     assert result.outcome == "completed" and result.report == "done" and result.session == SESSION
-    assert result.workspace is None and result.commit is None and not Path(env.data["worktree_root"]).exists()
+    assert result.workspace is None and result.commit is None
     call = env.calls()[0]
     assert call["argv"][call["argv"].index("--agent") + 1] == "tld-code-reviewer"
-    assert not call["dot_git"] and not Path(call["cwd"]).is_relative_to(env.tmp / "trees")
+    # was: outside the worktree root; the server sees only the shared workspace, so the snapshot is under
+    # `<worktree_root>/.snapshots`, never in a run's worktree directory, and is removed after the turn (fix round 7)
+    snapshots = (env.tmp / "trees" / ".snapshots").resolve()
+    assert not call["dot_git"] and Path(call["cwd"]).is_relative_to(snapshots)
+    assert not (env.tmp / "trees" / "run1").exists() and list(snapshots.iterdir()) == []
     assert Path(call["cwd"]).name == "project" and not Path(call["cwd"]).exists()
     assert env.events() == ["turn.start", "session", "turn.end"]
 

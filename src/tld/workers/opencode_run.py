@@ -12,6 +12,9 @@ from tld.workers.repository import Blocked
 
 ENVIRONMENT = ("HOME", "PATH", "LANG", "LC_ALL", "TMPDIR",
                "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME")
+# The server's authentication (the dedicated OpenCode server requires a password). Only the `opencode run` and
+# `opencode session export` clients get it: never a verification or preparation command, a log or a journal.
+SERVER_AUTH = ("OPENCODE_PASSWORD",)
 EXPORT_SECONDS = 60
 # The outcomes a captured OpenCode 2.6.4 export shows in its closing `idle` message (docs/plans/150/evidence):
 # a finished turn, a client ended by SIGINT, or by SIGTERM and then SIGKILL (both `interrupted`), and a failed turn.
@@ -47,6 +50,14 @@ def argv(config, *, model, agent, title, prompt, cwd, session=None) -> list[str]
 def environment(config) -> dict:
     env = {name: os.environ[name] for name in ENVIRONMENT if name in os.environ}
     env.update(TERM="dumb", NO_COLOR="1", CI="1")
+    return env
+
+
+def client_environment(config) -> dict:
+    """`environment` plus the server authentication variables of the controller's environment, for the OpenCode
+    clients (`run` and `session export`) only. No inference credential is ever forwarded."""
+    env = environment(config)
+    env.update({name: os.environ[name] for name in SERVER_AUTH if name in os.environ})
     return env
 
 
@@ -201,39 +212,50 @@ def compactions(data) -> int | None:
     return sum(1 for m in messages if isinstance(m, dict) and m.get("type") == "compaction")
 
 
-def settled_data(data, session, cwd) -> bool:
-    """The export of this turn shows a finished turn: outcome `succeeded`."""
-    info = data.get("info") if isinstance(data, dict) else None
-    return this_turn(data, session, cwd) and isinstance(info, dict) and info.get("outcome") == "succeeded"
-
-
 def _moment(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def settled(data, session, cwd) -> bool:
-    """The export shows this turn finished: it is this turn's (`this_turn`), its last message is an `idle` message whose
-    `outcome` is one of `TERMINAL_OUTCOMES`, and `info.time.idle` is not earlier than `info.time.busy`.
+def terminal(data, session, cwd) -> str | None:
+    """The terminal outcome the export shows for this turn, or None when it does not show the turn finished.
 
-    A non-empty outcome proves nothing by itself. A turn that ended `failed` or `interrupted` is settled too: it is
-    finished, not successful (`settled_data` and `confirm` still require `succeeded`)."""
+    The one terminal evidence of the server, for accepting a proposal and for a retry alike: the export is this turn's
+    (`this_turn`), its last message is an `idle` message whose `outcome` is one of `TERMINAL_OUTCOMES`, and
+    `info.time.idle` is not earlier than `info.time.busy`. A non-empty outcome proves nothing by itself."""
     if not this_turn(data, session, cwd):
-        return False
+        return None
     messages = data.get("messages")
     last = messages[-1] if isinstance(messages, list) and messages else None
     if not isinstance(last, dict) or last.get("type") != "idle" or last.get("outcome") not in TERMINAL_OUTCOMES:
-        return False
+        return None
     moments = data["info"].get("time")
     busy, idle = (moments.get("busy"), moments.get("idle")) if isinstance(moments, dict) else (None, None)
-    return _moment(busy) and _moment(idle) and idle >= busy
+    return last["outcome"] if _moment(busy) and _moment(idle) and idle >= busy else None
+
+
+def settled(data, session, cwd) -> bool:
+    """The export shows this turn finished (`terminal`). A turn that ended `failed` or `interrupted` is settled too: it
+    is finished, not successful (`succeeded` and `confirm` require success)."""
+    return terminal(data, session, cwd) is not None
+
+
+def succeeded(data, session, cwd) -> bool:
+    """The export shows this turn finished (`terminal`) with outcome `succeeded`, and `info.outcome` agrees: what every
+    captured export of a completed turn shows (docs/plans/150/evidence)."""
+    return terminal(data, session, cwd) == "succeeded" and data["info"].get("outcome") == "succeeded"
+
+
+
+settled_data = succeeded  # the earlier name
 
 
 def confirm(config, session, *, cwd, env, data=None):
-    """Raise SessionInvalid unless the server shows this turn's session finished. `data` is an export already read."""
+    """Raise SessionInvalid unless the server shows this turn's session finished with success (`succeeded`). `data` is
+    an export already read."""
     invalid = SessionInvalid("the server did not confirm the session")
     if data is None:
         data = export(config, session, cwd=cwd, env=env, cancel=threading.Event())
-    if not settled_data(data, session, cwd):  # the captured export of a completed turn reads `succeeded`
+    if not succeeded(data, session, cwd):
         raise invalid
 
 
