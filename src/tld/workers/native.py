@@ -14,6 +14,7 @@ import math
 import os
 import queue
 import re
+import secrets
 import shutil
 import stat
 import subprocess
@@ -31,7 +32,7 @@ from tld.roles import dispatch
 from tld.workers import native_config, opencode_run, process, progress, verify_seed
 from tld.workers.local import Controller, Kind, Result
 from tld.workers.process import Exit, Limits, State
-from tld.workers.repository import Blocked, NeedsHuman, materialize, read_snapshot
+from tld.workers.repository import Blocked, NeedsHuman, read_snapshot
 from tld.workers.worktree import Workspace, linked_parent
 
 INVARIANTS = "native invariants:"
@@ -47,7 +48,7 @@ FOREIGN_MARK = "outside local_models"
 SALVAGE_MESSAGE = "output token limit"  # only this compaction failure is recovered from (plan 150, section 3.7)
 SNAPSHOT_SECONDS = 30  # the monitor writes its evidence at turn start, this often while the turn runs, and at its end
 DIGEST_BYTES = 8 * 1024 * 1024  # a larger edit-path file is digested by size and time only
-SNAPSHOTS = ".snapshots"  # under worktree_root: role and review snapshots the server can read (never a label or run id)
+SNAPSHOTS = ".snapshots"  # under worktree_root: role and review snapshots the server can read (random names only)
 NOTES = 64  # operator lines waiting for the writer thread; more are dropped and counted
 NOTE_DRAIN_SECONDS = 2  # how long shutdown waits for queued operator lines, never for a blocked consumer
 REVIEW_CHANGED = "native review: the snapshot changed during the turn"
@@ -90,6 +91,8 @@ class _Attempt:
         self.snapshots = None  # shared Git state and refs of the worktree before the turn (an implementation turn)
         self.salvage = ()  # the checked changes of a settled `compaction_failed` turn
         self.snapshot_files = None  # the files of a role or review snapshot as materialized, to detect a change
+        self.snapshot_stamps = None  # their inodes and change times
+        self.found = None  # a violation the export showed in a turn without a monitor (a role or review turn)
 
 
 class NativeController(Controller):
@@ -412,9 +415,8 @@ class NativeController(Controller):
             else:
                 # the server sees only the shared workspace: the snapshot lives under the worktree root, holding the
                 # committed files of the revision and nothing of the controller (plan 150, fix round 7)
-                cwd = stack.enter_context(self._review_snapshot()) / "project"
-                materialize(cwd, before)
-                at.snapshot_files = before
+                cwd = stack.enter_context(self._review_snapshot(before))
+                at.snapshot_files, at.snapshot_stamps = before, self._stamps(cwd)
             watch = None
             if implement:
                 at.monitor = self._monitor(job, cwd, notify=lambda row: self._announce(job, at, row))
@@ -447,41 +449,93 @@ class NativeController(Controller):
                                (state_before, refs_before) if implement else None)
 
     @contextmanager
-    def _review_snapshot(self):
-        """A fresh directory `<worktree_root>/.snapshots/<run>-<random>` for one role or review turn, removed after it.
+    def _review_snapshot(self, files):
+        """`<worktree_root>/.snapshots/<random>/project` holding `files`, for one role or review turn; removed after it.
 
         The OpenCode server, in its own container, sees only the shared workspace, so a snapshot in the controller's
-        temporary directory would not exist for it. The directory holds only what `materialize` writes there."""
+        temporary directory would not exist for it. The server can write that tree (same user id), so every directory
+        is created and entered by descriptor with `O_NOFOLLOW` and every file with `O_EXCL`: a directory swapped for a
+        link is refused, never followed into the controller's filesystem. The name is random only."""
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
         root = Path(self.config.worktree_root)
-        base = root / SNAPSHOTS
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        base.mkdir(mode=0o700, exist_ok=True)
-        info = os.lstat(base)
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
-            raise Blocked("native review: unsafe snapshot directory")
-        directory = Path(tempfile.mkdtemp(prefix=f"{self.run_id}-", dir=base))
+        unsafe = Blocked("native review: unsafe snapshot directory")
+        name = secrets.token_hex(16)
+        fds = []
         try:
-            yield directory
+            fds.append(os.open(root, flags))
+            for part in (SNAPSHOTS, name, "project"):
+                try:
+                    os.mkdir(part, 0o700, dir_fd=fds[-1])
+                except FileExistsError:
+                    if part != SNAPSHOTS:
+                        raise unsafe from None
+                try:
+                    fds.append(os.open(part, flags, dir_fd=fds[-1]))
+                except OSError:
+                    raise unsafe from None
+                info = os.fstat(fds[-1])
+                if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
+                    raise unsafe
+            directory = root / SNAPSHOTS / name
+            try:
+                for path, file in files.items():
+                    self._put_file(fds[-1], path, file)
+                yield directory / "project"
+            finally:
+                self._remove(fds[1], name)
         finally:
-            self._remove(directory)
+            for fd in fds:
+                os.close(fd)
 
     @staticmethod
-    def _remove(directory):
-        """Remove a snapshot the server may have written to: a directory it made unwritable is opened up first."""
-        def opened(function, path, _error):
-            parent = os.path.dirname(path)
-            for target in (parent, path):
+    def _put_file(top, path, file):
+        """Write one snapshot file below the directory descriptor `top`, never following a link."""
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+        parts = Path(path).parts
+        fd = os.dup(top)
+        try:
+            for part in parts[:-1]:
                 try:
-                    if os.path.isdir(target) and not os.path.islink(target):
-                        os.chmod(target, 0o700)
-                except OSError:
+                    os.mkdir(part, 0o755, dir_fd=fd)
+                except FileExistsError:
                     pass
-            function(path)
+                try:
+                    inner = os.open(part, flags, dir_fd=fd)
+                except OSError:
+                    raise Blocked("native review: unsafe snapshot directory") from None
+                os.close(fd)
+                fd = inner
+            out = os.open(parts[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
+                          dir_fd=fd)
+            with os.fdopen(out, "wb") as stream:
+                stream.write(file.data)
+                os.fchmod(stream.fileno(), file.mode)
+        finally:
+            os.close(fd)
 
-        if sys.version_info >= (3, 12):
-            shutil.rmtree(directory, onexc=opened)
-        else:
-            shutil.rmtree(directory, onerror=opened)
+    @staticmethod
+    def _remove(parent, name):
+        """Remove the snapshot `name` below the descriptor `parent`. Directories the server made unwritable are opened
+        up by descriptor (never a path that could be a link), then `shutil.rmtree` removes it without following links;
+        a snapshot that cannot be removed fails the turn."""
+        for _root, _dirs, _files, fd in os.fwalk(name, dir_fd=parent, follow_symlinks=False):
+            try:
+                os.fchmod(fd, 0o700)
+            except OSError:
+                pass
+        shutil.rmtree(name, dir_fd=parent)
+
+    @staticmethod
+    def _stamps(cwd):
+        """Inode and change time of every entry of a snapshot: a file rewritten and restored during the turn changes
+        its change time, which the same user cannot set back."""
+        stamps = {}
+        for here, dirs, files in os.walk(cwd):
+            for entry in (*dirs, *files):
+                info = os.lstat(os.path.join(here, entry))
+                stamps[os.path.relpath(os.path.join(here, entry), cwd)] = (info.st_ino, info.st_ctime_ns, info.st_mode)
+        return stamps
 
     def _after(self, run, job, at, outcome, cwd, env, implement, snapshots):
         config = self.config
@@ -547,7 +601,7 @@ class NativeController(Controller):
                 raise Blocked("implementation returned no authorized change")
         else:
             try:
-                unchanged = read_snapshot(cwd) == at.snapshot_files
+                unchanged = read_snapshot(cwd) == at.snapshot_files and self._stamps(cwd) == at.snapshot_stamps
             except (Blocked, OSError):
                 unchanged = False
             if not unchanged:  # the server can write the shared snapshot: a changed one proves nothing it read
@@ -562,7 +616,7 @@ class NativeController(Controller):
 
     @staticmethod
     def _violation_text(at):
-        found = (at.monitor.report()["violation"] or {}) if at.monitor else {}
+        found = (at.monitor.report()["violation"] or {}) if at.monitor else (getattr(at, "found", None) or {})
         return (f"native session: the turn completed a forbidden action ({found.get('tool', 'unknown')}: "
                 f"{found.get('why', 'capability violation')}; {at.session or 'unknown session'}); "
                 "the server may still be running the turn")
@@ -633,9 +687,8 @@ class NativeController(Controller):
 
     def _export_violation(self, job, at, data, cwd):
         """Run the capability check over the tool parts of an export of this turn. `True` when it newly found a
-        violation: it is journalled at once, like one seen in the stream."""
-        if at.monitor is None:
-            return False
+        violation: it is journalled at once, like one seen in the stream. A role or review turn has no monitor: the
+        export is checked all the same."""
         try:
             found = progress.export_violation(data, cwd)
         except Exception as error:  # evidence that cannot be read is never taken as clean: the turn is contained
@@ -643,7 +696,13 @@ class NativeController(Controller):
                 at.watch_errors.append(f"{type(error).__name__}: {str(error)[:200]}")
             found = dict(EXPORT_UNREADABLE)
         try:
-            if found is None or not at.monitor.adopt_violation(found):
+            if found is None:
+                return False
+            if at.monitor is None:
+                if at.found is not None:
+                    return False
+                at.found = dict(found)
+            elif not at.monitor.adopt_violation(found):
                 return False
         except Exception as error:
             if len(at.watch_errors) < 5:

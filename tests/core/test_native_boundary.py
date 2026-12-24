@@ -98,6 +98,10 @@ if plan.get("edit"):
 seen = open("a.txt").read() if os.path.exists("a.txt") else "missing"
 if plan.get("tamper"):
     open("a.txt", "w").write("tampered\n")
+if plan.get("restore"):  # rewrite the file under review, then put the same bytes back
+    original = open("a.txt").read()
+    open("a.txt", "w").write("tampered\n")
+    open("a.txt", "w").write(original)
 body = fetch("/run")
 lines = (body.decode() if body is not None else open(FIXTURE_FILE).read()).splitlines(True)
 sid = SESSION_ID
@@ -367,6 +371,37 @@ def test_a_review_snapshot_changed_during_the_turn_fails_closed(env):
     assert result.outcome == "failed" and result.report == ""
     assert result.exit.reason == "native review: the snapshot changed during the turn"
     assert not Path(client_calls(env)[0]["cwd"]).exists()
+
+
+def test_a_review_snapshot_rewritten_and_restored_during_the_turn_fails_closed(env):
+    commit = proposed(env)
+    with env.make(executable=client(env, root=env.data["worktree_root"], restore=True)) as controller:
+        result = controller.execute(Job(Kind.REVIEW, commit, "Review it", "standard"))
+    assert result.outcome == "failed" and result.exit.reason == "native review: the snapshot changed during the turn"
+
+
+def test_a_snapshot_directory_swapped_for_a_link_is_never_followed(tmp_path):
+    from tld.workers.repository import File
+    top = tmp_path / "top"
+    outside = tmp_path / "outside"
+    top.mkdir()
+    outside.mkdir()
+    (top / "pkg").symlink_to(outside)
+    fd = os.open(top, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with pytest.raises(Blocked, match="unsafe snapshot directory"):
+            NativeController._put_file(fd, "pkg/x.txt", File(0o644, b"data"))
+    finally:
+        os.close(fd)
+    assert list(outside.iterdir()) == []
+
+
+def test_a_review_turn_whose_export_shows_a_violation_is_contained(env):
+    commit = proposed(env)
+    with env.make(executable=client(env, root=env.data["worktree_root"], parts=[WEBFETCH])) as controller:
+        result = controller.execute(Job(Kind.REVIEW, commit, "Review it", "standard"))
+    assert result.outcome == "capability_violation" and result.report == ""
+    assert "forbidden action (webfetch" in result.stop
 
 
 # -- 4. one terminal evidence for success and for settlement -------------------------------------------------

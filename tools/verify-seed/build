@@ -65,14 +65,30 @@ if [ -n "$hashes" ]; then
         echo "build: tests/requirements.txt does not resolve from the wheels of the hash manifest" >&2
         exit 1
     fi
-    # and no wheel of the seed is outside the manifest
-    for wheel in "$dir"/wheels/*; do
-        sum=$(python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$wheel")
-        if ! grep -q -- "--hash=sha256:$sum" "$hashes"; then
-            echo "build: $(basename "$wheel") is not in the hash manifest" >&2
-            exit 1
-        fi
-    done
+    # and every wheel of the seed matches one requirement line of the manifest: its name, its version and its hash
+    if ! python3 -I - "$hashes" "$dir/wheels" <<'PY'
+import hashlib, os, re, sys
+pinned = {}
+for line in open(sys.argv[1], encoding="utf-8"):
+    line = line.split("#", 1)[0].strip()
+    found = re.match(r"([A-Za-z0-9][A-Za-z0-9._-]*)==(\S+)", line)
+    if found:
+        key = (re.sub(r"[-_.]+", "-", found[1]).lower(), found[2])
+        pinned.setdefault(key, set()).update(re.findall(r"--hash=sha256:([0-9a-f]{64})", line))
+bad = []
+for name in sorted(os.listdir(sys.argv[2])):
+    parts = name.split("-")
+    key = (re.sub(r"[-_.]+", "-", parts[0]).lower(), parts[1] if len(parts) > 1 else "")
+    digest = hashlib.sha256(open(os.path.join(sys.argv[2], name), "rb").read()).hexdigest()
+    if digest not in pinned.get(key, ()):
+        bad.append(name)
+if bad:
+    sys.stderr.write("build: not in the hash manifest with its name, version and hash: %s\n" % ", ".join(bad))
+    sys.exit(1)
+PY
+    then
+        exit 1
+    fi
     manifest=$(python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$hashes")
     printf 'hash-checked: every wheel matched the operator hash manifest with sha256 %s\n' "$manifest" > "$dir/PROVENANCE"
 else

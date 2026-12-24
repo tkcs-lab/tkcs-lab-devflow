@@ -8,7 +8,7 @@ import tld
 from tld.install import assets as installed, state
 from tld.roles import dispatch
 from tld.workers.local import UNAVAILABLE_ROLES
-from tld.workers import verify_seed
+from tld.workers import opencode_run, verify_seed
 from tld.workers.repository import Blocked, NeedsHuman
 
 
@@ -24,7 +24,7 @@ def _assets(config):
 def _opencode(config):
     try:
         done = subprocess.run([str(config.executable), "--version"], stdin=subprocess.DEVNULL, capture_output=True,
-                              timeout=30)
+                              timeout=30, env=opencode_run.environment(config))  # no server password, no credential
         actual = done.stdout[:256].decode("utf-8", "replace").strip() if done.returncode == 0 else ""
     except (OSError, subprocess.SubprocessError):
         actual = ""

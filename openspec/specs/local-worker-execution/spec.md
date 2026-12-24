@@ -99,7 +99,7 @@ The controller SHALL take the session identifier of each native turn from the ru
 - **THEN** the attempt fails, no proposal is created, and the worktree and any identifier seen are kept
 
 ### Requirement: Native turn completion
-The controller SHALL treat a native turn as successful only when the process exited with code 0, the run output ends with a `step_finish` event whose reason is `stop`, and the server's export of the session shows the same terminal evidence that settlement requires (this session in this directory, a last `idle` message with a known terminal outcome, idle time not before busy time) with the outcome `succeeded`. Any other turn (a non-zero exit, an output that stops earlier, a truncated stream, or an export without that outcome) SHALL fail the attempt, SHALL NOT yield a proposal or a report, and SHALL keep the worktree and any session identifier seen.
+The controller SHALL treat a native turn as successful only when the process exited with code 0, the run output ends with a `step_finish` event whose reason is `stop`, and the server's export shows the terminal evidence of settlement with the outcome `succeeded`. Any other turn (a non-zero exit, an early or truncated stream, or an export without that evidence) SHALL fail the attempt, SHALL NOT yield a proposal or a report, and SHALL keep the worktree and any session identifier seen.
 
 #### Scenario: A stream that stops early is not a proposal
 - **WHEN** a native turn exits with code 0 and changed files but its output does not end with a `step_finish` event of reason `stop`
@@ -158,15 +158,7 @@ The controller SHALL bound each native turn by a deadline and by a stall limit w
 - **THEN** the process group is stopped, the attempt is recorded as cancelled, and the session is listed as possibly still active on the server
 
 ### Requirement: Native verification in a scratch copy
-Under the native runtime the controller SHALL run each approved verification command exactly as listed, in a fresh scratch copy of the exact commit, in the approved directory, with a scrubbed environment, a deadline and an output limit, and SHALL accept it only when the command itself exits with the expected status. Every command that runs repository content (verification, the baseline run, the seed check and every seed preparation) SHALL run through the administrator-provisioned runner in `worker-verify` mode and never as a plain child of the controller, and a native run without a usable runner SHALL be refused before the approval is read and before any ledger exists. It SHALL document that tld does not provide the runner's isolation and that accepting it is a deployment blocker.
-
-#### Scenario: No runner configured
-- **WHEN** the native configuration names no runner, or one that does not exist or is not executable
-- **THEN** the entry stops before it reads the approval or creates a ledger, and no variable replaces the runner
-
-#### Scenario: Verification code reaches only what the runner gives it
-- **WHEN** a verification command tries to change the journal, the snapshots or the seed source
-- **THEN** the controller has handed it to the runner with only a disposable tree and a private home, and runs nothing itself
+Under the native runtime the controller SHALL run each approved verification command exactly as listed, in a fresh scratch copy of the exact commit, in the approved directory, with a scrubbed environment, a deadline and an output limit, and SHALL accept it only when the command itself exits with the expected status. It SHALL document that this is not an operating-system sandbox of its own.
 
 #### Scenario: A verification command runs against the exact commit
 - **WHEN** the controller verifies a phase commit natively
@@ -175,6 +167,17 @@ Under the native runtime the controller SHALL run each approved verification com
 #### Scenario: A failed verification is never accepted
 - **WHEN** a verification command exits with a status other than the expected one, times out, or changes its inputs
 - **THEN** the check fails and the phase is not integrated
+
+### Requirement: Native repository commands through the runner
+Every native command that runs repository content (verification, the baseline run, the seed check and every seed preparation) SHALL run through the administrator-provisioned runner in `worker-verify` mode, never as a plain child of the controller. A native run without a usable runner SHALL be refused before the approval is read and before any ledger exists. The documentation SHALL state that the runner's isolation is a deployment blocker that tld does not check.
+
+#### Scenario: No runner configured
+- **WHEN** the native configuration names no runner, or one that does not exist or is not executable
+- **THEN** the entry stops before it reads the approval or creates a ledger, and no variable replaces the runner
+
+#### Scenario: Verification code reaches only what the runner gives it
+- **WHEN** a verification command tries to change the journal, the snapshots or the seed source
+- **THEN** the controller has handed it to the runner with only a disposable tree and a private home, and runs nothing itself
 
 ### Requirement: Native evidence by attempt class
 The controller SHALL record evidence for completed, failed and interrupted attempts separately and SHALL NOT assert that an interrupted or failed-at-start attempt has a session identifier.
@@ -228,7 +231,7 @@ The controller SHALL check, for every native turn whose session can be exported,
 
 ### Requirement: Native capability stop
 
-The controller SHALL stop a native implementation turn that completed a tool outside the implementer's tools, a tool it cannot name, or a write with an edit tool (edit, write, patch, apply_patch or multiedit) outside its worktree, as shown by the run output or the session export. Where that evidence cannot be read (an unparsable event that shows a completed tool, an export the check cannot read) the turn SHALL end contained, never as a proposal, and a later cancel SHALL NOT retype it. It SHALL NOT stop a turn for a denied call or for an event that shows no completed tool. The check is detective only.
+The controller SHALL stop a native implementation turn that completed a tool outside the implementer's tools, a tool it cannot name, or a write with an edit tool (edit, write, patch, apply_patch or multiedit) outside its worktree, as shown by the run output or the session export. Where that evidence cannot be read the turn SHALL end contained, never as a proposal, and a cancel SHALL NOT retype it. It SHALL NOT stop a turn for a denied call or for an event that shows no completed tool.
 
 #### Scenario: Forbidden completed action
 
