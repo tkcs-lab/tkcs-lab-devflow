@@ -246,6 +246,9 @@ def succeeded(data, session, cwd) -> bool:
 
 
 
+settled_data = succeeded  # the earlier name
+
+
 def confirm(config, session, *, cwd, env, data=None):
     """Raise SessionInvalid unless the server shows this turn's session finished with success (`succeeded`). `data` is
     an export already read."""

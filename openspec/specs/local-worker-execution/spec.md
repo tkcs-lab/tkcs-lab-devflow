@@ -231,7 +231,7 @@ The controller SHALL check, for every native turn whose session can be exported,
 
 ### Requirement: Native capability stop
 
-The controller SHALL stop a native implementation turn that completed a tool outside the implementer's tools, a tool it cannot name, or a write with an edit tool (edit, write, patch, apply_patch or multiedit) outside its worktree, as shown by the run output or the session export. Where that evidence cannot be read the turn SHALL end contained, never as a proposal, and a cancel SHALL NOT retype it. It SHALL NOT stop a turn for a denied call or for an event that shows no completed tool.
+The controller SHALL stop a native turn (implementation, role or review) that completed a tool outside the implementer's tools, an unnamed tool, or an edit-tool write outside its worktree, as the run output or the export shows. Where that evidence cannot be read the turn SHALL end contained, never as a proposal, and a cancel SHALL NOT retype it. It SHALL NOT stop a turn for a denied call or for an event that shows no completed tool.
 
 #### Scenario: Forbidden completed action
 
@@ -242,6 +242,11 @@ The controller SHALL stop a native implementation turn that completed a tool out
 
 - **WHEN** the run output reports a forbidden tool that did not complete
 - **THEN** the turn SHALL continue and the call SHALL be recorded
+
+#### Scenario: A role or review export shows a violation
+
+- **WHEN** the export of a role or review turn shows a completed tool outside the implementer's tools
+- **THEN** that turn SHALL end `capability_violation` with no report
 
 #### Scenario: Unreadable or late evidence
 
