@@ -12,6 +12,7 @@ import os
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 from contextlib import ExitStack
@@ -72,6 +73,7 @@ class _Attempt:
         self.monitor = None  # the progress monitor of an implementation turn
         self.watch_stop = ""  # `capability_violation` once the monitor asked for the turn to end
         self.watch_errors = []
+        self.announced = set()  # checkpoints already in the journal and told to the operator
         self.snapshot_at = 0.0
         self.snapshot_failed = False
         self.provisional = False  # `stop` was set at detection, before the session was known
@@ -195,10 +197,33 @@ class NativeController(Controller):
         left = limits.phase_max_seconds - dict(job.used).get("seconds", 0)
         return max(1, min(seconds, math.ceil(left)))
 
-    def _monitor(self, job, cwd):
+    def _monitor(self, job, cwd, notify=None):
         return progress.Monitor(self._limits(), cwd=cwd, edit_paths=job.paths, read_paths=job.read_paths,
                                 checks=job.checks, baseline=dict(job.baseline), digest=self._digest(cwd, job.paths),
-                                clock=self._clock, used=dict(job.used))
+                                clock=self._clock, used=dict(job.used), notify=notify)
+
+    def _announce(self, job, at, row):
+        """A checkpoint fired: write its `supervision` event at once and tell the operator on stderr, one line with
+        counts only. It never stops the turn and never repeats at turn end."""
+        name = row["name"]
+        key = f"{name}:{row['reason']}" if row.get("reason") else name
+        if key in at.announced:
+            return
+        at.announced.add(key)
+        try:
+            self._log(job, "supervision", session=at.session, phase="checkpoint", outcome=name)
+        except Blocked:
+            pass  # the turn.end record that follows reports a journal that cannot be written
+        seconds, requests = row.get("seconds"), row.get("requests")
+        measures = row.get("measures") or {}
+        text = (f"tld: native checkpoint {key} of {job.label}: {requests} requests, {seconds} s, "
+                f"{row.get('compactions')} compactions, discovery {measures.get('discovery')}, "
+                f"modification {measures.get('modification')}, verified {measures.get('verified')}"
+                f"{', unverified' if row.get('unverified') else ''}; the turn goes on")
+        try:
+            print(text, file=sys.stderr, flush=True)
+        except (OSError, ValueError):
+            pass
 
     def _snapshot(self, job, at, stage):
         """Write `<state>/supervision/<label>.json`. Observation never ends a turn: a failure is remembered only."""
@@ -270,13 +295,19 @@ class NativeController(Controller):
         """The end of an implementation turn: the last snapshot and the journal event of each rule or checkpoint."""
         if at.monitor is None or not at.started:
             return
+        try:  # compactions are counted from the export of this turn; no export read means `unknown`
+            at.monitor.set_compactions(opencode_run.compactions(at.data))
+        except Exception as error:
+            if len(at.watch_errors) < 5:
+                at.watch_errors.append(f"{type(error).__name__}: {str(error)[:200]}")
         self._snapshot(job, at, "end")
         try:
             report = at.monitor.report()
         except Exception:
             return
         fired = [("rule", row["rule"]) for row in report["fired"] if not (at.logged and row["rule"] == "capability")]
-        fired += [("checkpoint", row["name"]) for row in report["checkpoints"]]
+        fired += [("checkpoint", row["name"]) for row in report["checkpoints"]
+                  if (f"{row['name']}:{row['reason']}" if row.get("reason") else row["name"]) not in at.announced]
         if at.watch_errors or at.snapshot_failed:
             fired.append(("observer", "observer_failed"))
         for kind, name in fired:
@@ -337,7 +368,7 @@ class NativeController(Controller):
                 materialize(cwd, before)
             watch = None
             if implement:
-                at.monitor = self._monitor(job, cwd)
+                at.monitor = self._monitor(job, cwd, notify=lambda row: self._announce(job, at, row))
                 watch = self._watcher(job, at)
             seq = self._reserve()
             argv = opencode_run.argv(config, model=model, agent=self._agent(job),

@@ -39,6 +39,9 @@ if sys.argv[1] == "session":
     export["info"]["location"]["directory"] = os.getcwd()
     if os.path.exists(os.path.join(HERE, "unsettled")):  # the export never shows an idle message
         export["messages"] = export["messages"][:-1]
+    if os.path.exists(os.path.join(HERE, "compactions")):  # completed compaction messages, as the export of probe mb1 has
+        for n in range(int(open(os.path.join(HERE, "compactions")).read())):
+            export["messages"].insert(1, {"type": "compaction", "id": "msg_c%d" % n, "status": "completed", "reason": "auto"})
     if os.path.exists(os.path.join(HERE, "foreign")):  # a middle assistant message answered by another model
         export["messages"][1]["model"] = {"id": "big", "providerID": "cloud", "variant": "default"}
     json.dump(export, sys.stdout)
@@ -421,6 +424,33 @@ def test_snapshots_exist_at_turn_start_and_end(env):
     assert stat.S_IMODE((env.state / "supervision" / f"{result.job.label}.json").stat().st_mode) == 0o600
     assert stat.S_IMODE((env.state / "supervision").stat().st_mode) == 0o700
     assert not [row for row in env.journal() if row["event"] == "supervision"]  # nothing fired: no journal event
+
+
+def test_a_checkpoint_is_journaled_and_printed_when_it_fires_not_at_turn_end(env, capsys):
+    env.script([shell("true")])
+    result = env.run(supervision={"inspect_requests": 0})
+    assert result.outcome == "completed" and result.commit  # a checkpoint never stops a turn
+    rows = env.journal()
+    names = [row["event"] for row in rows]
+    fired = [i for i, row in enumerate(rows) if row["event"] == "supervision"]
+    assert [(rows[i]["phase"], rows[i]["outcome"]) for i in fired] == [("checkpoint", "inspect")]  # once, not again at the end
+    assert fired[0] < names.index("session") < names.index("turn.end")  # written while the stream was read
+    err = capsys.readouterr().err.splitlines()
+    assert len(err) == 1 and err[0].startswith("tld: native checkpoint inspect:requests of p1-")
+    assert "the turn goes on" in err[0] and "grep" not in err[0] and "a.txt" not in err[0]
+    assert [c["name"] for c in env.snapshot(result.job.label)["checkpoints"]] == ["inspect"]
+
+
+def test_compactions_of_the_export_are_counted_at_turn_end_and_fire_the_checkpoint(env, capsys):
+    (env.tmp / "compactions").write_text("2")
+    env.script([shell("true")])
+    result = env.run(supervision={"inspect_compactions": 1})
+    assert result.outcome == "completed" and result.commit
+    snapshot = env.snapshot(result.job.label)
+    assert snapshot["counters"]["compactions"] == 2
+    assert [(c["name"], c["reason"]) for c in snapshot["checkpoints"]] == [("inspect", "compactions")]
+    assert [(r["phase"], r["outcome"]) for r in env.journal() if r["event"] == "supervision"] == [("checkpoint", "inspect")]
+    assert capsys.readouterr().err.count("native checkpoint inspect:compactions") == 1
 
 
 def test_snapshot_is_refreshed_while_the_turn_runs(env, monkeypatch):

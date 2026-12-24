@@ -192,6 +192,15 @@ def shows_models(data) -> bool:
             and any(m.get("type") == "assistant" for m in messages))
 
 
+def compactions(data) -> int | None:
+    """The compaction messages of an export (`type` `compaction`, whatever the status), or `None` when it holds no list
+    of messages: the count is then `unknown`."""
+    messages = data.get("messages") if isinstance(data, dict) else None
+    if not isinstance(messages, list):
+        return None
+    return sum(1 for m in messages if isinstance(m, dict) and m.get("type") == "compaction")
+
+
 def settled_data(data, session, cwd) -> bool:
     """The export of this turn shows a finished turn: outcome `succeeded`."""
     info = data.get("info") if isinstance(data, dict) else None
