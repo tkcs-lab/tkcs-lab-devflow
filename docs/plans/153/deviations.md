@@ -47,6 +47,7 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 - worker: The CI job has one extra step: systemd cgroup driver and kernel.core_pattern=core on the throwaway runner; it inherits the top-level read-only permissions instead of a job-level block, as test_ci_workflows.py requires
 - review: Left open from the security review: image environment values are checked only in the command environment, and the never-sent canary of the worktree call is checked only on the caller side
 - review: The pinned image digests of the test Dockerfile were pulled once and not checked separately against the official repositories
+- review: Some commits of the CI fix have no Plan-Phase line or keep it in a separate paragraph; the merge commit carries the trailer
 
 ## p6b-docker-limits
 
