@@ -73,7 +73,7 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p10-retire
 
-- pending
+- review: The phase commits have no Plan-Phase line; the merge commit carries the trailer
 
 ## Final review
 
