@@ -253,6 +253,8 @@ def test_volume_holder_and_command_argument_lists_are_exact(docker, engine):
                       "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                       "--read-only", "--user", "1000:1000", "--pids-limit", "64", "--cpus", "1",
                       "--memory", str(512 * 1024**2 + 256 * 1024**2), "--log-driver", "none", "--no-healthcheck",
+                      "--ipc", "private", "--cgroupns", "private", "--ulimit", "core=1",
+                      "--ulimit", "nofile=1024:1024",
                       "--mount", f"type=volume,source=tvr-{JOB},target=/stage",
                       "--mount", "type=bind,source=/usr/local/lib/tld-verify-runner,target=/opt/tvr,readonly",
                       "--entrypoint", "timeout", "sha256:" + "ab" * 32, "-s", "KILL", "3660", "/usr/bin/python3",

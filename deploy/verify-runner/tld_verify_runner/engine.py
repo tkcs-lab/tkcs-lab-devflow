@@ -399,6 +399,7 @@ class Engine:
                 "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only",
                 "--user", f"{config.workload_uid}:{config.workload_gid}", "--pids-limit", "64", "--cpus", "1",
                 "--memory", str(limits.scratch_bytes + 256 * MIB), "--log-driver", "none", "--no-healthcheck",
+                "--ipc", "private", "--cgroupns", "private", "--ulimit", "core=1", "--ulimit", "nofile=1024:1024",
                 "--mount", f"type=volume,source=tvr-{job_id},target=/stage",
                 "--mount", f"type=bind,source={config.package_dir},target=/opt/tvr,readonly",
                 "--entrypoint", "timeout", config.image, "-s", "KILL", str(limits.seconds + 60), config.python,
