@@ -120,6 +120,17 @@ Record one pass or fail line per item, with the output. Each step is a check tha
 - **A preflight problem restarts the service in a loop.** When a problem is found at start, the service prints each `problem: ...` line to the journal and exits with 1; systemd starts it again every 2 seconds without a limit (`Restart=always`, `RestartSec=2`, `StartLimitIntervalSec=0`). Meanwhile the socket stays open, and a client that connects gets no reason: it waits until its own timeout. Stop the loop with `sudo systemctl stop tld-verify-launcher.socket tld-verify-launcher.service`, run the preflight by hand (install step 3) and fix the first problem.
 - **`worktree: .venv.partial-verify exists already`.** An older client left it after a failed publication of a virtual environment; remove the directory from the worktree by hand.
 
+## Upgrade
+
+1. `sudo systemctl stop tld-verify-launcher.socket tld-verify-launcher.service` (the stop of the service runs `--reconcile`).
+2. From a fresh checkout of the new release tag, kept as for the install, run the same `install.sh ... install` command. It replaces the program files and the units, removes modules that no longer exist and keeps both JSON files.
+3. Compare the two kept JSON files with the new `config/launcher.example.json` and `config/client.example.json`; the launcher refuses a file with unknown or missing keys, so add new keys by hand.
+4. `sudo systemctl daemon-reload && sudo systemd-tmpfiles --create`.
+5. Run the preflight as in install step 3; it must print `preflight: ok`.
+6. `sudo systemctl start tld-verify-launcher.socket`.
+7. When the client directory or `compose.verify-runner.yml` changed, recreate only the controller and compare `docker inspect` as in install step 5.
+8. Run the acceptance script and the leftover check again.
+
 ## Rollback
 
 1. `sudo systemctl disable --now tld-verify-launcher.socket tld-verify-launcher.service` (the service's stop runs `--reconcile`).
