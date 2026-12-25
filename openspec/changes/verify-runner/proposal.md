@@ -11,7 +11,8 @@ the repository ships none: a deployment whose controller container cannot create
 - A deployable runner: a client the controller executes, a private Unix socket, a host launcher and one throwaway
   verifier container per invocation.
 - Deployment files, install and rollback steps, an acceptance script and an adversarial procedure.
-- This repository's test run removes the temporary files of passed tests, so its suite fits the default scratch limit.
+- This repository's test run removes the temporary files of passed tests, so its suite fits the default scratch limit,
+  and its seed-tool tests use the interpreter that runs them.
 
 ## Capabilities
 

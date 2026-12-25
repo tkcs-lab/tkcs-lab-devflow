@@ -6,13 +6,13 @@
 
 **Use it:** An administrator runs `deploy/verify-runner/install.sh`, fills two small JSON files, starts one systemd socket, adds one Compose override and sets `runner` in the native configuration. Native runs then execute every repository command in a throwaway container. `acceptance/accept.py` and the guide show what to check before a live run.
 
-**Scope:** A new deployable component (Linux 6.5 or later), its tests, one CI job and a guide. The `tld` package and both adapters do not change. Nothing is deployed or started by this work. This repository's test run now deletes the temporary files of passed tests.
+**Scope:** A new deployable component (Linux 6.5 or later), its tests, one CI job and a guide. The `tld` package and both adapters do not change. Nothing is deployed or started by this work. This repository's test run now deletes the temporary files of passed tests, and one test file takes the interpreter that runs it.
 
 **Security:** The launcher drives Docker, so taking it over means root on the host. It accepts only one configured container, lets the caller choose no image, mount or host path, and never opens a file of the caller's trees. Verifiers have no network or capability and a read-only root. The pull request changes the workflow `.github/workflows/test.yml`.
 
-**Performance:** Each invocation copies its trees in and out and starts two containers. At the contract's one CPU this repository's full suite takes roughly 40 minutes, so `verify_seconds` must be set near 3600.
+**Performance:** Each invocation copies its trees in and out and starts two containers. At the contract's one CPU this repository's full suite took 34 minutes on a stand-in, so `verify_seconds` is set to 3600. A phase evaluation runs the suite at least three times. More CPUs shorten it only with parallel tests (decision O1).
 
-**Review focus:** How results return without hiding a changed input (3.4). Who may connect (3.6). Cleanup and deadlines (3.6). The worktree preparation (3.5).
+**Review focus:** How results return without hiding a changed input (3.4). Who may connect (3.6). Cleanup and deadlines (3.6). The worktree preparation (3.5). The three owner decisions at the end of Risks and open questions.
 
 ## Goal
 
@@ -220,14 +220,6 @@ Every object carries the labels `tld.verify-runner=1` and `tld.verify-runner.job
 
 Two test-only changes let this repository's suite pass in a verifier. `pyproject.toml` gains `tmp_path_retention_policy = "failed"` under `[tool.pytest.ini_options]`. The test `test_read_bytes_reads_at_most_limit_plus_one_when_the_file_grew` in `tests/core/test_sysml_files.py` patches `os.fstat` for its whole duration, which breaks the new cleanup at teardown; the patch moves into `with monkeypatch.context()`. `tests/core/test_verify_seed_tools.py` takes its interpreter from `shutil.which("python3")`; four of its tests fail where that interpreter has no PyYAML, so it uses `sys.executable`, the one running the tests (30 of 30 then pass on the stand-in). No assertion changes. The runner itself never raises a limit. The full suite must pass unsplit through the runner before the phases are done (p6b) and again on the target (ma3), and any repository baseline that is evaluated through the runner must contain this change.
 
-### 3.11 What a runner failure does to a run
-
-`tld` cannot tell status 197 from a failing command. With a seed every check begins with `prepare-repo`, whose failure is `NeedsHuman` (`native.py:988`), and so is a worktree preparation: the run stops for a person. A runner failure during the command itself is recorded as a failed check: it can use one implementation attempt, including a worker turn, before the next check stops at preparation; a phase evaluation loses one of its two attempts; on the baseline run it is stored as a failing baseline; an `expect_exit` entry never matches it. The smallest remedy is a `tld` change that treats the documented status 197 as `NeedsHuman` (owner decision O2); without it the guide tells the operator to read stderr for `tld-verify-runner:` before trusting a failed check.
-
-### 3.12 Measured and assumed
-
-Pending: unsplit full-suite runs at 1, 2 and 4 CPUs.
-
 ### 3.10 Spec and architecture changes
 
 The spec change `openspec/changes/verify-runner/` adds the capability `verification-runner`. The architecture change `sysml/changes/verify-runner/`:
@@ -236,6 +228,27 @@ The spec change `openspec/changes/verify-runner/` adds the capability `verificat
 added part def Delivery::VerificationRunner
 added dependency Delivery::dependency(VerificationRunner->Adapter::WorkerSandbox)
 ```
+
+### 3.11 What a runner failure does to a run
+
+`tld` cannot tell status 197 from a failing command. With a seed every check begins with `prepare-repo`, whose failure is `NeedsHuman` (`native.py:988`), and so is a worktree preparation: the run stops for a person. A runner failure during the command itself is recorded as a failed check: it can use one implementation attempt, including a worker turn, before the next check stops at preparation; a phase evaluation loses one of its two attempts; on the baseline run it is stored as a failing baseline; an `expect_exit` entry never matches it. The smallest remedy is a `tld` change that treats the documented status 197 as `NeedsHuman` (owner decision O2); without it the guide tells the operator to read stderr for `tld-verify-runner:` before trusting a failed check.
+
+### 3.12 Measured and assumed
+
+All figures come from a stand-in image on a cgroup v1 host with 4 CPUs: separate containers per step, a 496 MiB tmpfs, a 2 GiB memory limit and 64 processes, without the holder or the shared slice.
+
+| Full suite, unsplit | Time | Memory peak | Scratch peak | Processes |
+|---|---|---|---|---|
+| 1 CPU, as `verify` runs it | 34 min | 454 MiB | 182 MiB | 15 |
+| 2 CPUs | 34 min | 518 MiB | 182 MiB | 16 |
+| 4 CPUs | 32 min | 452 MiB | 182 MiB | 16 |
+| 1 CPU, 4 parallel workers | 37 min | 1045 MiB | 237 MiB | 37 |
+| 2 CPUs, 2 parallel workers | 21 min | 736 MiB | 237 MiB | 26 |
+| 4 CPUs, 4 parallel workers | 17 min | 1084 MiB | 237 MiB | 38 |
+
+- **Measured:** the suite fits the scratch, memory and process limits. More CPUs alone, or parallel workers on one CPU, do not shorten it; both together halve it. The serial runs left only directories, files and symlinks in both trees: no hard link, special file or unusual mode.
+- **Measured failures:** the serial runs each had 4, all the missing PyYAML of 3.9. The parallel runs also needed a fixed random seed (`tests/core/test_guard_mutations.py` draws test names at collection) and had 9 socket paths too long in `tests/adapters/opencode/test_quick.py`; on 1 CPU two timing tests failed as well. The parallel runs are a throughput probe, not a passing configuration.
+- **Assumed, to be shown before a live run:** the figures hold on the target image and hardware (ma3); the memory peak with the holder's tmpfs charged to the same slice stays under 2 GiB, and the slice accounts as 3.7 says (p6b, ma2); the image's Python has what the tests need (ma3); `verify_seconds` 3600 leaves enough margin over 34 minutes (ma3).
 
 ## ADRs
 
@@ -295,6 +308,18 @@ Report: loaded or not. The runner does not close this gap: until this probe is d
 | A runner failure looks like a failed check to `tld` | a wasted attempt or a wrong baseline (3.11) | stderr line; decision O2 |
 
 A worker that finds the named code different from section 2 stops with `status=blocked`.
+
+### Owner decisions
+
+None of these blocks implementing the phases below; the plan builds the runner at the released contract's limits.
+
+| | Question | If yes | If no | Recommendation |
+|---|---|---|---|---|
+| O1 | Allow verification more than one CPU? | A separate change: a `verify_cpus` setting in the native configuration (default 1) passed to the runner's limits in `native.py`, the slice quota to match; in this repository `pytest-xdist` in the test requirements and seed, fixed test names, shorter socket paths, `-n` in the verify commands. On the stand-in: 34 to 17 minutes per suite run | the suite takes its serial time; nothing changes | decide after ma3 shows the real times |
+| O2 | Should `tld` treat the runner status 197 as "needs a person"? | A small separate `tld` change | 3.11 applies: a runner failure can cost an attempt or store a wrong baseline | yes |
+| O3 | What to do about a host that pipes core dumps to a handler? Preflight refuses it | either set the host's `kernel.core_pattern` to a plain file name, or set `accept_piped_core` and keep the handler | the launcher does not start on such a host | change the host setting; accepting means repository code can feed input to a root handler |
+
+Settled without a decision: the holder and the command share one slice that enforces the unit's limits, so no overhead allowance is needed (3.7); only directories, files and symlinks travel (3.4).
 
 ## Implementation manifest
 
@@ -460,7 +485,7 @@ phases:
       - "the job verify-runner exists in .github/workflows/test.yml, sets VERIFY_RUNNER_REQUIRED=1, and the pull request names that workflow under Security"
   - id: p6b-docker-limits
     title: Docker tests for limits, cleanup, authentication and the acceptance script
-    depends_on: [p6-docker-tests, p8-acceptance]
+    depends_on: [p6-docker-tests, p8-acceptance, p9-pytest-scratch]
     complexity: M
     touches: [tests/core/test_verify_runner_limits.py, tests/verify_runner_launcher_wrapper.py, deploy/verify-runner/tld_verify_runner/wire.py, deploy/verify-runner/tld_verify_runner/request.py, deploy/verify-runner/tld_verify_runner/config.py, deploy/verify-runner/tld_verify_runner/tree.py, deploy/verify-runner/tld_verify_runner/holder.py, deploy/verify-runner/tld_verify_runner/engine.py, deploy/verify-runner/tld_verify_runner/launcher.py, deploy/verify-runner/tld_verify_runner/client.py, deploy/verify-runner/bin/tld-verify-runner, deploy/verify-runner/bin/tld-verify-launcher]
     edit: [tests/core/test_verify_runner_limits.py, tests/verify_runner_launcher_wrapper.py, deploy/verify-runner/tld_verify_runner/wire.py, deploy/verify-runner/tld_verify_runner/request.py, deploy/verify-runner/tld_verify_runner/config.py, deploy/verify-runner/tld_verify_runner/tree.py, deploy/verify-runner/tld_verify_runner/holder.py, deploy/verify-runner/tld_verify_runner/engine.py, deploy/verify-runner/tld_verify_runner/launcher.py, deploy/verify-runner/tld_verify_runner/client.py, deploy/verify-runner/bin/tld-verify-runner, deploy/verify-runner/bin/tld-verify-launcher]
