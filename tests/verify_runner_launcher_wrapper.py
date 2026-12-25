@@ -48,10 +48,10 @@ def main(argv: list[str]) -> int:
     if "LISTEN_FDS" in os.environ:
         os.environ["LISTEN_PID"] = str(os.getpid())
     authenticator = launcher.authenticate if mode == "real" else accept_everyone
-    factory = Engine
+    factory = partial(Engine, package_owner=os.getuid())
     if "VERIFY_RUNNER_WRAPPER_CALL_TIMEOUT" in os.environ:
         limit = float(os.environ["VERIFY_RUNNER_WRAPPER_CALL_TIMEOUT"])
-        factory = lambda config: Engine(config, run=partial(limited_run, limit))  # noqa: E731
+        factory = lambda config: Engine(config, run=partial(limited_run, limit), package_owner=os.getuid())  # noqa: E731
     return launcher.main(argv, load_config=partial(config_module.load, require_root=False),
                          engine_factory=factory, authenticator=authenticator)
 

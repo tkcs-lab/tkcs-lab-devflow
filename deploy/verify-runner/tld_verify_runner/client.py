@@ -26,7 +26,6 @@ from typing import Any, BinaryIO, Mapping, Sequence
 
 from . import RUNNER_FAILED, tree, wire
 from .config import PATH_CHARS, ClientConfig
-from .holder import reason_line
 from .request import LIMIT_KEYS
 
 PREFIX = "tld-verify-runner: "
@@ -280,6 +279,24 @@ def _renameat2(old_fd: int, old: str, new_fd: int, new: str) -> None:
         raise OSError(number, os.strerror(number))
 
 
+def _discard_partial(project_fd: int, partial_fd: int) -> None:
+    """Best effort after a failed publication: empty the directory we created, by descriptor, and remove it only
+    while the name still leads to that same directory. A leftover would block every later preparation."""
+    try:
+        before = os.fstat(partial_fd)
+        os.fchmod(partial_fd, 0o700)
+        for child in os.listdir(partial_fd):
+            if stat.S_ISDIR(os.stat(child, dir_fd=partial_fd, follow_symlinks=False).st_mode):
+                tree._rmtree(partial_fd, child)
+            else:
+                os.unlink(child, dir_fd=partial_fd)
+        now = os.stat(PARTIAL, dir_fd=project_fd, follow_symlinks=False)
+        if (now.st_dev, now.st_ino) == (before.st_dev, before.st_ino):
+            os.rmdir(PARTIAL, dir_fd=project_fd)
+    except OSError:
+        pass
+
+
 def publish_venv(project_fd: int, plan: tree.Plan, spool: BinaryIO) -> None:
     """Write the `.venv` of a result into a new `.venv.partial-verify` and publish it without replacing anything."""
     inner, root = venv_plan(plan)
@@ -294,13 +311,17 @@ def publish_venv(project_fd: int, plan: tree.Plan, spool: BinaryIO) -> None:
     except OSError as error:
         _fail(f"worktree: {PARTIAL} was replaced ({errno.errorcode.get(error.errno, error.errno)})")
     try:
-        tree.apply(inner, spool, {"project": partial_fd}, last=NO_MARKER)
-        os.fchmod(partial_fd, root.mode)
-        os.utime(partial_fd, ns=(root.mtime_ns, root.mtime_ns))
         try:
-            _renameat2(project_fd, PARTIAL, project_fd, VENV)
-        except OSError as error:
-            _fail(f"worktree: {VENV} cannot be published ({errno.errorcode.get(error.errno, error.errno)})")
+            tree.apply(inner, spool, {"project": partial_fd}, last=NO_MARKER)
+            os.fchmod(partial_fd, root.mode)
+            os.utime(partial_fd, ns=(root.mtime_ns, root.mtime_ns))
+            try:
+                _renameat2(project_fd, PARTIAL, project_fd, VENV)
+            except OSError as error:
+                _fail(f"worktree: {VENV} cannot be published ({errno.errorcode.get(error.errno, error.errno)})")
+        except BaseException:
+            _discard_partial(project_fd, partial_fd)
+            raise
     finally:
         os.close(partial_fd)
 
@@ -403,7 +424,7 @@ def _write(stream: BinaryIO, data: bytes) -> None:
 
 
 def say(reason: str) -> None:
-    line = (b"\n" if _open_line[0] else b"") + PREFIX.encode() + reason_line(reason) + b"\n"
+    line = (b"\n" if _open_line[0] else b"") + PREFIX.encode() + wire.one_line(reason).encode("ascii") + b"\n"
     _open_line[0] = False
     try:
         sys.stderr.buffer.write(line)
@@ -413,7 +434,7 @@ def say(reason: str) -> None:
 
 
 def _relayed(payload: bytes) -> str:
-    return reason_line(payload.decode("utf-8", "replace")).decode("ascii")
+    return wire.one_line(payload)
 
 
 # --- free space ---

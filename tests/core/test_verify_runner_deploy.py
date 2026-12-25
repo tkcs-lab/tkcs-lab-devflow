@@ -147,6 +147,16 @@ def test_examples_load_and_match_the_plan_values(tmp_path: Path) -> None:
     assert loaded.worktree_root == launcher["worktree_root"] and loaded.scratch_root == launcher["scratch_root"]
 
 
+# ---- architecture model ----
+
+def test_the_architecture_model_makes_the_runner_provide_the_worker_sandbox() -> None:
+    delivery = (ROOT / "sysml" / "model" / "delivery.sysml").read_text()
+    adapter = (ROOT / "sysml" / "model" / "adapter.sysml").read_text()
+    assert "part def VerificationRunner {" in delivery
+    assert "dependency from VerificationRunner to Adapter::WorkerSandbox;" in delivery
+    assert "package Adapter" in adapter and "part def WorkerSandbox {" in adapter
+
+
 # ---- installer ----
 
 def _stub_path(tmp_path: Path, systemctl_active: set[str] | None = None, name: str = "stubbin") -> tuple[dict[str, str], Path]:
@@ -284,6 +294,75 @@ def test_uninstall_reconciles_before_it_removes(tmp_path: Path) -> None:
     assert first == f"--config {prefix}/etc/tld-verify-runner/launcher.json --reconcile"
     assert "bin" in seen.read_text()  # the installed tree was still there when it ran
     assert not (prefix / "usr/local/lib/tld-verify-runner").exists()
+
+
+def test_install_removes_stale_modules_and_subdirectories(tmp_path: Path) -> None:
+    env, _ = _stub_path(tmp_path)
+    prefix = tmp_path / "root"
+    prefix.mkdir()
+    assert _run(env, prefix, "install").returncode == 0
+    for package in ("usr/local/lib/tld-verify-runner/tld_verify_runner",
+                    "usr/local/share/tld-verify-runner/client/tld_verify_runner"):
+        directory = prefix / package
+        before = _files(prefix)
+        (directory / "old_module.py").write_text("x = 1\n")
+        (directory / ".hidden").write_text("x")
+        (directory / "__pycache__").mkdir()
+        (directory / "__pycache__" / "wire.pyc").write_text("x")
+        (directory / "linked.py").symlink_to(directory / "wire.py")
+        (directory / "wire.py").write_text("# tampered\n")
+        assert _run(env, prefix, "install").returncode == 0
+        assert _files(prefix) == before
+        assert sorted(p.name for p in directory.iterdir() if p.is_dir() or p.is_symlink()) == []
+        assert (directory / "wire.py").read_text() == (RUNNER / "tld_verify_runner/wire.py").read_text()
+
+
+@pytest.mark.parametrize("entry", ["tld-verify:x:0:0::/root:/usr/sbin/nologin",
+                                   "tld-verify:x:998:998::/home/x:/bin/bash"])
+def test_install_refuses_an_existing_account_that_is_not_a_service_account(tmp_path: Path, entry: str) -> None:
+    env, _ = _stub_path(tmp_path)
+    getent = tmp_path / "stubbin" / "getent"
+    getent.write_text(f'#!/bin/sh\n[ "$1 $2" = "passwd tld-verify" ] && echo "{entry}"\nexit 0\n')
+    getent.chmod(0o755)
+    prefix = tmp_path / "root"
+    prefix.mkdir()
+    result = _run(env, prefix, "install")
+    assert result.returncode != 0 and "tld-verify" in result.stderr
+    assert _files(prefix) == []
+
+
+def test_install_accepts_an_existing_service_account(tmp_path: Path) -> None:
+    env, _ = _stub_path(tmp_path)
+    getent = tmp_path / "stubbin" / "getent"
+    getent.write_text('#!/bin/sh\n[ "$1 $2" = "passwd tld-verify" ] && echo "tld-verify:x:998:998::/nonexistent:/usr/sbin/nologin"\nexit 0\n')
+    getent.chmod(0o755)
+    prefix = tmp_path / "root"
+    prefix.mkdir()
+    assert _run(env, prefix, "install").returncode == 0
+
+
+def test_uninstall_as_root_reconciles_as_the_service_user(tmp_path: Path) -> None:
+    env, _ = _stub_path(tmp_path)
+    bin_dir = tmp_path / "stubbin"
+    for name, body in {
+        "id": '#!/bin/sh\n[ "$1" = -u ] && echo 0\n[ "$1" = -gn ] && echo tld-verify\nexit 0\n',
+        "getent": '#!/bin/sh\n[ "$1 $2" = "passwd tld-verify" ] && echo "tld-verify:x:998:998::/nonexistent:/sbin/nologin"\nexit 0\n',
+        "runuser": f'#!/bin/sh\necho "runuser $*" >> "{tmp_path}/runuser.log"\nshift 7\nexec "$@"\n',
+    }.items():
+        (bin_dir / name).write_text(body)
+        (bin_dir / name).chmod(0o755)
+    prefix = tmp_path / "root"
+    prefix.mkdir()
+    assert _run(env, prefix, "install").returncode == 0
+    launcher = prefix / "usr/local/lib/tld-verify-runner/bin/tld-verify-launcher"
+    launcher.write_text("#!/bin/sh\nexit 0\n")
+    launcher.chmod(0o755)
+    assert _run(env, prefix, "uninstall").returncode == 0, "uninstall failed"
+    logged = (tmp_path / "runuser.log").read_text().splitlines()
+    assert logged == [f"runuser -u tld-verify -g tld-verify -G docker -- {launcher} --config {prefix}/etc/tld-verify-runner/launcher.json --reconcile"]
+    (bin_dir / "runuser").unlink()
+    assert _run(env, prefix, "install").returncode == 0
+    assert "runuser" in _run(env, prefix, "uninstall").stderr  # no runuser: nothing is removed, and it says so
 
 
 @pytest.mark.parametrize("args", [[], ["--client-gid", "x", "install"], ["--client-gid", "1"],

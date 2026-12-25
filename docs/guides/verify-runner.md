@@ -10,11 +10,11 @@ Three parts:
 
 - **Client** (`bin/tld-verify-runner`), the program named by `runner`. It runs in the controller container, packs the project and home trees (only directories, regular files with one link, and symbolic links; anything else is refused), sends them over a Unix socket and applies the returned changes after checking the whole result. For a worktree preparation it sends only `.gitignore`, `tests/requirements.txt`, a stand-in Git directory and the home, and takes back only the new `.venv`.
 - **Launcher** (`bin/tld-verify-launcher`), a systemd service on the host, socket-activated, one job at a time. It accepts only the configured controller container, validates the request, drives the Docker CLI and removes everything it made.
-- **Verifier**, per job two containers and one size-limited tmpfs volume under one systemd slice (CPU, memory, processes; the scratch limit is the size of the tmpfs volume): a holder (never runs repository code; it unpacks and exports the trees) and the command container (read-only root, no network, no capability, `no-new-privileges`, the configured unprivileged user, CPU, memory, process and scratch limits of the slice).
+- **Verifier**, per job two containers and one size-limited tmpfs volume under one systemd slice (CPU, memory and processes, shared by the two containers; the scratch limit is the size of the tmpfs volume, `scratch_bytes` minus 16 MiB, at most 200000 inodes): a holder (never runs repository code; it unpacks and exports the trees) and the command container (read-only root, no network, no capability, `no-new-privileges`, the configured unprivileged user, the limits of the slice and the scratch volume).
 
-The container image is chosen by the administrator in the launcher configuration; the caller chooses no image, mount, option or host path. Requirements: Linux 6.5 or later (`SO_PEERPIDFD`), Docker Engine 26 or later with cgroup v2 and the systemd cgroup driver, a seccomp profile that is not `unconfined`, no user-namespace remapping. `--preflight` checks them.
+The container image is chosen by the administrator in the launcher configuration; the caller chooses no image, mount, option or host path. The image must hold `/usr/bin/env`, a `timeout` that accepts `-s KILL` (GNU coreutils), the interpreter named by `python`, and `git` and `node`, both on the `verify_path` of the native configuration; it must declare no `VOLUME` (preflight refuses it); every interpreter that a worktree's virtual environment may link to must exist in it and be listed in `client.json`. [`tests/fixtures/verify-runner/Dockerfile`](../../tests/fixtures/verify-runner/Dockerfile) is a working example. Requirements: Linux 6.5 or later (`SO_PEERPIDFD`), Docker Engine 26 or later with cgroup v2 and the systemd cgroup driver, a seccomp profile that is not `unconfined`, no user-namespace remapping. `--preflight` checks them.
 
-The limits are the released contract's: 1 CPU, 2 GiB memory and no swap, 64 processes, 512 MiB scratch (tmpfs pages count against the 2 GiB, so scratch and memory share them). A request for anything else is refused; a limit is never raised. Memory, processes and CPUs must equal the configured `unit`; seconds, log bytes and scratch bytes may not exceed the configured `max`.
+The limits are the released contract's: 1 CPU, 2 GiB memory and no swap, 64 processes, 512 MiB of scratch requested. The slice's memory, process and CPU limits are shared by the holder and the command container, so the command gets what the holder leaves. The scratch volume is `scratch_bytes` minus 16 MiB (496 MiB at 512 MiB) with at most 200000 inodes, and its tmpfs pages count against the 2 GiB, so scratch and memory share them. A request is refused when its memory, processes or CPUs differ from the configured `unit`, when its seconds, log bytes or scratch bytes exceed the configured `max`, or when its scratch bytes are below 64 MiB; lower values of seconds, log bytes and scratch bytes are accepted. A limit is never raised.
 
 ## Install
 
@@ -49,7 +49,7 @@ Then, by hand:
        --config /etc/tld-verify-runner/launcher.json --preflight
    ```
 4. `sudo systemctl enable --now tld-verify-launcher.socket`.
-5. Add `deploy/verify-runner/compose.verify-runner.yml` to the controller's Compose files. A wrapper that names its files with `-f` does not load an override by itself: add one `-f compose.verify-runner.yml` by hand, after saving the old wrapper and `docker inspect` of both containers. Recreate only the controller, then compare `docker inspect`: the two new read-only mounts (`/run/tld-verify` and the client directory at `/opt/tld-verify-runner`) must be the only difference.
+5. Add `deploy/verify-runner/compose.verify-runner.yml` to the controller's Compose files. A wrapper that names its files with `-f` does not load an override by itself: add one `-f compose.verify-runner.yml` by hand, after saving the old wrapper and `docker inspect` of both containers. The Compose file takes the host path of the client directory from `VERIFY_RUNNER_CLIENT_DIR` (default `/usr/local/share/tld-verify-runner/client`); set it in the environment of the Compose command when the client was installed elsewhere. Recreate only the controller, then compare `docker inspect`: the two new read-only mounts (`/run/tld-verify` and the client directory at `/opt/tld-verify-runner`) must be the only difference.
 6. Set the native configuration (below).
 
 ## The two configuration files
@@ -70,16 +70,22 @@ Then, by hand:
 | `python` | interpreter inside the image; `docker`: path of the Docker CLI |
 | `package_dir` | the host directory that holds `tld_verify_runner` |
 
-`package_dir` must be `/usr/local/lib/tld-verify-runner`, where the installer puts the package; the shipped `launcher.example.json` uses that value. An existing `launcher.json` is kept on upgrade, so a host installed from an earlier example must correct `package_dir` there by hand. Preflight does not probe `package_dir`. A missing directory shows as `runner: the job could not be started`; a directory without the package makes the holder exit and usually shows as `runner: the unit limits could not be confirmed`, not as a preflight problem.
+`package_dir` must be `/usr/local/lib/tld-verify-runner`, where the installer puts the package; the shipped `launcher.example.json` uses that value. An existing `launcher.json` is kept on upgrade, so a host installed from an earlier example must correct `package_dir` there by hand. Preflight refuses a `package_dir` that is missing or a symlink, and one whose parents, `tld_verify_runner/` or `.py` files are not plain items owned by root and not writable by group or others (a sticky parent such as `/tmp` is accepted); its probe container also imports `tld_verify_runner.holder` from it, so a directory without the package is a `problem:` line too. The same rule is applied to `launcher.json`.
 
 **`client.json`** (next to `bin/` in the client directory; the controller sees it at `/opt/tld-verify-runner/client.json`): `socket` (`/run/tld-verify/launcher.sock`), `worktree_root` and `scratch_root` (the same values as in the launcher), `interpreters` (absolute paths a virtual-environment link may point to).
 
 ## Native configuration
 
 ```json
-"runner": "/opt/tld-verify-runner/bin/tld-verify-runner",
-"max_parallel": 1, "verify_seconds": 3600, "output_bytes": 16777216
+{
+  "runner": "/opt/tld-verify-runner/bin/tld-verify-runner",
+  "max_parallel": 1,
+  "verify_seconds": 3600,
+  "output_bytes": 16777216
+}
 ```
+
+These are the keys to change; the other keys of the native configuration stay as they are.
 
 - `max_parallel` must be 1: the launcher serves one job at a time, and time spent waiting counts against the caller's limit.
 - `verify_seconds` 3600 is a limit per command (it may not exceed the launcher's `max.seconds`, 7200 in the example, or the request is refused). One seeded check holds this repository's full suite twice (`verify.fast`, `verify.dod`), and each suite run took about 34 minutes on a one-CPU stand-in. Raise it, and `max.seconds` with it, if the target host is slower.
@@ -104,15 +110,42 @@ The script cannot see verifier processes from inside the controller (the leftove
 
 Record one pass or fail line per item, with the output. Each step is a check that something is refused or cleaned up.
 
+To start a job by hand (steps 4, 5, 7 and 8), inside the controller as the controller user, with `scratch_root` `/tmp` and the example limits; the acceptance script makes the same call. Replace the command after `--`, and remove `$d` afterwards:
+
+```sh
+d=$(mktemp -d /tmp/tld-verify-XXXXXXXX) && mkdir "$d/project" "$d/runtime"
+HOME="$d/runtime" PATH=/usr/bin:/bin \
+TLD_WORKER_LIMITS='{"seconds":600,"log_bytes":1048576,"memory_bytes":2147483648,"scratch_bytes":536870912,"processes":64,"cpus":1}' \
+  /opt/tld-verify-runner/bin/tld-verify-runner worker-verify "$d/project" "$d/runtime" - - -- /bin/sh -c 'sleep 300'
+```
+
+
 1. **Connection from the worker.** From the OpenCode server's container (same user id as the controller, no socket mount): the socket path does not exist. Where a path to it can be made (for example a debug mount), a connection is refused by the peer check and the launcher starts no container.
-2. **Connection from the host.** As root and as an unprivileged user, connect to `/run/tld-verify/launcher.sock` and send a well-formed header. A user outside the socket's group cannot open it. A process that can open it but is not in the controller container gets an `F` frame (root: `peer: wrong user or group`) and nothing starts (`docker ps -a` shows no new `tvr-` container).
-3. **A user scope named like the controller's.** As a host user with the workload uid and gid, in the socket's group, start a transient scope named `docker-<controller container id>.scope` (for example with `systemd-run --user --scope --unit`) and connect from inside it. The launcher compares the whole cgroup path with the controller's, not just the last component, and must refuse. Record the reason in the `F` frame and, from the same process that connects, `/proc/self/cgroup`. The step passes only when the last component of that path is exactly `docker-<full id>.scope` with the full id of the running controller (from `docker inspect`), its whole path differs from the controller's, and the reason is `peer: not in the controller container`. The reason alone does not tell the name check from the whole-path check, and `peer: wrong user or group` means the scope never reached either.
+2. **Connection from the host.** As root and as an unprivileged user, connect to `/run/tld-verify/launcher.sock` and read the reply; the peer check comes before the header, so send none: `python3 -c "import socket; s = socket.socket(socket.AF_UNIX); s.connect('/run/tld-verify/launcher.sock'); print(s.recv(300))"`. A user outside the socket's group cannot open it. A process that can open it but is not in the controller container gets one `F` frame (the byte `F`, four length bytes, the reason; root: `peer: wrong user or group`) and nothing starts (`docker ps -a` shows no new `tvr-` container).
+3. **A user scope named like the controller's.** As a host user with the workload uid and gid, in the socket's group, start a transient scope named `docker-<controller container id>.scope` (for example with `systemd-run --user --scope --unit`) and run the command of step 2 from inside it. The launcher compares the whole cgroup path with the controller's, not just the last component, and must refuse. Record the reason in the `F` frame and, from the same process that connects, `/proc/self/cgroup`. The step passes only when the last component of that path is exactly `docker-<full id>.scope` with the full id of the running controller (from `docker inspect`), its whole path differs from the controller's, and the reason is `peer: not in the controller container`. The reason alone does not tell the name check from the whole-path check, and `peer: wrong user or group` means the scope never reached either.
 4. **Restart the launcher mid-run.** Start a long verification, then `sudo systemctl restart tld-verify-launcher.service`. The client ends with status 197 and a reason line. Before it accepts work again the launcher removes what the job left.
 5. **Kill the client.** Start a command with a detached child, then `kill -KILL` the client. Within seconds the launcher removes both containers and the volume.
 6. **Leftover check.** After each of the steps above, and after the acceptance script: `docker ps -a --filter label=tld.verify-runner=1`, `docker ps -a --filter name=tvr-` and `docker volume ls --filter name=tvr-` must list nothing, and `systemctl status tldverify.slice` must show no tasks.
 7. **Core dump check.** Re-read `core_pattern` (no `|` or `@`). Run a command that crashes with SIGSEGV and look in the host's core directory and handler log: no dump of the verifier appears.
 8. **Slice limits during a run.** While a job runs, read the slice's `memory.max`, `memory.swap.max`, `pids.max` and `cpu.max` from `/sys/fs/cgroup/tldverify.slice/`: 2147483648, 0, 64 and `100000 100000`.
 9. **Replacement.** As the controller user, try to write to the runner and every parent directory: refused.
+
+## Troubleshooting
+
+- **Where the launcher logs.** `journalctl -u tld-verify-launcher.service` (the socket unit's activation is in `journalctl -u tld-verify-launcher.socket`). Per job one line `launcher: job=<id> shape=<tree|worktree> outcome=<outcome> seconds=<n>`, and lines such as `launcher: unit check refused: ...` or `launcher: cleanup at start unresolved; ...`. No path, argument or output of a request is logged.
+- **A preflight problem restarts the service in a loop.** When a problem is found at start, the service prints each `problem: ...` line to the journal and exits with 1; systemd starts it again every 2 seconds without a limit (`Restart=always`, `RestartSec=2`, `StartLimitIntervalSec=0`). Meanwhile the socket stays open, and a client that connects gets no reason: it waits until its own timeout. Stop the loop with `sudo systemctl stop tld-verify-launcher.socket tld-verify-launcher.service`, run the preflight by hand (install step 3) and fix the first problem.
+- **`worktree: .venv.partial-verify exists already`.** An older client left it after a failed publication of a virtual environment; remove the directory from the worktree by hand.
+
+## Upgrade
+
+1. `sudo systemctl stop tld-verify-launcher.socket tld-verify-launcher.service` (the stop of the service runs `--reconcile`).
+2. From a fresh checkout of the new release tag, kept as for the install, run the same `install.sh ... install` command. It replaces the program files and the units, removes modules that no longer exist and keeps both JSON files.
+3. Compare the two kept JSON files with the new `config/launcher.example.json` and `config/client.example.json`; the launcher refuses a file with unknown or missing keys, so add new keys by hand.
+4. `sudo systemctl daemon-reload && sudo systemd-tmpfiles --create`.
+5. Run the preflight as in install step 3; it must print `preflight: ok`.
+6. `sudo systemctl start tld-verify-launcher.socket`.
+7. When the client directory or `compose.verify-runner.yml` changed, recreate only the controller and compare `docker inspect` as in install step 5.
+8. Run the acceptance script and the leftover check again.
 
 ## Rollback
 
@@ -133,22 +166,21 @@ The client spools the export under `scratch_root`, and the trees exist twice whi
 
 ## Limitations and deployment blockers
 
-These stay open. None is fixed by acceptance; each needs the owner's or the administrator's decision.
+These stay open. None is fixed by acceptance; each needs the owner's or the administrator's decision. The labels are those of the plan record `docs/plans/153/plan.md`: **ma4** is a mandatory acceptance blocker (the plugin-loading probe below), **O2** and **O3** are owner decisions (status 197 in `tld`, and the piped core handler).
 
 - **No live run before `tld` handles status 197.** A separate `tld` change must treat runner status 197 as needing a person (owner decision O2). Until it is released, run no live native run and record no baseline, because a runner failure can be taken for a failed check.
 - **Mandatory blocker ma4 (plugin loading).** The `opencode run` and `session export` clients run in the controller, outside the runner, with a worktree as their directory. Probe whether OpenCode loads project plugins from `.opencode/` there (a throwaway worktree with a plugin that writes a marker, one client turn, look for the marker). The runner does not close this gap. No live run starts before the probe is done and shows "not loaded".
 - **The `docker` group.** The launcher user is in the group `docker`, so taking over the launcher is root on the host. The code is small and its input validated; the risk is accepted by the owner.
+- **Cancel and timeout return before cleanup ends.** The [runner contract](opencode-workers.md#administrator-provisioned-runner) says to return only after cleanup; this runner returns to the controller on cancel or timeout while the launcher is still removing the containers and the volume. The launcher starts no next job until the earlier one is confirmed gone and answers `cleanup unresolved` when it cannot confirm; the plan record's risks list this exception.
 - **Docker output reaches the controller.** The output frames carry the Docker CLI's own error output together with the container's stderr, so daemon messages can reach the authenticated controller. Accepted limit.
 - **Piped core handlers.** A host that pipes core dumps to a handler is refused by preflight; the correction of the host setting is a reviewed, reversible change (decision O3).
 - **Controller processes may submit jobs.** Any process in the controller container gets a sandbox run, nothing more. The worker and controller share the workspace and Git metadata; the runner protects neither from the server's tools.
 - **Unit limits check.** After starting the holder the launcher waits about 10 seconds (plus the inspect calls) for it to run, then reads the slice limits. When they differ, or the holder does not run, it refuses the job and logs `launcher: unit check refused`; the caller sees the fixed reason `runner: the unit limits could not be confirmed`. A missing or edited slice shows up this way.
-- **Limits are not raised.** A command that needs more than 512 MiB of scratch, 2 GiB or 64 processes fails (`No space left on device`, the memory line); report it, do not raise the limit.
+- **Limits are not raised.** A command that needs more than the scratch volume (496 MiB and 200000 inodes at the default), or more of the slice's 2 GiB and 64 processes than the holder leaves, fails (`No space left on device`, the memory line); report it, do not raise the limit.
 - **Changes that are undone.** A change a command makes and undoes before it ends stays invisible, as with any runner.
-- **Open review items.** preflight does not probe `package_dir` (above); uninstall runs `--reconcile` as root and ignores an enabled but stopped socket; an upgrade keeps old `.py` files; an existing `tld-verify` account is not checked; the service unit could be sandboxed further; a launcher `F` frame can be lost when the client's send hits a broken pipe (the status is still 197).
+- **Open review items.** Uninstall ignores an enabled but stopped socket; the service unit could be sandboxed further; a launcher `F` frame can be lost when the client's send hits a broken pipe (the status is still 197).
 
 ## What CI shows and what only the target shows
 
-- **CI.** The job `verify-runner` in `.github/workflows/test.yml` runs the Docker tests of the runner (`-k verify_runner`, no test may be skipped) on a throwaway runner. The workflow `verify-runner-suite` runs this repository's whole suite through the real runner; it has not run yet and first runs on the pull request that adds it; it starts the launcher through a test wrapper, not the installed units. The suite workflow and most Docker tests replace the peer check with one that accepts every peer; one test in `verify-runner` uses the real check against a stand-in labelled container (the same-named scope case only where a user manager exists). The real controller container is shown only on the target. Neither runs on the target host.
+- **CI.** The job `verify-runner` in `.github/workflows/test.yml` runs the Docker tests of the runner (`-k verify_runner`, no test may be skipped) on a throwaway runner. The workflow `verify-runner-suite` runs this repository's whole suite through the real runner; a workflow can be dispatched only once it is on the default branch, so read its result on the pull request; it starts the launcher through a test wrapper, not the installed units. The suite workflow and most Docker tests replace the peer check with one that accepts every peer; one test in `verify-runner` uses the real check against a stand-in labelled container (the same-named scope case only where a user manager exists). The real controller container is shown only on the target. Neither runs on the target host.
 - **Only the target.** Peer authentication against the real controller container (adversarial steps 1 to 3), cgroup and slice accounting on the host's systemd, the image and hardware, the suite's duration and memory and scratch peaks, the core handler setting, the Compose wrapper and mounts, the adversarial procedure and the plugin probe ma4. Nothing in this guide is proven on the target until an administrator has recorded it there.
-
-Running this repository's tests locally: the full suite takes about 10 minutes with `pytest -n 4` (`pytest-xdist` installed in a virtual environment outside root-only directories); run `tests/core/test_guard_mutations.py` separately.

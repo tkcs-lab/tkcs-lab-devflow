@@ -205,7 +205,7 @@ class Host:
                        {"source": str(self.package), "target": PACKAGE_TARGET}])
         self.config = config_module.load(base.write_config(root / "launcher.json", data), require_root=False)
         self.socket = root / "launcher.sock"
-        self.engine = Engine(self.config)
+        self.engine = Engine(self.config, package_owner=os.getuid())
         # The client as an administrator installs it: the script, the package beside it and client.json.
         client_dir = root / "client"
         (client_dir / "bin").mkdir(parents=True)

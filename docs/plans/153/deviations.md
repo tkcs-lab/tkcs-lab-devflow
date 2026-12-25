@@ -63,8 +63,8 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 - review: Left open for the final fix round: package_dir in launcher.example.json is the client path, but the installer puts the host package under /usr/local/lib, and preflight does not probe package_dir
 - review: Left open from the security review: uninstall runs reconcile as root, ignores an enabled but stopped socket, an upgrade keeps old .py files, an existing tld-verify account is not checked, the service unit could be sandboxed further
 - review: test_cancel_while_the_job_starts failed three cases once under parallel load in the worker run and passed alone
-- final: fix-2 set package_dir in the example to the installed path; it also changed the expected mount source in test_verify_runner_engine.py and added a guide note that an existing launcher.json keeps the old value
-- review: The fix-2 worker ran its security review outside the implement_phase point, so the orchestrator ran it again (pass); the worker commit has no Plan-Phase line, the merge commit carries it
+- final: fix-2 set package_dir in the example to the installed path; it also changed the expected mount source in test_verify_runner_engine.py and the example in tests/verify_runner_support.py, added a deploy test, and added a guide note that an existing launcher.json keeps the old value
+- review: The fix-2 worker ran its security review outside the implement_phase point, so the orchestrator ran it again (pass); the Plan-Phase line of the worker commit is outside the git trailer block; the merge commit carries the trailer
 - final: test_tag_step_tags_the_digest_with_the_version_and_latest failed again in the parallel run after fix-2 and passed alone
 
 ## p8-acceptance

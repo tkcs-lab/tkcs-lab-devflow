@@ -101,7 +101,7 @@ Changed text files are limited to 512 KiB each.
 
 On timeout or cancellation the controller terminates the runner process group with a bounded grace
 period. The runner must tear down the entire containment unit on normal exit, interruption and controller
-loss, including descendants that detached from the process group. Return only after cleanup. Logs in
+loss, including descendants that detached from the process group. Return only after cleanup (the [verify runner](verify-runner.md#limitations-and-deployment-blockers) is a documented exception: it returns on cancel or timeout before its cleanup ends and starts no next job until that is confirmed). Logs in
 results are untrusted bytes. Store them in controller-only state and avoid posting raw logs.
 
 ## Verification on the target host

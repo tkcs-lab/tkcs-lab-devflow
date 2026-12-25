@@ -971,6 +971,7 @@ def test_publication_races(world, launch, capfdbinary, monkeypatch):
         assert called == [(client.PARTIAL, client.VENV)], number
         assert status == RUNNER_FAILED and len(reasons(out)) == 1 and not (project / ".venv").exists(), number
         assert not any(client.VENV in (src, dst) or client.PARTIAL in (src, dst) for src, dst in renames), number
+        assert not os.path.lexists(project / client.PARTIAL), number   # a failed publication leaves no partial
 
     # 3. an empty .venv created just before publication survives and the run fails
     subprocess.run(["rm", "-rf", str(world.worktrees / "run1"), str(world.scratch / "tld-worktree-seed-k3j4")], check=True)
@@ -987,6 +988,7 @@ def test_publication_races(world, launch, capfdbinary, monkeypatch):
     monkeypatch.undo()
     assert fired3 == [1] and status == RUNNER_FAILED and len(reasons(out)) == 1
     assert (project / ".venv").is_dir() and os.listdir(project / ".venv") == []
+    assert not os.path.lexists(project / client.PARTIAL)
 
 
 def test_the_real_renameat2_publishes_without_replacing(tmp_path):

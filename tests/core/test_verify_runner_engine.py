@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import subprocess
 import threading
 
@@ -253,6 +254,8 @@ def test_volume_holder_and_command_argument_lists_are_exact(docker, engine):
                       "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                       "--read-only", "--user", "1000:1000", "--pids-limit", "64", "--cpus", "1",
                       "--memory", str(512 * 1024**2 + 256 * 1024**2), "--log-driver", "none", "--no-healthcheck",
+                      "--ipc", "private", "--cgroupns", "private", "--ulimit", "core=1",
+                      "--ulimit", "nofile=1024:1024",
                       "--mount", f"type=volume,source=tvr-{JOB},target=/stage",
                       "--mount", "type=bind,source=/usr/local/lib/tld-verify-runner,target=/opt/tvr,readonly",
                       "--entrypoint", "timeout", "sha256:" + "ab" * 32, "-s", "KILL", "3660", "/usr/bin/python3",
@@ -722,7 +725,7 @@ def test_check_unit_does_not_wait_for_a_holder_outside_the_slice(tmp_path, docke
 def test_caller_container_returns_the_one_container(docker, engine):
     assert engine.caller_container() == CALLER
     call = docker.calls[-1]
-    assert "label=com.docker.compose.project=devflow" in call
+    assert "label=com.docker.compose.project=example" in call
     assert "label=com.docker.compose.service=controller" in call
     assert "label=com.docker.compose.oneoff=False" in call
     assert engine.container_pid  # exists for the authenticator
@@ -748,11 +751,16 @@ def host(tmp_path, monkeypatch):
     (tmp_path / "proc" / "sys" / "kernel").mkdir(parents=True)
     (tmp_path / "proc" / "sys" / "kernel" / "core_pattern").write_text("core\n")
     monkeypatch.setattr(engine_module, "_peerpidfd_available", lambda: True)
+    package = tmp_path / "pkg" / "tld_verify_runner"
+    package.mkdir(parents=True)
+    (package / "holder.py").write_text("")
+    (package / "wire.py").write_text("")
 
 
 def preflight(docker, tmp_path, **config):
+    config.setdefault("package_dir", str(tmp_path / "pkg"))
     return Engine(make_config(**config), docker.run, docker.popen, cgroup_root=tmp_path / "cgroup",
-                  proc=tmp_path / "proc").preflight()
+                  proc=tmp_path / "proc", package_owner=os.getuid()).preflight()
 
 
 def test_a_good_host_has_no_preflight_problem(docker, host, tmp_path):
@@ -766,7 +774,9 @@ def test_the_probe_container_runs_env_timeout_and_python_with_the_mounts(docker,
     create = next(c for c in docker.calls if c[1] == "create")
     assert "type=bind,source=/opt/tools,target=/opt/tools,readonly" in create
     assert create[create.index("--entrypoint") + 1] == "/usr/bin/env"
-    assert create[-6:] == ["timeout", "10", "/usr/bin/python3", "-I", "-c", "pass"]
+    assert create[-6:-1] == ["timeout", "10", "/usr/bin/python3", "-I", "-c"]
+    assert create[-1] == engine_module._IMPORT_CODE and "tld_verify_runner.holder" in create[-1]
+    assert f"type=bind,source={tmp_path / 'pkg'},target=/opt/tvr,readonly" in create
 
 
 PROBLEMS = {
@@ -800,6 +810,46 @@ PROBLEMS = {
 }
 
 
+def _package_group_writable(d, t):
+    (t / "pkg").chmod(0o775)
+
+
+def _package_file_world_writable(d, t):
+    (t / "pkg" / "tld_verify_runner" / "wire.py").chmod(0o666)
+
+
+def _package_file_symlink(d, t):
+    (t / "pkg" / "tld_verify_runner" / "wire.py").unlink()
+    (t / "pkg" / "tld_verify_runner" / "wire.py").symlink_to(t / "elsewhere.py")
+
+
+def _package_symlink(d, t):
+    (t / "real").mkdir()
+    (t / "pkg" / "tld_verify_runner").rename(t / "real" / "tld_verify_runner")
+    (t / "pkg").rmdir()
+    (t / "pkg").symlink_to(t / "real")
+
+
+def _package_subdir_world_writable(d, t):
+    (t / "pkg" / "tld_verify_runner").chmod(0o757)
+
+
+def _package_without_modules(d, t):
+    for item in (t / "pkg" / "tld_verify_runner").iterdir():
+        item.unlink()
+
+
+PROBLEMS.update({
+    "package-has-no-module": (_package_without_modules, {}),
+    "package-group-writable": (_package_group_writable, {}),
+    "package-subdir-world-writable": (_package_subdir_world_writable, {}),
+    "package-file-world-writable": (_package_file_world_writable, {}),
+    "package-file-is-a-symlink": (_package_file_symlink, {}),
+    "package-dir-is-a-symlink": (_package_symlink, {}),
+    "package-dir-missing": (lambda d, t: None, {"package_dir": "/nonexistent/tld-verify-runner"}),
+})
+
+
 @pytest.mark.parametrize("name", sorted(PROBLEMS))
 def test_each_preflight_rule_reports_exactly_one_problem(docker, host, tmp_path, name):
     change, config = PROBLEMS[name]
@@ -807,6 +857,22 @@ def test_each_preflight_rule_reports_exactly_one_problem(docker, host, tmp_path,
     problems = preflight(docker, tmp_path, **config)
     assert len(problems) == 1, problems
     assert docker.containers == {}
+
+
+def test_a_package_item_of_another_owner_is_a_problem(docker, host, tmp_path, monkeypatch):
+    target = tmp_path / "pkg" / "tld_verify_runner" / "holder.py"
+    real = engine_module.Path.lstat
+
+    def lstat(self, *args, **kwargs):
+        info = real(self, *args, **kwargs)
+        if self == target:
+            fields = list(info)
+            fields[4] = 4242
+            return os.stat_result(fields)
+        return info
+    monkeypatch.setattr(engine_module.Path, "lstat", lstat)
+    problems = preflight(docker, tmp_path)
+    assert len(problems) == 1 and "plain items of root" in problems[0]
 
 
 def test_a_piped_core_handler_is_accepted_only_when_the_administrator_says_so(docker, host, tmp_path):

@@ -11,8 +11,8 @@ project fact comes from the project profile `.tld/toolkit.yaml`.
 - `playbooks/` (with `runtime.md`, `policies/`), `roles/`, `checklists/`, `stacks/` - the neutral procedures and content
 - `adapters/claude/` - thin commands and agents, the `runtime` skill (runtime map, levels), hook entries, `mcp.json`
 - `.claude-plugin/` - the marketplace and the one plugin `tld`, sourced from the repository root
-- `tests/core/`, `tests/adapters/claude/` - pytest; `evals/` - eval harness; `deploy/` - board image, compose file, installer
-- `.github/workflows/` - CI (`test.yml`), the weekly mutation check, this repository's `release.yml`
+- `tests/core/`, `tests/adapters/claude/` - pytest; `evals/` - eval harness; `deploy/` - board image, compose file, installer, `deploy/verify-runner/` (verify runner)
+- `.github/workflows/` - CI (`test.yml`), `verify-runner-suite.yml`, the weekly mutation check, this repository's `release.yml`
 - `.tld/toolkit.yaml` - this repository's own profile; `docs/` - all documentation; `CHANGELOG.md` - per release
 
 ## Docs
