@@ -197,9 +197,12 @@ class Engine:
         checks: list[tuple[Path, bool, bool]] = [(item, True, True) for item in reversed(base.parents)]
         checks += [(base, True, False), (base / "tld_verify_runner", True, False)]
         try:
-            checks += [(item, False, False) for item in sorted((base / "tld_verify_runner").glob("*.py"))]
+            names = sorted(name for name in os.listdir(base / "tld_verify_runner") if name.endswith(".py"))
         except OSError:
-            pass
+            return ["the package directory or one of its files cannot be inspected"]
+        if not names:
+            return ["the package directory holds no module"]
+        checks += [(base / "tld_verify_runner" / name, False, False) for name in names]
         for path, directory, parent in checks:
             try:
                 info = path.lstat()

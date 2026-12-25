@@ -834,7 +834,13 @@ def _package_subdir_world_writable(d, t):
     (t / "pkg" / "tld_verify_runner").chmod(0o757)
 
 
+def _package_without_modules(d, t):
+    for item in (t / "pkg" / "tld_verify_runner").iterdir():
+        item.unlink()
+
+
 PROBLEMS.update({
+    "package-has-no-module": (_package_without_modules, {}),
     "package-group-writable": (_package_group_writable, {}),
     "package-subdir-world-writable": (_package_subdir_world_writable, {}),
     "package-file-world-writable": (_package_file_world_writable, {}),
