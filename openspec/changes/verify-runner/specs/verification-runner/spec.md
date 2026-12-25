@@ -13,6 +13,10 @@ The runner SHALL accept the `worker-verify` argument layout, keep the arguments 
 - **WHEN** a command writes a marker in its home and exits 3
 - **THEN** the runner exits 3 and the caller reads the marker at the same path
 
+#### Scenario: A command exits with the reserved status
+- **WHEN** a command itself exits with the status reserved for runner failures
+- **THEN** the runner reports an ordinary failure, not the reserved status
+
 #### Scenario: A changed input is visible
 - **WHEN** a command changes the content or mode of a project file, or deletes it
 - **THEN** the caller sees the change after the runner returns

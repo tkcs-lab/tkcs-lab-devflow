@@ -6,13 +6,13 @@
 
 **Use it:** An administrator runs `deploy/verify-runner/install.sh`, fills two small JSON files, starts one systemd socket, adds one Compose override and sets `runner` in the native configuration. Native runs then execute every repository command in a throwaway container. `acceptance/accept.py` and the guide show what to check before a live run.
 
-**Scope:** A new deployable component (Linux 6.5 or later), its tests, two CI jobs (one runs the whole suite, about 35 minutes, on pull requests that touch the runner) and a guide. The `tld` package and both adapters do not change. Nothing is deployed or started by this work. This repository's test run now deletes the temporary files of passed tests, and one test file takes the interpreter that runs it.
+**Scope:** A new deployable component (Linux 6.5 or later), its tests, two CI jobs (one runs the whole seeded check, which holds the full suite twice and takes well over an hour, on pull requests that touch the runner) and a guide. The `tld` package and both adapters do not change. Nothing is deployed or started by this work. This repository's test run now deletes the temporary files of passed tests, and one test file takes the interpreter that runs it.
 
 **Security:** The launcher drives Docker, so taking it over means root on the host. It accepts only one configured container, lets the caller choose no image, mount or host path, and never opens a file of the caller's trees. Verifiers have no network or capability and a read-only root. The pull request changes the workflow `.github/workflows/test.yml` and adds `verify-runner-suite.yml`.
 
 **Performance:** Each invocation copies its trees in and out and starts two containers. At the contract's one CPU this repository's full suite took 34 minutes on a stand-in, so `verify_seconds` is set to 3600. A phase evaluation runs the suite at least three times. More CPUs shorten it only with parallel tests (decision O1).
 
-**Review focus:** How results return without hiding a changed input (3.4). Who may connect (3.6). Cleanup and deadlines (3.6). The worktree preparation (3.5). The three owner decisions at the end of Risks and open questions.
+**Review focus:** How results return without hiding a changed input (3.4). Who may connect (3.6). Cleanup and deadlines (3.6). The worktree preparation (3.5). The owner decisions at the end of Risks and open questions.
 
 ## Goal
 
@@ -152,7 +152,7 @@ A change that a command makes and undoes before it ends stays invisible, as with
 - **Publication:** the client creates `.venv.partial-verify` with an exclusive `mkdir`, opens it with `O_NOFOLLOW`, works only from that descriptor and publishes it with `renameat2(RENAME_NOREPLACE)` (through `ctypes`). There is no fallback: `EEXIST`, `ENOSYS` or `EINVAL` is a runner failure, so a `.venv` that appears meanwhile, even an empty directory, is never replaced. Nothing left behind is ever removed: each preparation gets a new worktree (`worktree.py:127`), so a leftover is not legitimate. The worker can change the content before and after publication; the controller never executes the worktree `.venv`.
 - **Space:** before the first change the client checks free space on the target and spool file systems.
 - The real Git directory and the rest of the worktree never leave the controller. `.git/info/exclude` is absent in the stand-in, so a repository that ignores `.venv` only there fails closed.
-- **Exit status:** the command's status after a complete apply. Any runner failure: status `197` (`RUNNER_FAILED`) and one line `tld-verify-runner: <reason>` on stderr. `oom` adds the line `tld-verify-runner: memory limit reached`.
+- **Exit status:** the command's status after a complete apply. Any runner failure: status `197` (`RUNNER_FAILED`) and one line `tld-verify-runner: <reason>` on stderr. `oom` adds the line `tld-verify-runner: memory limit reached`. `197` is reserved: a command that itself exits 197 is reported as `1` with the line `tld-verify-runner: command exit status 197 is reserved`, its changes are applied as usual, and its marker still says 197, so no `expect_exit` matches (`tld` allows 0 to 125). No other command status is changed. Every failure inside the client, an unexpected exception or a failed import included, ends with 197, never with Python's own 1. Only a client that cannot be executed at all (missing interpreter or file: 126 or 127) is outside this rule; with a seed that happens at `prepare-repo`, which already stops the run.
 - **Signals:** on SIGTERM or SIGINT send `A`, shut down the sending side, exit 143. Cleanup is the launcher's job.
 
 Rejected: status 125 for failures (it is a legal `expect_exit`).
@@ -231,7 +231,7 @@ added dependency Delivery::dependency(VerificationRunner->Adapter::WorkerSandbox
 
 ### 3.11 What a runner failure does to a run
 
-`tld` cannot tell status 197 from a failing command. With a seed every check begins with `prepare-repo`, whose failure is `NeedsHuman` (`native.py:988`), and so is a worktree preparation: the run stops for a person. A runner failure during the command itself is recorded as a failed check: it can use one implementation attempt, including a worker turn, before the next check stops at preparation; a phase evaluation loses one of its two attempts; on the baseline run it is stored as a failing baseline; an `expect_exit` entry never matches it. The smallest remedy is a `tld` change that treats the documented status 197 as `NeedsHuman` (owner decision O2); without it the guide tells the operator to read stderr for `tld-verify-runner:` before trusting a failed check.
+`tld` cannot tell status 197 from a failing command. With a seed every check begins with `prepare-repo`, whose failure is `NeedsHuman` (`native.py:988`), and so is a worktree preparation: the run stops for a person. A runner failure during the command itself is recorded as a failed check: it can use one implementation attempt, including a worker turn, before the next check stops at preparation; a phase evaluation loses one of its two attempts; on the baseline run it is stored as a failing baseline; an `expect_exit` entry never matches it. A separate `tld` change will treat status 197 as `NeedsHuman` (decision O2, approved). It is required before the first live run, the first recorded baseline included; 3.5 keeps the status unambiguous. Until it is released the guide forbids live runs.
 
 ### 3.12 Measured and assumed
 
@@ -248,7 +248,7 @@ All figures come from a stand-in image on a cgroup v1 host with 4 CPUs: separate
 
 - **Measured:** the suite fits the scratch, memory and process limits. More CPUs alone, or parallel workers on one CPU, do not shorten it; both together halve it. The serial runs left only directories, files and symlinks in both trees: no hard link, special file or unusual mode.
 - **Measured failures:** the serial runs each had 4, all the missing PyYAML of 3.9. The parallel runs also needed a fixed random seed (`tests/core/test_guard_mutations.py` draws test names at collection) and had 9 socket paths too long in `tests/adapters/opencode/test_quick.py`; on 1 CPU two timing tests failed as well. The parallel runs are a throughput probe, not a passing configuration.
-- **Assumed, to be shown before a live run:** the figures hold on the target image and hardware (ma3); the memory peak with the holder's tmpfs charged to the same slice stays under 2 GiB, and the slice accounts as 3.7 says (p6b, ma2); the image's Python has what the tests need (ma3); `verify_seconds` 3600 leaves enough margin over 34 minutes (ma3).
+- **Assumed, to be shown before a live run:** the figures hold on the target image and hardware (ma3); the memory peak with the holder's tmpfs charged to the same slice stays under 2 GiB, and the slice accounts as 3.7 says (p6b, ma2); the image's Python has what the tests need (ma3); `verify_seconds` 3600 leaves enough margin over 34 minutes (ma3). One seeded check holds the full suite twice (`verify.fast` and `verify.dod`), so at least 68 minutes on the stand-in.
 
 ## ADRs
 
@@ -269,7 +269,7 @@ None.
 2. Check out the feature branch and read https://github.com/tkcs-lab/tkcs-lab-devflow/blob/feature/verify-runner/docs/guides/verify-runner.md.
 3. Run `sudo deploy/verify-runner/install.sh --client-gid <controller gid> --client-python <interpreter in the controller> install`.
 4. Fill `/etc/tld-verify-runner/launcher.json` (the image ID from `docker image inspect <image> --format '{{.Id}}'`) and the client's `client.json`.
-5. Run `sudo -u tld-verify -g docker /usr/local/lib/tld-verify-runner/bin/tld-verify-launcher --config /etc/tld-verify-runner/launcher.json --preflight`. It must print no problem; a piped core handler is a problem until decision O3 is carried out.
+5. Record `cat /proc/sys/kernel/core_pattern`. When it starts with `|` or `@`, prepare a reversible correction for review (a `sysctl.d` file, the old value noted, and how to undo it; a crash-handler service can reset the value at boot, so cover that and check again after a reboot), and apply it only after it is approved. `accept_piped_core` stays `false`. Then run `sudo -u tld-verify -g docker /usr/local/lib/tld-verify-runner/bin/tld-verify-launcher --config /etc/tld-verify-runner/launcher.json --preflight`. It must print no problem.
 6. Enable the socket, add the override to the wrapper, recreate only the controller and set the native settings of 3.3.
 7. Compare `docker inspect` with step 1: the two new read-only mounts are the only difference.
 Report: preflight output, the comparison, pass or fail.
@@ -302,24 +302,24 @@ Report: loaded or not. The runner does not close this gap: until this probe is d
 | The launcher user is in the docker group | taking it over is root on the host | accepted by the owner; keep its code small and its input validated |
 | Processes of the controller can submit jobs | they get a sandbox run, nothing more | by design |
 | The worker and controller share the workspace and Git metadata | the runner does not protect either from the server's tools | stays an open item of the run guide |
-| The host pipes core dumps to a handler | repository code could feed it input | preflight refuses (decision O3) |
+| The host pipes core dumps to a handler | repository code could feed it input | preflight refuses; reviewed correction of the host setting in ma1 (O3) |
 | The shared slice behaves differently than assumed | jobs refused, or the holder is killed for memory | p6b in CI, ma2 on the host; stop and re-plan |
 | A test leaves an unsupported file in a passing run | status 0 becomes a runner failure | the reason names the type; fix the test or report |
-| A runner failure looks like a failed check to `tld` | a wasted attempt or a wrong baseline (3.11) | stderr line; decision O2 |
+| A runner failure looks like a failed check to `tld` | a wasted attempt or a wrong baseline (3.11) | stderr line; the `tld` follow-up of O2, before any live run |
 
 A worker that finds the named code different from section 2 stops with `status=blocked`.
 
 ### Owner decisions
 
-None of these blocks implementing the phases below; the plan builds the runner at the released contract's limits.
+Taken on approval of this plan. The phases build the runner at the released contract's limits.
 
-| | Question | If yes | If no | Recommendation |
-|---|---|---|---|---|
-| O1 | Allow verification more than one CPU? | A separate change: a `verify_cpus` setting in the native configuration (default 1) passed to the runner's limits in `native.py`, the slice quota to match; in this repository `pytest-xdist` in the test requirements and seed, fixed test names, shorter socket paths, `-n` in the verify commands. On the stand-in: 34 to 17 minutes per suite run | the suite takes its serial time; nothing changes | decide after ma3 shows the real times |
-| O2 | Should `tld` treat the runner status 197 as "needs a person"? | A small separate `tld` change | 3.11 applies: a runner failure can cost an attempt or store a wrong baseline | yes |
-| O3 | What to do about a host that pipes core dumps to a handler? Preflight refuses it | either set the host's `kernel.core_pattern` to a plain file name, or set `accept_piped_core` and keep the handler | the launcher does not start on such a host | change the host setting; accepting means repository code can feed input to a root handler |
+| | Decision |
+|---|---|
+| O1 | More verification CPUs and parallel tests are deferred until ma3 has measured the target host. The released resource contract is implemented unchanged. Should it be taken up: a `verify_cpus` setting in the native configuration, the slice quota to match, `pytest-xdist` in the seed, fixed test names and shorter socket paths |
+| O2 | A separate `tld` change treats status 197 as "needs a person". Required before the first live run |
+| O3 | `accept_piped_core` stays `false`. The host setting is inspected at deployment and, if needed, corrected by a reviewed and reversible change (ma1) |
 
-Settled without a decision: the holder and the command share one slice that enforces the unit's limits, so no overhead allowance is needed (3.7); only directories, files and symlinks travel (3.4).
+Settled by the design: the holder and the command share one slice that enforces the unit's limits, so no overhead allowance is needed (3.7); only directories, files and symlinks travel (3.4).
 
 ## Implementation manifest
 
@@ -462,6 +462,7 @@ phases:
       6. A fake launcher sends F, closes after R before Q, closes after Q before C, sends a complete export then F, and sends a corrupt export: each gives exit 197, one reason line, no exit-code and unchanged trees; so does a missing socket.
       7. test_apply_failure_is_197: a valid export with status 0, then an injected ENOSPC on a middle file, on the marker and on a mode change: exit 197, one reason line, no exit-code. SIGTERM during a tree apply exits 143 and leaves no exit-code. Too little free space on the target or on the spool file system gives 197 with trees unchanged. A retire or final tree that comes back with a symlink gives 197 and unchanged trees for status 0. A refused export with status 3 and an old exit-code holding 3 in HOME leaves no exit-code.
       8. test_publication_races, each swap triggered from a hook on the exact system call and asserted to have fired: .venv.partial-verify replaced by a symlink between mkdir and open leaves an outside canary tree unchanged and fails; renameat2 returning ENOSYS or EINVAL gives 197, no .venv and no other rename call. The SIGKILL test of item 4 first sees a file inside .venv.partial-verify.
+      9. Reserved status, as 3.5 says: a command exiting 197 returns 1 with the reason line, its changes applied and its marker 197; 196 and 198 pass unchanged; an exception injected into packing, the connection and apply, and a failing import in bin/tld-verify-runner, each give 197.
       Stop with status=blocked when prepare-env writes outside .venv and HOME.
     acceptance:
       - "Scenarios `A command exits with its own status`, `A preparation writes elsewhere` and `An unsupported file` are tests in tests/core/test_verify_runner_client.py"
@@ -478,7 +479,7 @@ phases:
       Read first: docs/plans/153/plan.md, docs/guides/opencode-native-run.md
       Read sections 3.3 to 3.7. Fix only small defects the tests find (no interface change) and list each in Deviations; a larger one is status=blocked.
       1. Dockerfile: FROM python:3.13 with node copied from node:22-slim; it already has git. No apt step.
-      2. Support module: tests are skipped unless VERIFY_RUNNER_IMAGE (not prefixed TLD_) is set; with VERIFY_RUNNER_REQUIRED=1 a missing image, Docker or cgroup v2 fails instead, and one test runs pytest in a subprocess to prove that. Before any job it installs a slice with the limits of the example configuration (sudo; skipped without it, and a failure under VERIFY_RUNNER_REQUIRED=1); the CI configuration sets accept_piped_core true on purpose, because the refusal itself is tested in p3. The launcher runs in a thread with an injected authenticator; workload ids are os.getuid/getgid. Build the image and run these tests locally when Docker is there and say in Deviations when it is not.
+      2. Support module: tests are skipped unless VERIFY_RUNNER_IMAGE (not prefixed TLD_) is set; with VERIFY_RUNNER_REQUIRED=1 a missing image, Docker or cgroup v2 fails instead, and one test runs pytest in a subprocess to prove that. Before any job it installs a slice with the limits of the example configuration (sudo; skipped without it, and a failure under VERIFY_RUNNER_REQUIRED=1); accept_piped_core stays false everywhere: the CI workflow steps set `kernel.core_pattern=core` with sudo on their throwaway runner, the support module never changes a host, and the refusal is tested in p3. The launcher runs in a thread with an injected authenticator; workload ids are os.getuid/getgid. Build the image and run these tests locally when Docker is there and say in Deviations when it is not.
       3. Cases: the three call shapes; the real NativeController.verify_commands with a seed built by stubs as in test_verify_seed_tools; finish.retire with a stub package that moves a change directory; persistence across calls; python, git and node versions equal the image's; a prepared .venv runs in a second container at the same path.
       4. Seen from inside: CapEff, CapPrm and CapBnd are 0, NoNewPrivs 1, Seccomp 2, configured uid and gid, writes to /, /usr and each ro_mounts target fail, image ENV values are absent, /proc/net/dev lists only lo, 127.0.0.1 works.
       5. With positive controls: a canary the caller can read just before and after is unreadable inside; a listener on the bridge gateway is reached from a plain bridge container and not from the verifier.
@@ -506,7 +507,7 @@ phases:
       5. Real launcher as a subprocess with the listener on fd 3 and LISTEN_FDS=1, started through a test-only wrapper in tests/ that injects the authenticator and loads the configuration with require_root=False (bin/tld-verify-launcher has no option for either, and a test asserts that): SIGKILL it mid-job, restart, the labelled objects are gone before the next request and an unlabelled container and volume survive; the waiting client exits 197 with its trees unchanged.
       6. The client in a container with Compose labels passes the real authenticate; an unlabelled container and a host process with the workload uid are refused.
       7. accept.py through the real runner exits 0 with PASS for every named check.
-      8. .github/workflows/verify-runner-suite.yml: on pull_request with paths deploy/verify-runner/** and the workflow itself, plus workflow_dispatch; permissions contents read, actions pinned by the SHAs of test.yml, timeout-minutes 60. It builds the seed with tools/verify-seed while the network is there, then runs the whole suite unsplit with `python -m tld.workers.verify_seed check` through client and launcher with the example limits (verify_seconds 7200), as ma3 does. It logs status, duration, memory peak, scratch peak and the passed, skipped and failed counts. It fails on a failing suite, on a set of skipped tests that differs from the list in the workflow's support file, and on fewer than 9900 passed; no limit or assertion is changed to make it pass.
+      8. .github/workflows/verify-runner-suite.yml: on pull_request with paths deploy/verify-runner/** and the workflow itself, plus workflow_dispatch; permissions contents read, actions pinned by the SHAs of test.yml, timeout-minutes 120, because the seeded check runs the full suite twice; it sets `kernel.core_pattern=core` as the job of p6 does. It builds the seed with tools/verify-seed while the network is there, then runs the whole suite unsplit with `python -m tld.workers.verify_seed check` through client and launcher with the example limits (verify_seconds 7200), as ma3 does. It logs status, duration, memory peak, scratch peak and the passed, skipped and failed counts. It fails on a failing suite, on a set of skipped tests that differs from the list in the workflow's support file, and on fewer than 9900 passed in either of the two suite runs; no limit or assertion is changed to make it pass.
       Stop with status=blocked when a limit cannot be observed inside the container.
     acceptance:
       - "Scenarios `A limit is exceeded`, `The caller disappears` and `Another process connects` each have a real-Docker test in tests/core/test_verify_runner_limits.py"
@@ -581,7 +582,7 @@ phases:
       - run: .venv/bin/python -m pytest -q -k verify_runner
     brief: |
       Read first: docs/plans/153/plan.md, docs/guides/opencode-native-run.md
-      1. docs/guides/verify-runner.md (under 400 lines): what it is; install; the two configuration files; native configuration (runner, max_parallel 1, verify_seconds 3600, output_bytes); acceptance script; adversarial procedure (connect from the worker and from the host, restart the launcher mid-run, kill the client, leftover check, core dump check); rollback (stop and disable the socket, remove the override, recreate only the controller, install.sh uninstall, restore the previous native configuration); what a runner failure does to a run (3.11); limitations and deployment blockers (every risk that stays, the docker group, piped core handlers, and the plugin-loading probe ma4 as a mandatory open blocker); which results come from CI and which only the target can give.
+      1. docs/guides/verify-runner.md (under 400 lines): what it is; install; the two configuration files; native configuration (runner, max_parallel 1, verify_seconds 3600, output_bytes); acceptance script; adversarial procedure (connect from the worker and from the host, restart the launcher mid-run, kill the client, leftover check, core dump check); rollback (stop and disable the socket, remove the override, recreate only the controller, install.sh uninstall, restore the previous native configuration); what a runner failure does to a run (3.11); limitations and deployment blockers (every risk that stays, the docker group, piped core handlers, the plugin-loading probe ma4 as a mandatory open blocker, and no live run before `tld` treats runner status 197 as needing a person); which results come from CI and which only the target can give.
       2. opencode-native-run.md: one sentence in the runner bullet of the deployment checklist linking the new guide.
       3. docs/README.md: one row under Guides for guides/verify-runner.md. CHANGELOG.md under [Unreleased]: Added, the runner; Changed, the test temporary files.
       4. In this order: (1) reconcile openspec/changes/verify-runner/ with the deviations file; (2) `git diff --quiet $(git merge-base HEAD origin/main) origin/main -- openspec/specs` must exit 0, otherwise stop with status=blocked; (3) tld ops spec archive --profile .tld/toolkit.yaml verify-runner; (4) tld ops spec validate --profile .tld/toolkit.yaml exits 0; (5) grep -rn "TBD" openspec/specs prints nothing; (6) commit.
