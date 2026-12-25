@@ -8,7 +8,8 @@
 # --prefix-root DIR    write below DIR and create no user or group (for tests and staging)
 #
 # install   creates the system user tld-verify, copies the host files, units and client, never overwrites a JSON file
-# uninstall refuses while a unit is active, runs --reconcile, removes all but the user, the group and the JSON files
+# uninstall refuses while a unit is active, runs --reconcile as the service user (as root it would leave a lock the
+#           service cannot open), removes all but the user, the group and the JSON files
 set -eu
 umask 022
 
@@ -163,6 +164,16 @@ active() {
     systemctl is-active --quiet "$1"
 }
 
+# reconcile: as root, run the launcher as the service user, so its lock file belongs to that user.
+reconcile() {
+    if [ "$(id -u)" -eq 0 ] && getent passwd "$USER_NAME" >/dev/null 2>&1; then
+        command -v runuser >/dev/null 2>&1 || die "runuser is missing, so --reconcile cannot run as $USER_NAME: nothing was removed"
+        runuser -u "$USER_NAME" -- "$LIB/bin/tld-verify-launcher" --config "$LAUNCHER_JSON" --reconcile
+    else
+        "$LIB/bin/tld-verify-launcher" --config "$LAUNCHER_JSON" --reconcile
+    fi
+}
+
 do_uninstall() {
     for unit in $UNITS; do
         if active "$unit"; then die "$unit is active: stop it first; nothing was removed"; fi
@@ -170,8 +181,7 @@ do_uninstall() {
     if [ -e "$LIB" ]; then
         { [ -x "$LIB/bin/tld-verify-launcher" ] && [ -f "$LAUNCHER_JSON" ]; } ||
             die "cannot run --reconcile (launcher or launcher.json is missing): nothing was removed"
-        "$LIB/bin/tld-verify-launcher" --config "$LAUNCHER_JSON" --reconcile ||
-            die "reconcile failed: nothing was removed"
+        reconcile || die "reconcile failed: nothing was removed"
     fi
     rm -rf -- "$LIB"
     for f in tldverify.slice $UNITS; do rm -f -- "$UNIT_DIR/$f"; done

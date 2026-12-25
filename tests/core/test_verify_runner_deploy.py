@@ -286,6 +286,30 @@ def test_uninstall_reconciles_before_it_removes(tmp_path: Path) -> None:
     assert not (prefix / "usr/local/lib/tld-verify-runner").exists()
 
 
+def test_uninstall_as_root_reconciles_as_the_service_user(tmp_path: Path) -> None:
+    env, _ = _stub_path(tmp_path)
+    bin_dir = tmp_path / "stubbin"
+    for name, body in {
+        "id": '#!/bin/sh\n[ "$1" = -u ] && echo 0\nexit 0\n',
+        "getent": '#!/bin/sh\n[ "$1 $2" = "passwd tld-verify" ] && echo "tld-verify:x:998:998::/nonexistent:/sbin/nologin"\nexit 0\n',
+        "runuser": f'#!/bin/sh\necho "runuser $*" >> "{tmp_path}/runuser.log"\nshift 3\nexec "$@"\n',
+    }.items():
+        (bin_dir / name).write_text(body)
+        (bin_dir / name).chmod(0o755)
+    prefix = tmp_path / "root"
+    prefix.mkdir()
+    assert _run(env, prefix, "install").returncode == 0
+    launcher = prefix / "usr/local/lib/tld-verify-runner/bin/tld-verify-launcher"
+    launcher.write_text("#!/bin/sh\nexit 0\n")
+    launcher.chmod(0o755)
+    assert _run(env, prefix, "uninstall").returncode == 0, "uninstall failed"
+    logged = (tmp_path / "runuser.log").read_text().splitlines()
+    assert logged == [f"runuser -u tld-verify -- {launcher} --config {prefix}/etc/tld-verify-runner/launcher.json --reconcile"]
+    (bin_dir / "runuser").unlink()
+    assert _run(env, prefix, "install").returncode == 0
+    assert "runuser" in _run(env, prefix, "uninstall").stderr  # no runuser: nothing is removed, and it says so
+
+
 @pytest.mark.parametrize("args", [[], ["--client-gid", "x", "install"], ["--client-gid", "1"],
                                   ["--client-gid", "1", "--client-python", "python3", "install"],
                                   ["--client-gid", "1", "--prefix-root", "rel", "install"]])
