@@ -139,7 +139,11 @@ class LauncherThread(threading.Thread):
         self.listener = launcher.listener_from(str(path), {})
         self.listener.settimeout(0.2)
         self.launcher = launcher.Launcher(config, engine, _accept_everyone, self.listener,
-                                          timeouts=launcher.Timeouts(interval=0.05), log=self.lines.append)
+                                          timeouts=launcher.Timeouts(interval=0.05), log=self._log)
+
+    def _log(self, line: str) -> None:
+        self.lines.append(line)
+        print(line, file=sys.stderr, flush=True)  # shown with a failing test
 
     def run(self) -> None:
         try:

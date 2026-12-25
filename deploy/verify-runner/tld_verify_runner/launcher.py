@@ -464,7 +464,9 @@ class Launcher:
         watch.check()
         try:
             self._engine.check_unit(job)
-        except EngineError:
+        except EngineError as error:
+            # The reason is a fixed string of the engine (no path, content or request data).
+            self._log(f"launcher: unit check refused: {error}")
             raise _Stop("failed", "runner: the unit limits could not be confirmed") from None
         watch.check()
         cap = stream_cap(request.limits)
