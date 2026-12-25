@@ -14,7 +14,7 @@ Three parts:
 
 The container image is chosen by the administrator in the launcher configuration; the caller chooses no image, mount, option or host path. Requirements: Linux 6.5 or later (`SO_PEERPIDFD`), Docker Engine 26 or later with cgroup v2 and the systemd cgroup driver, a seccomp profile that is not `unconfined`, no user-namespace remapping. `--preflight` checks them.
 
-The limits are the released contract's: 1 CPU, 2 GiB memory and no swap, 64 processes, 512 MiB of scratch requested. The slice's memory, process and CPU limits are shared by the holder and the command container, so the command gets what the holder leaves. The scratch volume is `scratch_bytes` minus 16 MiB (496 MiB at 512 MiB) with at most 200000 inodes, and its tmpfs pages count against the 2 GiB, so scratch and memory share them. A request is checked against the configuration as follows. Memory, processes and CPUs must equal the configured `unit`; seconds, log bytes and scratch bytes may not exceed the configured `max`.
+The limits are the released contract's: 1 CPU, 2 GiB memory and no swap, 64 processes, 512 MiB of scratch requested. The slice's memory, process and CPU limits are shared by the holder and the command container, so the command gets what the holder leaves. The scratch volume is `scratch_bytes` minus 16 MiB (496 MiB at 512 MiB) with at most 200000 inodes, and its tmpfs pages count against the 2 GiB, so scratch and memory share them. A request is refused when its memory, processes or CPUs differ from the configured `unit`, when its seconds, log bytes or scratch bytes exceed the configured `max`, or when its scratch bytes are below 64 MiB; lower values of seconds, log bytes and scratch bytes are accepted. A limit is never raised.
 
 ## Install
 
