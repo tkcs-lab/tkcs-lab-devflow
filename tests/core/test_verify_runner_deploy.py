@@ -147,6 +147,16 @@ def test_examples_load_and_match_the_plan_values(tmp_path: Path) -> None:
     assert loaded.worktree_root == launcher["worktree_root"] and loaded.scratch_root == launcher["scratch_root"]
 
 
+# ---- architecture model ----
+
+def test_the_architecture_model_makes_the_runner_provide_the_worker_sandbox() -> None:
+    delivery = (ROOT / "sysml" / "model" / "delivery.sysml").read_text()
+    adapter = (ROOT / "sysml" / "model" / "adapter.sysml").read_text()
+    assert "part def VerificationRunner {" in delivery
+    assert "dependency from VerificationRunner to Adapter::WorkerSandbox;" in delivery
+    assert "package Adapter" in adapter and "part def WorkerSandbox {" in adapter
+
+
 # ---- installer ----
 
 def _stub_path(tmp_path: Path, systemctl_active: set[str] | None = None, name: str = "stubbin") -> tuple[dict[str, str], Path]:
