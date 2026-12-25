@@ -1,0 +1,44 @@
+#!/usr/bin/env -S python3 -I
+"""The runner client for `worker-verify` calls (plan 153, section 3.5). Runs in the controller container.
+
+It loads `client.json` next to this directory and hands the call to `tld_verify_runner.client`. Whatever goes wrong
+before or inside the client ends with status 197 and one line on stderr, never with Python's own status 1.
+"""
+import importlib
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+FAILED = 197
+
+
+def run():
+    sys.path.insert(0, ROOT)
+    try:
+        client = importlib.import_module("tld_verify_runner.client")
+        config = importlib.import_module("tld_verify_runner.config")
+        settings = config.load_client(os.path.join(ROOT, "client.json"))
+    except Exception as error:
+        return fail(f"cannot start: {type(error).__name__}")
+    try:
+        return client.main(sys.argv[1:], dict(os.environ), settings)
+    except Exception as error:
+        return fail(f"unexpected failure: {type(error).__name__}")
+
+
+def fail(reason):
+    try:
+        sys.stderr.write(f"tld-verify-runner: {reason}\n")
+        sys.stderr.flush()
+    except Exception:
+        pass
+    return FAILED
+
+
+if __name__ == "__main__":
+    status = run()
+    try:
+        sys.stdout.flush()
+    except Exception:
+        pass
+    sys.exit(status)
