@@ -49,7 +49,7 @@ Then, by hand:
        --config /etc/tld-verify-runner/launcher.json --preflight
    ```
 4. `sudo systemctl enable --now tld-verify-launcher.socket`.
-5. Add `deploy/verify-runner/compose.verify-runner.yml` to the controller's Compose files. A wrapper that names its files with `-f` does not load an override by itself: add one `-f compose.verify-runner.yml` by hand, after saving the old wrapper and `docker inspect` of both containers. Recreate only the controller, then compare `docker inspect`: the two new read-only mounts (`/run/tld-verify` and the client directory at `/opt/tld-verify-runner`) must be the only difference.
+5. Add `deploy/verify-runner/compose.verify-runner.yml` to the controller's Compose files. A wrapper that names its files with `-f` does not load an override by itself: add one `-f compose.verify-runner.yml` by hand, after saving the old wrapper and `docker inspect` of both containers. The Compose file takes the host path of the client directory from `VERIFY_RUNNER_CLIENT_DIR` (default `/usr/local/share/tld-verify-runner/client`); set it in the environment of the Compose command when the client was installed elsewhere. Recreate only the controller, then compare `docker inspect`: the two new read-only mounts (`/run/tld-verify` and the client directory at `/opt/tld-verify-runner`) must be the only difference.
 6. Set the native configuration (below).
 
 ## The two configuration files
