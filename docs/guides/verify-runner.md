@@ -77,9 +77,15 @@ Then, by hand:
 ## Native configuration
 
 ```json
-"runner": "/opt/tld-verify-runner/bin/tld-verify-runner",
-"max_parallel": 1, "verify_seconds": 3600, "output_bytes": 16777216
+{
+  "runner": "/opt/tld-verify-runner/bin/tld-verify-runner",
+  "max_parallel": 1,
+  "verify_seconds": 3600,
+  "output_bytes": 16777216
+}
 ```
+
+These are the keys to change; the other keys of the native configuration stay as they are.
 
 - `max_parallel` must be 1: the launcher serves one job at a time, and time spent waiting counts against the caller's limit.
 - `verify_seconds` 3600 is a limit per command (it may not exceed the launcher's `max.seconds`, 7200 in the example, or the request is refused). One seeded check holds this repository's full suite twice (`verify.fast`, `verify.dod`), and each suite run took about 34 minutes on a one-CPU stand-in. Raise it, and `max.seconds` with it, if the target host is slower.
