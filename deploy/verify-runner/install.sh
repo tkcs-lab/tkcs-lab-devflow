@@ -27,7 +27,10 @@ usage() { die "usage: install.sh [--prefix-root DIR] [--client-python PATH] --cl
 ACTION=""
 while [ $# -gt 0 ]; do
     case "$1" in
-        --prefix-root) [ $# -ge 2 ] || usage; PREFIX=$2; shift 2 ;;
+        --prefix-root)
+            [ $# -ge 2 ] || usage
+            case "$2" in *[!/]*) ;; *) die "--prefix-root must name a directory, not an empty value or only slashes" ;; esac
+            PREFIX=$2; shift 2 ;;
         --client-python) [ $# -ge 2 ] || usage; CLIENT_PYTHON=$2; shift 2 ;;
         --client-gid) [ $# -ge 2 ] || usage; CLIENT_GID=$2; shift 2 ;;
         install | uninstall) [ -z "$ACTION" ] || usage; ACTION=$1; shift ;;
@@ -56,6 +59,15 @@ group_name() {
         name=$(getent group "$CLIENT_GID" | cut -d: -f1) || name=""
     fi
     printf '%s\n' "${name:-$DEFAULT_GROUP}"
+}
+
+# The group must carry the requested id, or the socket would go to another group.
+check_group_gid() {
+    command -v getent >/dev/null 2>&1 || return 0
+    entry=$(getent group "$GROUP" 2>/dev/null) || return 0
+    [ -n "$entry" ] || return 0
+    have=$(printf '%s\n' "$entry" | cut -d: -f3)
+    [ "$have" = "$CLIENT_GID" ] || die "group $GROUP exists with id $have, not $CLIENT_GID: nothing was installed"
 }
 
 ensure_identity() {
@@ -111,10 +123,11 @@ fix_dirs() {
 
 do_install() {
     GROUP=$(group_name)
+    check_group_gid
     ensure_identity
     mkdir -p "$LIB/bin" "$LIB/tld_verify_runner" "$ETC" "$CLIENT/bin" "$CLIENT/tld_verify_runner" "$UNIT_DIR" \
         "$(dirname -- "$TMPFILES")"
-    fix_dirs "$LIB" "$LIB/bin" "$LIB/tld_verify_runner" "$ETC" "$CLIENT" "$CLIENT/bin" "$CLIENT/tld_verify_runner"
+    fix_dirs "$LIB" "$LIB/bin" "$LIB/tld_verify_runner" "$ETC" "$(dirname -- "$CLIENT")" "$CLIENT" "$CLIENT/bin" "$CLIENT/tld_verify_runner"
 
     put 0755 "$SRC/bin/tld-verify-launcher" "$LIB/bin/tld-verify-launcher"
     put_tree "$SRC/tld_verify_runner" "$LIB/tld_verify_runner"
@@ -153,7 +166,9 @@ do_uninstall() {
     for unit in $UNITS; do
         if active "$unit"; then die "$unit is active: stop it first; nothing was removed"; fi
     done
-    if [ -x "$LIB/bin/tld-verify-launcher" ] && [ -f "$LAUNCHER_JSON" ]; then
+    if [ -e "$LIB" ]; then
+        { [ -x "$LIB/bin/tld-verify-launcher" ] && [ -f "$LAUNCHER_JSON" ]; } ||
+            die "cannot run --reconcile (launcher or launcher.json is missing): nothing was removed"
         "$LIB/bin/tld-verify-launcher" --config "$LAUNCHER_JSON" --reconcile ||
             die "reconcile failed: nothing was removed"
     fi

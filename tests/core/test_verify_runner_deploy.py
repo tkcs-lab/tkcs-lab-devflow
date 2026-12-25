@@ -39,6 +39,7 @@ def test_socket_unit() -> None:
     assert socket["SocketUser"] == "root"
     assert socket["SocketGroup"] == "@CLIENT_GROUP@"
     assert socket["SocketMode"] == "0660"
+    assert socket["DirectoryMode"] == "0750"
     assert not socket["ListenStream"].startswith("@")  # never an abstract socket
 
 
@@ -262,3 +263,33 @@ def test_install_is_posix_sh() -> None:
     assert os.access(INSTALL, os.X_OK)
     assert sys.platform  # keeps the import used on every platform
     assert (ROOT / "deploy" / "verify-runner" / "install.sh") == INSTALL
+
+
+def test_install_refuses_a_group_with_another_id(tmp_path: Path) -> None:
+    env, _ = _stub_path(tmp_path)
+    getent = tmp_path / "stubbin" / "getent"
+    getent.write_text('#!/bin/sh\n[ "$2" = tld-verify-client ] && echo "tld-verify-client:x:777:"\nexit 0\n')
+    getent.chmod(0o755)
+    prefix = tmp_path / "root"
+    prefix.mkdir()
+    result = _run(env, prefix, "install")
+    assert result.returncode != 0 and "777" in result.stderr
+    assert _files(prefix) == []
+
+
+@pytest.mark.parametrize("value", ["", "/", "//"])
+def test_install_refuses_an_empty_prefix_root(value: str) -> None:
+    result = subprocess.run(["sh", str(INSTALL), "--prefix-root", value, "--client-gid", "1", "install"],
+                            capture_output=True, text=True, check=False, timeout=30)
+    assert result.returncode != 0
+
+
+def test_uninstall_refuses_when_reconcile_cannot_run(tmp_path: Path) -> None:
+    env, _ = _stub_path(tmp_path)
+    prefix = tmp_path / "root"
+    prefix.mkdir()
+    assert _run(env, prefix, "install").returncode == 0
+    (prefix / "etc/tld-verify-runner/launcher.json").unlink()
+    before = _files(prefix)
+    assert _run(env, prefix, "uninstall").returncode != 0
+    assert _files(prefix) == before
