@@ -15,6 +15,7 @@ on:
   pull_request:
     paths:
       - "deploy/verify-runner/**"
+      - "tests/fixtures/verify-runner/**"
       - ".github/workflows/verify-runner-suite.yml"
   workflow_dispatch:
 
