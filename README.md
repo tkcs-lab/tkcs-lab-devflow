@@ -109,6 +109,7 @@ account never does.
 | `adapters/claude/` | the Claude Code plugin: commands, agents, the runtime skill, hooks, `mcp.json` |
 | `.claude-plugin/` | the marketplace `tkcs-lab-devflow` and the plugin manifest (sourced from the repository root) |
 | `deploy/board/` | the board server image |
+| `deploy/verify-runner/` | the host service that runs verification commands in throwaway containers ([guide](docs/guides/verify-runner.md)); its whole-suite check is `.github/workflows/verify-runner-suite.yml` |
 | `evals/`, `tests/` | the eval harness ([docs](docs/architecture/evals.md)) and the tests |
 | `docs/` | everything else, through [the docs index](docs/README.md); the profile keys are in [docs/reference/profile-reference.md](docs/reference/profile-reference.md) |
 
