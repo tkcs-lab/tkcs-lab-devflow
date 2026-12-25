@@ -70,7 +70,7 @@ Then, by hand:
 | `python` | interpreter inside the image; `docker`: path of the Docker CLI |
 | `package_dir` | the host directory that holds `tld_verify_runner` |
 
-`package_dir` must be `/usr/local/lib/tld-verify-runner`, where the installer puts the package; the shipped `launcher.example.json` uses that value. An existing `launcher.json` is kept on upgrade, so a host installed from an earlier example must correct `package_dir` there by hand. Preflight does not probe `package_dir`. A missing directory shows as `runner: the job could not be started`; a directory without the package makes the holder exit and usually shows as `runner: the unit limits could not be confirmed`, not as a preflight problem.
+`package_dir` must be `/usr/local/lib/tld-verify-runner`, where the installer puts the package; the shipped `launcher.example.json` uses that value. An existing `launcher.json` is kept on upgrade, so a host installed from an earlier example must correct `package_dir` there by hand. Preflight refuses a `package_dir` that is missing or a symlink, and one whose parents, `tld_verify_runner/` or `.py` files are not plain items owned by root and not writable by group or others (a sticky parent such as `/tmp` is accepted); its probe container also imports `tld_verify_runner.holder` from it, so a directory without the package is a `problem:` line too. The same rule is applied to `launcher.json`.
 
 **`client.json`** (next to `bin/` in the client directory; the controller sees it at `/opt/tld-verify-runner/client.json`): `socket` (`/run/tld-verify/launcher.sock`), `worktree_root` and `scratch_root` (the same values as in the launcher), `interpreters` (absolute paths a virtual-environment link may point to).
 
