@@ -620,10 +620,12 @@ def parse(argv):
                         ("processes", DEFAULTS["processes"])):
         if not 0 < getattr(options, name) <= limit:
             parser.error(f"--{name.replace('_', '-')} must be positive and at most {limit}")
-    if options.timeout_seconds < 1 or not all(0 < value < 3600 for value in (options.start_wait, options.settle)):
-        parser.error("--timeout-seconds must be at least 1; --start-wait and --settle must be between 0 and 3600")
+    if not 1 <= options.timeout_seconds <= DEFAULTS['seconds'] or not all(0 < value < 3600 for value in (options.start_wait, options.settle)):
+        parser.error("--timeout-seconds must be from 1 to 300; --start-wait and --settle must be between 0 and 3600")
     canaries = []
     for path in options.canary:
+        if '..' in path.split(os.sep):
+            parser.error('a --canary path must not hold a .. component')
         path = os.path.abspath(path)
         if not os.path.isfile(path) or not os.access(path, os.R_OK):
             parser.error("every --canary must be an existing regular file the caller can read")

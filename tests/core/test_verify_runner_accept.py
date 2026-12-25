@@ -122,7 +122,7 @@ def test_verify_runner_accept_probes_the_absolute_and_the_real_path_of_a_canary(
     assert options.canary == [str(tmp_path / "link" / "secret"), str(real / "secret")]
 
 
-@pytest.mark.parametrize("flag", [["--timeout-seconds", "0"], ["--start-wait", "0"], ["--settle", "nan"]])
+@pytest.mark.parametrize("flag", [["--timeout-seconds", "0"], ["--timeout-seconds", "100000"], ["--canary", "a/../b"], ["--start-wait", "0"], ["--settle", "nan"]])
 def test_verify_runner_accept_refuses_unbounded_timing_options(flag):
     done = subprocess.run([sys.executable, str(ACCEPT), "--runner", str(RUNNER), *flag], capture_output=True,
                           text=True, timeout=30)
