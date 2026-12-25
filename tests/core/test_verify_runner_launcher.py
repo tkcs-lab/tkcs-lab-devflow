@@ -915,7 +915,7 @@ class Docker:
         raise AssertionError(f"unexpected docker call {args[0]}")
 
 
-def controller(cid=CID, oneoff="False", project="devflow", service="controller"):
+def controller(cid=CID, oneoff="False", project="example", service="controller"):
     return {"id": cid, "labels": {"com.docker.compose.project": project, "com.docker.compose.service": service,
                                   "com.docker.compose.oneoff": oneoff}}
 

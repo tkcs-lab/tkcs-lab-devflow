@@ -21,7 +21,7 @@ EXAMPLE_LAUNCHER = {
     "image": "sha256:" + "ab" * 32,
     "workload_uid": 1000,
     "workload_gid": 1000,
-    "compose_project": "devflow",
+    "compose_project": "example",
     "compose_service": "controller",
     "worktree_root": WORKTREES,
     "scratch_root": SCRATCH,

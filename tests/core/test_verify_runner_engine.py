@@ -725,7 +725,7 @@ def test_check_unit_does_not_wait_for_a_holder_outside_the_slice(tmp_path, docke
 def test_caller_container_returns_the_one_container(docker, engine):
     assert engine.caller_container() == CALLER
     call = docker.calls[-1]
-    assert "label=com.docker.compose.project=devflow" in call
+    assert "label=com.docker.compose.project=example" in call
     assert "label=com.docker.compose.service=controller" in call
     assert "label=com.docker.compose.oneoff=False" in call
     assert engine.container_pid  # exists for the authenticator
