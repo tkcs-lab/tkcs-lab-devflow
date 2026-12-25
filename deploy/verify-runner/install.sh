@@ -123,6 +123,7 @@ fix_dirs() {
 
 do_install() {
     GROUP=$(group_name)
+    case "$GROUP" in '' | *[!A-Za-z0-9_.-]*) die "the group name holds a character that is not allowed" ;; esac
     check_group_gid
     ensure_identity
     mkdir -p "$LIB/bin" "$LIB/tld_verify_runner" "$ETC" "$CLIENT/bin" "$CLIENT/tld_verify_runner" "$UNIT_DIR" \

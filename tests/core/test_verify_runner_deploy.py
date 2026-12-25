@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import configparser
+import importlib
 import json
 import os
 import shutil
@@ -13,9 +14,6 @@ from pathlib import Path
 import pytest
 import yaml
 from conftest import ROOT
-from tld_verify_runner import (
-    config as runner_config,
-)
 from verify_runner_support import EXAMPLE_LAUNCHER, RUNNER
 
 SYSTEMD = RUNNER / "systemd"
@@ -107,6 +105,7 @@ def test_no_docker_socket_anywhere() -> None:
 
 
 def test_examples_load_and_match_the_plan_values(tmp_path: Path) -> None:
+    runner_config = importlib.import_module("tld_verify_runner.config")  # on sys.path via verify_runner_support
     launcher = json.loads((RUNNER / "config" / "launcher.example.json").read_text())
     assert launcher == EXAMPLE_LAUNCHER
     path = tmp_path / "launcher.json"
