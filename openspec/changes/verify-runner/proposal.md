@@ -20,5 +20,5 @@ the repository ships none: a deployment whose controller container cannot create
 
 ## Impact
 
-New files under `deploy/verify-runner/`, tests, one CI job and one guide. The `tld` package and the Claude and
+New files under `deploy/verify-runner/`, tests, two CI jobs and one guide. The `tld` package and the Claude and
 OpenCode adapters do not change.

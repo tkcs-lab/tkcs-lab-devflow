@@ -14,7 +14,7 @@ The runner SHALL accept the `worker-verify` argument layout, keep the arguments 
 - **THEN** the runner exits 3 and the caller reads the marker at the same path
 
 #### Scenario: A changed input is visible
-- **WHEN** a command changes the content, mode or link count of a project file
+- **WHEN** a command changes the content or mode of a project file, or deletes it
 - **THEN** the caller sees the change after the runner returns
 
 #### Scenario: An unsupported invocation
