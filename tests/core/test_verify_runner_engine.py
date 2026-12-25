@@ -254,7 +254,7 @@ def test_volume_holder_and_command_argument_lists_are_exact(docker, engine):
                       "--read-only", "--user", "1000:1000", "--pids-limit", "64", "--cpus", "1",
                       "--memory", str(512 * 1024**2 + 256 * 1024**2), "--log-driver", "none", "--no-healthcheck",
                       "--mount", f"type=volume,source=tvr-{JOB},target=/stage",
-                      "--mount", "type=bind,source=/opt/tld-verify-runner,target=/opt/tvr,readonly",
+                      "--mount", "type=bind,source=/usr/local/lib/tld-verify-runner,target=/opt/tvr,readonly",
                       "--entrypoint", "timeout", "sha256:" + "ab" * 32, "-s", "KILL", "3660", "/usr/bin/python3",
                       "-I", "-c", engine_module._HOLDER_CODE, str(512 * 1024**2)]
     assert start_holder == [docker_bin, "start", "-a", "-i", HOLDER]

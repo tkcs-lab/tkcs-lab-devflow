@@ -70,7 +70,7 @@ Then, by hand:
 | `python` | interpreter inside the image; `docker`: path of the Docker CLI |
 | `package_dir` | the host directory that holds `tld_verify_runner` |
 
-`package_dir` must be `/usr/local/lib/tld-verify-runner`, where the installer puts the package. The shipped `launcher.example.json` names a different directory; that value is wrong, a later fix corrects it, and until then set it by hand. Preflight does not probe `package_dir` yet. A missing directory shows as `runner: the job could not be started`; a directory without the package makes the holder exit and usually shows as `runner: the unit limits could not be confirmed`, not as a preflight problem.
+`package_dir` must be `/usr/local/lib/tld-verify-runner`, where the installer puts the package; the shipped `launcher.example.json` uses that value. An existing `launcher.json` is kept on upgrade, so a host installed from an earlier example must correct `package_dir` there by hand. Preflight does not probe `package_dir`. A missing directory shows as `runner: the job could not be started`; a directory without the package makes the holder exit and usually shows as `runner: the unit limits could not be confirmed`, not as a preflight problem.
 
 **`client.json`** (next to `bin/` in the client directory; the controller sees it at `/opt/tld-verify-runner/client.json`): `socket` (`/run/tld-verify/launcher.sock`), `worktree_root` and `scratch_root` (the same values as in the launcher), `interpreters` (absolute paths a virtual-environment link may point to).
 
@@ -144,7 +144,7 @@ These stay open. None is fixed by acceptance; each needs the owner's or the admi
 - **Unit limits check.** After starting the holder the launcher waits about 10 seconds (plus the inspect calls) for it to run, then reads the slice limits. When they differ, or the holder does not run, it refuses the job and logs `launcher: unit check refused`; the caller sees the fixed reason `runner: the unit limits could not be confirmed`. A missing or edited slice shows up this way.
 - **Limits are not raised.** A command that needs more than 512 MiB of scratch, 2 GiB or 64 processes fails (`No space left on device`, the memory line); report it, do not raise the limit.
 - **Changes that are undone.** A change a command makes and undoes before it ends stays invisible, as with any runner.
-- **Open review items.** `package_dir` in the example and preflight (above); uninstall runs `--reconcile` as root and ignores an enabled but stopped socket; an upgrade keeps old `.py` files; an existing `tld-verify` account is not checked; the service unit could be sandboxed further; a launcher `F` frame can be lost when the client's send hits a broken pipe (the status is still 197).
+- **Open review items.** preflight does not probe `package_dir` (above); uninstall runs `--reconcile` as root and ignores an enabled but stopped socket; an upgrade keeps old `.py` files; an existing `tld-verify` account is not checked; the service unit could be sandboxed further; a launcher `F` frame can be lost when the client's send hits a broken pipe (the status is still 197).
 
 ## What CI shows and what only the target shows
 

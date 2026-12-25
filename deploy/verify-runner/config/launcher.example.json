@@ -26,5 +26,5 @@
   ],
   "python": "/usr/bin/python3",
   "docker": "/usr/bin/docker",
-  "package_dir": "/opt/tld-verify-runner"
+  "package_dir": "/usr/local/lib/tld-verify-runner"
 }

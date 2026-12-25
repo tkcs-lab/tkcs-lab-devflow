@@ -32,7 +32,7 @@ EXAMPLE_LAUNCHER = {
     "ro_mounts": [{"source": "/opt/tools", "target": "/opt/tools"}],
     "python": "/usr/bin/python3",
     "docker": "/usr/bin/docker",
-    "package_dir": "/opt/tld-verify-runner",
+    "package_dir": "/usr/local/lib/tld-verify-runner",
 }
 LIMITS = {"seconds": 3600, "log_bytes": 16777216, "memory_bytes": 2 * GIB, "scratch_bytes": 512 * MIB,
           "processes": 64, "cpus": 1}
