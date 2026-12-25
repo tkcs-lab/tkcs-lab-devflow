@@ -58,7 +58,8 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p8-acceptance
 
-- pending
+- review: Left open from the security review: no test for the UNKNOWN network probe or for the cancel wait, no note when leftover processes cannot be observed from the controller container; the last two commits were not reviewed again and go to the final review
+- worker: The script also refuses canary paths it cannot test and out-of-range timing and limit options; the leftover check inside the controller cannot see verifier processes, so ma2 keeps the docker listing check
 
 ## p9-pytest-scratch
 
