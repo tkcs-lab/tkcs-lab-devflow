@@ -57,6 +57,9 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 - worker: The suite workflow could not run before the pull request; a local rehearsal passed 10505 tests with 200 skipped, which the expected-skips list is derived from; the anonymous base-profile fetch of the seed build is untested in CI
 - review: Left open from the security review: one test does not assert the exact refusal text
 - final: Scope was extended to three older test files: test_verify_runner_client.py (socket directory under /tmp), test_verify_runner_deploy.py (the systemd-analyze filter now keeps only lines naming our units, with a case proving a bad directive is reported) and test_verify_runner_launcher.py (a test-side race fixed); no production code changed
+- scope: out of scope, accepted: tests/core/test_verify_runner_client.py
+- scope: out of scope, accepted: tests/core/test_verify_runner_deploy.py
+- scope: out of scope, accepted: tests/core/test_verify_runner_launcher.py
 
 ## p7-deploy
 
