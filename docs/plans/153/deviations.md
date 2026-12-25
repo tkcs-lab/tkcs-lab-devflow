@@ -48,12 +48,15 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 - review: Left open from the security review: image environment values are checked only in the command environment, and the never-sent canary of the worktree call is checked only on the caller side
 - review: The pinned image digests of the test Dockerfile were pulled once and not checked separately against the official repositories
 - review: Some commits of the CI fix have no Plan-Phase line or keep it in a separate paragraph; the merge commit carries the trailer
+- final: CI showed every job refused on a real cgroup v2 host: the holder was not running yet at the unit check. check_unit now waits up to 10 seconds for it and stays fail-closed
+- final: The launcher writes a second log line for a refused unit check (launcher: unit check refused: fixed reason), where plan 3.6 says one line per job
 
 ## p6b-docker-limits
 
 - worker: The suite workflow calls verify_seed.main through a small driver that records output, runs on a clone whose pytest commands have -rs added, and starts the launcher through the test-only wrapper with the peer check replaced
 - worker: The suite workflow could not run before the pull request; a local rehearsal passed 10505 tests with 200 skipped, which the expected-skips list is derived from; the anonymous base-profile fetch of the seed build is untested in CI
 - review: Left open from the security review: one test does not assert the exact refusal text
+- final: Scope was extended to three older test files: test_verify_runner_client.py (socket directory under /tmp), test_verify_runner_deploy.py (the systemd-analyze filter now keeps only lines naming our units, with a case proving a bad directive is reported) and test_verify_runner_launcher.py (a test-side race fixed); no production code changed
 
 ## p7-deploy
 
@@ -74,10 +77,13 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 ## p10-retire
 
 - review: The phase commits have no Plan-Phase line; the merge commit carries the trailer
+- final: test_tag_step_tags_the_digest_with_the_version_and_latest failed once in the parallel post-merge run and passed alone; the change does not touch it
 
 ## Final review
 
-- pending
+- final: the shipped launcher.example.json names the client path as package_dir; a fix worker corrects it
+- final: the CI fix of the unit check and its extra launcher log line were missing from this file; added
+- final: the p6b edits of three test files outside its touches were missing from this file; added
 
 ## Finishing
 
