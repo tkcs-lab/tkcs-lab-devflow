@@ -314,9 +314,10 @@ def test_read_bytes_reads_at_most_limit_plus_one_when_the_file_grew(
 ) -> None:
     _mk(root, "docs/a.md", "x" * 500)
     fake = types.SimpleNamespace(st_mode=stat.S_IFREG | 0o644, st_size=1)
-    monkeypatch.setattr(files.os, "fstat", lambda fd: fake)
-    with pytest.raises(ModelError, match=r"^docs/a.md is longer than 100 bytes$"):
-        files.read_text(root, "docs/a.md", max_bytes=100)
+    with monkeypatch.context() as patched:
+        patched.setattr(files.os, "fstat", lambda fd: fake)
+        with pytest.raises(ModelError, match=r"^docs/a.md is longer than 100 bytes$"):
+            files.read_text(root, "docs/a.md", max_bytes=100)
 
 
 def test_read_text_refuses_fifo_and_directory(root: Path) -> None:
