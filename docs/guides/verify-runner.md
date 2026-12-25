@@ -114,6 +114,12 @@ Record one pass or fail line per item, with the output. Each step is a check tha
 8. **Slice limits during a run.** While a job runs, read the slice's `memory.max`, `memory.swap.max`, `pids.max` and `cpu.max` from `/sys/fs/cgroup/tldverify.slice/`: 2147483648, 0, 64 and `100000 100000`.
 9. **Replacement.** As the controller user, try to write to the runner and every parent directory: refused.
 
+## Troubleshooting
+
+- **Where the launcher logs.** `journalctl -u tld-verify-launcher.service` (the socket unit's activation is in `journalctl -u tld-verify-launcher.socket`). Per job one line `launcher: job=<id> shape=<tree|worktree> outcome=<outcome> seconds=<n>`, and lines such as `launcher: unit check refused: ...` or `launcher: cleanup at start unresolved; ...`. No path, argument or output of a request is logged.
+- **A preflight problem restarts the service in a loop.** When a problem is found at start, the service prints each `problem: ...` line to the journal and exits with 1; systemd starts it again every 2 seconds without a limit (`Restart=always`, `RestartSec=2`, `StartLimitIntervalSec=0`). Meanwhile the socket stays open, and a client that connects gets no reason: it waits until its own timeout. Stop the loop with `sudo systemctl stop tld-verify-launcher.socket tld-verify-launcher.service`, run the preflight by hand (install step 3) and fix the first problem.
+- **`worktree: .venv.partial-verify exists already`.** An older client left it after a failed publication of a virtual environment; remove the directory from the worktree by hand.
+
 ## Rollback
 
 1. `sudo systemctl disable --now tld-verify-launcher.socket tld-verify-launcher.service` (the service's stop runs `--reconcile`).
