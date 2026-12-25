@@ -35,7 +35,8 @@ Measured with a Docker prototype on a stand-in image (not the target host):
 | Size-limited tmpfs volume, held by one container, mounted into another at the original paths, read-only root, no network, no capability | works |
 | Prepare the repository / the environment at 1 CPU | 0.5 s / 8 s; 29 MB seed, 91 MB after preparation |
 | Full suite, default pytest settings | about 1.2 GiB of scratch: does not fit |
-| Full suite in four parts with `tmp_path_retention_policy=failed` | each part peaks at 195 MB or less; parts add up to about 40 minutes |
+| Full suite unsplit with `tmp_path_retention_policy=failed`, at 1, 2 and 4 CPUs | 34, 34 and 32 minutes; scratch peak 182 MiB; memory peak 454, 518 and 452 MiB; at most 16 processes |
+| The same runs | 9930 passed, 158 skipped, 4 failed for the missing PyYAML (3.9) |
 | Highest process count seen | 18 (specification validation), limit 64 |
 | Hard-coded `/tmp` in the toolkit | 13 tests fail without a writable `/tmp`; with it they pass |
 | `docker rm -f` with a detached child | 0.07 s; container start about 0.25 s |
@@ -217,9 +218,7 @@ Every object carries the labels `tld.verify-runner=1` and `tld.verify-runner.job
 
 ### 3.9 The scratch limit for this repository
 
-`pyproject.toml` gains `tmp_path_retention_policy = "failed"` under `[tool.pytest.ini_options]`. The test `test_read_bytes_reads_at_most_limit_plus_one_when_the_file_grew` in `tests/core/test_sysml_files.py` patches `os.fstat` for its whole duration, which breaks the new cleanup at teardown; the patch moves into `with monkeypatch.context()`. The runner itself never raises a limit. The full suite must pass unsplit through the runner before the phases are done (p6b) and again on the target (ma3), and any repository baseline that is evaluated through the runner must contain this change.
-
-**Revision in progress:** the unsplit-suite result and the CPU measurements are not in this plan yet. Do not start implementation from this version.
+Two test-only changes let this repository's suite pass in a verifier. `pyproject.toml` gains `tmp_path_retention_policy = "failed"` under `[tool.pytest.ini_options]`. The test `test_read_bytes_reads_at_most_limit_plus_one_when_the_file_grew` in `tests/core/test_sysml_files.py` patches `os.fstat` for its whole duration, which breaks the new cleanup at teardown; the patch moves into `with monkeypatch.context()`. `tests/core/test_verify_seed_tools.py` takes its interpreter from `shutil.which("python3")`; four of its tests fail where that interpreter has no PyYAML, so it uses `sys.executable`, the one running the tests (30 of 30 then pass on the stand-in). No assertion changes. The runner itself never raises a limit. The full suite must pass unsplit through the runner before the phases are done (p6b) and again on the target (ma3), and any repository baseline that is evaluated through the runner must contain this change.
 
 ### 3.11 What a runner failure does to a run
 
@@ -519,11 +518,11 @@ phases:
     acceptance:
       - "against the pass-through runner tests/fixtures/opencode-native/runner the script exits 1 and reports the canary check as FAIL"
   - id: p9-pytest-scratch
-    title: Remove passed tests' temporary files
+    title: Let the test suite pass in a verifier
     depends_on: []
     complexity: S
-    touches: [pyproject.toml, tests/core/test_sysml_files.py]
-    edit: [pyproject.toml, tests/core/test_sysml_files.py]
+    touches: [pyproject.toml, tests/core/test_sysml_files.py, tests/core/test_verify_seed_tools.py]
+    edit: [pyproject.toml, tests/core/test_sysml_files.py, tests/core/test_verify_seed_tools.py]
     read: []
     verify:
       - run: .venv/bin/python -m pytest -q -k sysml_files
@@ -532,11 +531,13 @@ phases:
       Read section 3.9.
       1. Add tmp_path_retention_policy = "failed" under [tool.pytest.ini_options].
       2. In test_read_bytes_reads_at_most_limit_plus_one_when_the_file_grew patch files.os.fstat inside `with monkeypatch.context() as patched:` around the pytest.raises; keep the assertion.
-      3. Run the whole suite; any other test that now errors at teardown is fixed the same way without touching its assertions.
+      3. In tests/core/test_verify_seed_tools.py set PYTHON3 = sys.executable (import sys, drop nothing else that is still used); change no assertion.
+      4. Run the whole suite; any other test that now errors at teardown is fixed the same way without touching its assertions.
       Stop with status=blocked when a fix would change what a test asserts.
     acceptance:
       - "`grep -n 'tmp_path_retention_policy = \"failed\"' pyproject.toml` matches"
       - "the whole suite passes"
+      - "`grep -n '^PYTHON3 = sys.executable' tests/core/test_verify_seed_tools.py` matches"
   - id: p10-retire
     title: Guide, docs index, changelog and archives
     depends_on: [p6b-docker-limits, p7-deploy, p9-pytest-scratch]
