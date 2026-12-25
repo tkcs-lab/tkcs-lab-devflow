@@ -13,9 +13,11 @@ from __future__ import annotations
 import errno
 import hashlib
 import importlib.util
+import inspect
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -56,6 +58,11 @@ BOUND = 90
 
 @pytest.fixture(scope="module")
 def host():
+    # these tests stop and remove the slice unit and reconcile away every `tvr-` object: never on a host that has the
+    # runner installed (the shipped slice is the file that install.sh puts at this very path)
+    for installed in (support.SLICE_PATH, Path("/etc/tld-verify-runner"), Path("/usr/local/lib/tld-verify-runner")):
+        if os.path.lexists(installed):
+            support.unavailable(f"{installed} exists: this is not a throwaway host")
     with pytest.MonkeyPatch.context() as patch:
         # the slice of these tests is the shipped unit file, not the stand-in of the p6 module
         patch.setattr(support, "SLICE_UNIT", SHIPPED_SLICE.read_text())
@@ -658,8 +665,7 @@ class RealLauncher:
         self.runner = make_client(self.root, self.socket_path, data["scratch_root"], data["worktree_root"],
                                   copy=copy_client)
         self.env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LISTEN_FDS": "1", **(env or {})}
-        if auth == "real":
-            self.env["VERIFY_RUNNER_WRAPPER_AUTH"] = "real"
+        self.env["VERIFY_RUNNER_WRAPPER_AUTH"] = auth
         if call_timeout is not None:
             self.env["VERIFY_RUNNER_WRAPPER_CALL_TIMEOUT"] = str(call_timeout)
         self.logs = []
@@ -893,8 +899,8 @@ def test_a_failing_docker_start_is_a_runner_failure_not_125(host, launchers):
     wrapper = Path(tempfile.mkdtemp(prefix="tvr-docker-wrapper-")) / "docker"
     broken = wrapper.parent / "broken"          # the preflight starts containers too: `start` fails once this exists
     real = host.config.docker
-    wrapper.write_text(f'#!/bin/sh\nif [ "$1" = start ] && [ -e {broken} ]; then echo "start failed" >&2; exit 125; fi\n'
-                       f'exec {real} "$@"\n')
+    wrapper.write_text(f'#!/bin/sh\nif [ "$1" = start ] && [ -e {shlex.quote(str(broken))} ]; then echo "start failed" >&2; exit 125; fi\n'
+                       f'exec {shlex.quote(real)} "$@"\n')
     wrapper.chmod(0o755)
     try:
         launcher = launchers(overrides={"docker": str(wrapper)}).start()
@@ -922,7 +928,12 @@ def test_the_launcher_has_no_option_that_turns_authentication_off_or_skips_the_o
     for option in ("--no-auth", "--no-authentication", "--insecure", "--allow-any-user", "--no-root-check"):
         refused = subprocess.run([sys.executable, "-I", str(script), option], capture_output=True, text=True, timeout=60)
         assert refused.returncode == 2, (option, refused.stderr)
-    assert "require_root" not in script.read_text()
+    source = script.read_text()
+    assert "require_root" not in source and "authenticator" not in source and "VERIFY_RUNNER_WRAPPER" not in source
+    from tld_verify_runner import launcher
+    main = inspect.signature(launcher.main).parameters
+    assert main["authenticator"].default is launcher.authenticate and main["load_config"].default is config_module.load
+    assert inspect.signature(config_module.load).parameters["require_root"].default is True
 
 
 def test_a_killed_launcher_is_reconciled_at_restart_and_only_runner_objects_are_removed(host, launchers):
@@ -991,7 +1002,7 @@ def refused_by_the_peer_check(done) -> bool:
             and b"hello" not in done.stdout)
 
 
-def test_only_the_labelled_controller_container_may_connect(host, launchers):
+def test_only_the_labelled_controller_container_may_connect(host, launchers, capsys):
     launcher = launchers(auth="real", copy_client=True).start()
     controller = Container(host, launcher, CONTROLLER_LABELS)
     other = Container(host, launcher, [])
@@ -1012,18 +1023,20 @@ def test_only_the_labelled_controller_container_may_connect(host, launchers):
         # a host process in a user scope named like the controller container's own scope, where a user manager exists
         scope = f"docker-{controller.cid}.scope"
         clean = [f"{k}={v}" for k, v in client_environment(host, tree.home).items()]
-        command = ["systemd-run", "--user", "--scope", "--quiet", f"--unit={scope}", "--", "env", "-i", *clean,
-                   *client_command(launcher.runner, tree, argv)]
         try:
-            outcome = subprocess.run(command, cwd=tree.home, capture_output=True, timeout=60)
-        except (OSError, subprocess.TimeoutExpired) as error:
-            outcome, ran = None, f"not run ({type(error).__name__})"
-        else:
-            ran = "ran" if refused_by_the_peer_check(outcome) or b"tld-verify-runner:" in outcome.stderr \
-                else f"not run (no user manager: {text(outcome)[:120]!r})"
-        print(f"verify-runner scope case: {ran}", file=sys.stderr)
-        if ran == "ran":
+            available = subprocess.run(["systemd-run", "--user", "--scope", "--quiet", "--", "true"],
+                                       capture_output=True, timeout=60).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            available = False
+        with capsys.disabled():       # shown in the log of a passing run too
+            print(f"\nverify-runner scope case: {'ran' if available else 'not run (no user manager)'}",
+                  file=sys.stderr, flush=True)
+        if available:
+            command = ["systemd-run", "--user", "--scope", "--quiet", f"--unit={scope}", "--", "env", "-i", *clean,
+                       *client_command(launcher.runner, tree, argv)]
+            outcome = subprocess.run(command, cwd=tree.home, capture_output=True, timeout=120)
             assert refused_by_the_peer_check(outcome), text(outcome)
+            assert snapshot(tree.group) == before
         # and the labelled container still passes afterwards
         done = controller.client(launcher.tree(), argv)
         assert (done.returncode, done.stdout) == (0, b"hello\n"), text(done)
@@ -1044,14 +1057,16 @@ def accept_module():
 
 def test_the_acceptance_script_passes_every_check_through_the_real_runner(host, launchers):
     trees = tempfile.mkdtemp(prefix="tvr-accept-", dir="/var/tmp")      # the roots must not overlap: /tmp is the scratch
-    launcher = launchers(overrides={"scratch_root": "/tmp", "worktree_root": trees}).start()
-    done = subprocess.run([sys.executable, "-I", str(RUNNER / "acceptance" / "accept.py"), "--runner",
-                           str(launcher.runner)], capture_output=True, text=True, timeout=1500,
-                          env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(launcher.root)})
-    print(done.stdout, done.stderr, file=sys.stderr)
-    expected = [name for name, _, _ in accept_module().CHECKS]
-    lines = done.stdout.splitlines()
-    assert lines == [f"PASS {name}" for name in expected], done.stdout + done.stderr
-    assert done.returncode == 0, done.stderr
-    wait_for(lambda: support.leftovers() == [], 60, what="the cleanup after the checks")
-    shutil.rmtree(trees, ignore_errors=True)
+    try:
+        launcher = launchers(overrides={"scratch_root": "/tmp", "worktree_root": trees}).start()
+        done = subprocess.run([sys.executable, "-I", str(RUNNER / "acceptance" / "accept.py"), "--runner",
+                               str(launcher.runner)], capture_output=True, text=True, timeout=1500,
+                              env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(launcher.root)})
+        print(done.stdout, done.stderr, file=sys.stderr)
+        expected = [name for name, _, _ in accept_module().CHECKS]
+        lines = done.stdout.splitlines()
+        assert lines == [f"PASS {name}" for name in expected], done.stdout + done.stderr
+        assert done.returncode == 0, done.stderr
+        wait_for(lambda: support.leftovers() == [], 60, what="the cleanup after the checks")
+    finally:
+        shutil.rmtree(trees, ignore_errors=True)

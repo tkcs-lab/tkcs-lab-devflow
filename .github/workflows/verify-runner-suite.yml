@@ -26,6 +26,9 @@ jobs:
     # never a self-hosted runner: the job installs a systemd slice and reconfigures Docker
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    concurrency:
+      group: verify-runner-suite-${{ github.ref }}
+      cancel-in-progress: true
     env:
       VERIFY_IMAGE: verify-runner-test:suite
       GIT_TERMINAL_PROMPT: "0"
@@ -119,7 +122,7 @@ jobs:
       - name: Start the launcher
         run: |
           set -euo pipefail
-          nohup python3 tests/verify_runner_launcher_wrapper.py --config "$RUNNER_TEMP/launcher.json" \
+          VERIFY_RUNNER_WRAPPER_AUTH=none nohup python3 tests/verify_runner_launcher_wrapper.py --config "$RUNNER_TEMP/launcher.json" \
             --socket "$RUNNER_TEMP/launcher.sock" --runtime-dir "$RUNNER_TEMP/run" > "$RUNNER_TEMP/launcher.log" 2>&1 &
           echo "$!" > "$RUNNER_TEMP/launcher.pid"
           for _ in $(seq 1 60); do
