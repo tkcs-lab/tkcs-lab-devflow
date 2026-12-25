@@ -1,0 +1,12 @@
+[Unit]
+Description=Socket of the tld verify launcher
+
+[Socket]
+ListenStream=/run/tld-verify/launcher.sock
+SocketUser=root
+SocketGroup=@CLIENT_GROUP@
+SocketMode=0660
+DirectoryMode=0750
+
+[Install]
+WantedBy=sockets.target

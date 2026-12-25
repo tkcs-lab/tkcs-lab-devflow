@@ -1,0 +1,8 @@
+{
+  "socket": "/run/tld-verify/launcher.sock",
+  "worktree_root": "/srv/worktrees",
+  "scratch_root": "/tmp",
+  "interpreters": [
+    "/usr/bin/python3"
+  ]
+}
