@@ -6,7 +6,8 @@ with `VERIFY_RUNNER_REQUIRED=1` a missing image, Docker, cgroup v2 or slice fail
 carry no `TLD_` prefix because the test suite removes every `TLD_*` variable from its environment.
 
 The module never changes the host beyond a systemd slice that it installs with `sudo` and removes again, and only
-when no unit of that name exists. It does not touch `kernel.core_pattern`: `accept_piped_core` stays false and the CI
+when no unit of that name exists. Its launcher reconciles like the real one, so the tests refuse to start when
+containers or volumes of a runner (`tvr-` names) already exist. It does not touch `kernel.core_pattern`: `accept_piped_core` stays false and the CI
 job sets the pattern itself on its throwaway runner.
 """
 from __future__ import annotations
@@ -82,18 +83,20 @@ def install_slice():
     if shutil.which("sudo") is None or _sudo("true").returncode != 0:
         unavailable("sudo without a password is needed to install the slice")
     created = False
-    if SLICE_PATH.exists():
-        if SLICE_PATH.read_text() != SLICE_UNIT:
+    if os.path.lexists(SLICE_PATH):
+        if SLICE_PATH.is_symlink() or SLICE_PATH.read_text() != SLICE_UNIT:
             unavailable(f"{SLICE_PATH} exists with other content")
     else:
-        if _sudo("tee", str(SLICE_PATH), input=SLICE_UNIT).returncode != 0:
-            unavailable(f"{SLICE_PATH} cannot be written")
         created = True
+        if _sudo("tee", str(SLICE_PATH), input=SLICE_UNIT).returncode != 0:
+            _sudo("rm", "-f", str(SLICE_PATH))
+            unavailable(f"{SLICE_PATH} cannot be written")
     for command in (["systemctl", "daemon-reload"], ["systemctl", "start", SLICE]):
         done = _sudo(*command)
         if done.returncode != 0:
             if created:
                 _sudo("rm", "-f", str(SLICE_PATH))
+                _sudo("systemctl", "daemon-reload")
             unavailable(f"{' '.join(command)} failed: {done.stderr.strip()}")
 
     def undo():
@@ -170,6 +173,8 @@ class Host:
             unavailable(f"the image {self.image} does not exist")
         if not cgroup2_available():
             unavailable("cgroup v2 is not available")
+        if leftovers():
+            unavailable("containers or volumes of a runner exist; the test launcher would remove them")
         self._undo = install_slice()
         try:
             self._build()
@@ -213,12 +218,16 @@ class Host:
         self.thread.start()
 
     def close(self) -> None:
-        if self.thread is not None:
-            self.thread.stop()
-        if self._undo is not None:
-            self._undo()
-        if self.base is not None:
-            shutil.rmtree(self.base, ignore_errors=True)
+        try:
+            if self.thread is not None:
+                self.thread.stop()
+        finally:
+            try:
+                if self._undo is not None:
+                    self._undo()
+            finally:
+                if self.base is not None:
+                    shutil.rmtree(self.base, ignore_errors=True)
 
     # -- trees and calls ---------------------------------------------------------------------------------------
 

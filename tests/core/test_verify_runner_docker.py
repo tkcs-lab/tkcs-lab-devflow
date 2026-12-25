@@ -306,6 +306,7 @@ def test_controller_files_stay_out_of_reach(host):
         path.write_text(value)
         path.chmod(0o600)
     docker_socket = "/var/run/docker.sock"
+    assert os.path.exists(docker_socket), "the positive control needs the daemon socket at its usual path"
     script = ("import errno, json, os, sys\nout = {}\n"
               "for path in sys.argv[1:]:\n"
               "    try:\n        out[path] = open(path).read()\n"
@@ -342,13 +343,14 @@ def test_a_listener_on_the_bridge_gateway_is_reached_from_a_plain_container_and_
 
     thread = threading.Thread(target=accept, daemon=True)
     thread.start()
-    connect = f"import socket; socket.create_connection(({gateway!r}, {port}), timeout=5).close(); print('connected')"
+    connect = (f"import errno, socket\ntry:\n    socket.create_connection(({gateway!r}, {port}), timeout=5).close()\n"
+               "    print('connected')\nexcept OSError as error:\n    print(errno.errorcode[error.errno])")
     try:
         plain = host.image_run("python", "-c", connect, network="bridge")
         assert plain.returncode == 0 and plain.stdout.strip() == "connected", plain.stdout + plain.stderr
         assert len(accepted) == 1, "the positive control did not reach the listener"
         done, _ = host.run(["python", "-I", "-c", connect])
-        assert done.returncode != 0 and b"connected" not in done.stdout, text(done)
+        assert done.returncode == 0 and done.stdout.strip() == b"ENETUNREACH", text(done)
         assert len(accepted) == 1, "the verifier reached the listener"
     finally:
         stop.set()
