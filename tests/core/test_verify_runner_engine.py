@@ -689,6 +689,30 @@ def test_check_unit_refuses_a_holder_outside_the_slice(tmp_path, docker, engine,
 def test_check_unit_refuses_a_holder_that_does_not_run(docker, engine, unit):
     job = engine.start_job(request(), JOB, threading.Event())
     docker.containers[HOLDER]["state"]["Pid"] = 0
+    waits = []
+    engine._sleep = waits.append
+    with pytest.raises(EngineError, match="not running"):
+        engine.check_unit(job)
+    assert len(waits) == engine_module.START_ATTEMPTS - 1  # bounded: it gave up
+
+
+def test_check_unit_waits_for_a_holder_that_is_started_but_does_not_run_yet(docker, engine, unit):
+    """`docker start -a -i` returns before the container runs (a real host): the check waits, then confirms."""
+    job = engine.start_job(request(), JOB, threading.Event())
+    state = docker.containers[HOLDER]["state"]
+    state["Pid"] = 0
+
+    def sleep(seconds):
+        state["Pid"] = 4242
+
+    engine._sleep = sleep
+    engine.check_unit(job)
+
+
+def test_check_unit_does_not_wait_for_a_holder_outside_the_slice(tmp_path, docker, engine, unit):
+    (tmp_path / "proc" / "4242" / "cgroup").write_text("0::/system.slice/a\n")
+    job = engine.start_job(request(), JOB, threading.Event())
+    engine._sleep = lambda seconds: pytest.fail("no wait expected")
     with pytest.raises(EngineError):
         engine.check_unit(job)
 

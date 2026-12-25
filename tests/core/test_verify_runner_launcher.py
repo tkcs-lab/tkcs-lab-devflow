@@ -427,6 +427,18 @@ def test_log_line_names_job_shape_outcome_and_seconds_only(rig):
     assert "/tmp" not in line and "pytest" not in line and "PATH" not in line
 
 
+def test_a_refused_unit_check_logs_its_fixed_reason_and_fails_the_job(rig):
+    def refuse(job):
+        raise EngineError("the slice limits differ from the configured unit")
+
+    rig.engine.check_unit = refuse
+    frames = rig.run()
+    assert types(frames)[-1] == wire.FAILURE
+    assert frames[-1][1] == b"runner: the unit limits could not be confirmed"
+    assert "launcher: unit check refused: the slice limits differ from the configured unit" in rig.logs
+    assert "start_command" not in rig.events
+
+
 def test_command_container_is_removed_before_the_export_is_asked(rig):
     rig.run()
     assert rig.events.index("remove_command") < rig.events.index("G")

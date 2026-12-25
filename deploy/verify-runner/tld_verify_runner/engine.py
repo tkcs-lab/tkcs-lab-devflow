@@ -13,6 +13,7 @@ import socket
 import subprocess
 import tempfile
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,8 @@ from .request import Refused, Request
 LABEL = "tld.verify-runner"
 JOB_LABEL = "tld.verify-runner.job"
 CALL_TIMEOUT = 30
+# `docker start -a -i` returns before the container runs: the holder gets this long (attempts x seconds) to appear.
+START_ATTEMPTS, START_STEP = 200, 0.05
 MIB = 1024**2
 MIN_ENGINE = 26
 SO_PEERPIDFD = 77
@@ -65,8 +68,9 @@ def _peerpidfd_available() -> bool:
 class Engine:
     def __init__(self, config: LauncherConfig, run: Callable[..., Any] = subprocess.run,
                  popen: Callable[..., Any] = subprocess.Popen, *, cgroup_root: Path = Path("/sys/fs/cgroup"),
-                 proc: Path = Path("/proc")) -> None:
+                 proc: Path = Path("/proc"), sleep: Callable[[float], None] = time.sleep) -> None:
         self.config = config
+        self._sleep = sleep
         self._run = run
         self._popen = popen
         self._cgroup_root = Path(cgroup_root)
@@ -317,6 +321,17 @@ class Engine:
 
     # -- one job ---------------------------------------------------------------------------------------------
 
+    def _running_pid(self, cid: str) -> int:
+        """`container_pid`, waiting a bounded time for a container that was started but does not run yet."""
+        for attempt in range(START_ATTEMPTS):
+            try:
+                return self.container_pid(cid)
+            except EngineError as error:
+                if str(error) != "a container is not running" or attempt == START_ATTEMPTS - 1:
+                    raise
+            self._sleep(START_STEP)
+        raise EngineError("a container is not running")
+
     def check_unit(self, job: Job) -> None:
         """Refuse the job unless the live slice holds the configured limits and the holder runs below it."""
         config = self.config
@@ -336,7 +351,7 @@ class Engine:
         if (read("memory.max") != str(config.unit.memory_bytes) or read("memory.swap.max") != "0"
                 or read("pids.max") != str(config.unit.processes) or not cpu_ok):
             raise EngineError("the slice limits differ from the configured unit")
-        pid = self.container_pid(job.holder_id) if job.holder_id else 0
+        pid = self._running_pid(job.holder_id) if job.holder_id else 0
         try:
             lines = (self._proc / str(pid) / "cgroup").read_text().splitlines()
         except OSError as error:
