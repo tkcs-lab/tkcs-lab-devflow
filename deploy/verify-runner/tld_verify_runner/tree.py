@@ -542,7 +542,7 @@ def _records(inp: BinaryIO, caps: Caps) -> Iterator[Entry]:
         try:
             record = json.loads(payload.decode("utf-8"), object_pairs_hook=_no_duplicates,
                                 parse_constant=_no_constant)
-        except (UnicodeDecodeError, ValueError):
+        except (UnicodeDecodeError, ValueError, RecursionError):
             raise TreeError("record is not valid JSON") from None
         if type(record) is not dict or set(record) != set(KEYS):
             raise TreeError("record: unknown or missing keys")
@@ -897,6 +897,9 @@ def apply(plan: Plan, spool_file: BinaryIO, roots: Mapping[str, int], *,
     try:
         if kept is not None:
             kept_bytes = _read_marker(roots[last[0]], kept)
+        elif marker_put is not None and marker_put[1] < 0 and marker_put[0].type == "file":
+            # Same bytes, new mode or time: no bytes travelled, so the old ones are kept to be rewritten.
+            kept_bytes = _read_marker(roots[last[0]], marker_put[0])
     finally:
         _remove_if_present(roots[last[0]], last[1])
     if marker_put is not None and marker_put[0].type != "file":
@@ -910,7 +913,7 @@ def apply(plan: Plan, spool_file: BinaryIO, roots: Mapping[str, int], *,
     for entry in plan.meta:
         _dir_meta(roots[entry.root], entry)
     if marker_put is not None:
-        _put(roots[last[0]], marker_put[0], marker_put[1], spool_file)
+        _put(roots[last[0]], marker_put[0], marker_put[1], spool_file, kept_bytes)
     elif kept is not None:
         _put(roots[last[0]], kept, -1, None, kept_bytes)
     if (marker_put or kept) is not None:

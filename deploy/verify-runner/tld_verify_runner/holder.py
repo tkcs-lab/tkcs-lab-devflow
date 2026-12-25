@@ -25,6 +25,21 @@ def reason_line(text: str) -> bytes:
     return line[:REASON_BYTES].encode("ascii")
 
 
+class _Counting:
+    """A writer that remembers whether any export byte went out."""
+
+    def __init__(self, inner: wire.FrameWriter):
+        self.inner = inner
+        self.written = 0
+
+    def write(self, data: bytes) -> int:
+        self.written += len(data)
+        return self.inner.write(data)
+
+    def flush(self) -> None:
+        self.inner.flush()
+
+
 def _send_quietly(stream: BinaryIO, kind: bytes, payload: bytes = b"") -> None:
     try:
         wire.send(stream, kind, payload)
@@ -62,9 +77,14 @@ def serve(stage: Path, stdin: BinaryIO, stdout: BinaryIO, caps: Caps) -> int:
         if frame[0] != wire.EXPORT_NOW:
             _send_quietly(stdout, wire.FAILURE, reason_line("holder: unexpected frame"))
             return 1
+        writer = _Counting(wire.FrameWriter(stdout, wire.EXPORT_DATA))
         try:
-            delta(wire.FrameWriter(stdout, wire.EXPORT_DATA), manifest, roots, caps)
+            delta(writer, manifest, roots, caps)
         except TreeError as error:
+            if writer.written:
+                # P frames are out: a refusal would break the sequence of 3.2, so this is a runner failure.
+                _send_quietly(stdout, wire.FAILURE, reason_line(f"export failed: {error}"))
+                return 1
             wire.send(stdout, wire.EXPORT_REFUSED, reason_line(f"export refused: {error}"))
             return 0
         wire.send(stdout, wire.EXPORT_END)

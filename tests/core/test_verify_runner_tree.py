@@ -950,3 +950,195 @@ def test_holder_main_serves_slash_stage_with_the_scratch_cap(monkeypatch):
     monkeypatch.setattr(holder, "serve", fake_serve)
     assert holder.main(["536870912"]) == 0
     assert seen == {"stage": Path("/stage"), "caps": tree.Caps(bytes=536870912)}
+
+
+# --- review follow-ups: marker metadata, nested JSON, races in the scan, the unreadable-file fallback ---
+
+def test_apply_rewrites_a_marker_whose_bytes_are_the_same_but_mode_and_time_changed(tmp_path):
+    def command(stage):
+        marker = stage / "home" / "exit-code"
+        marker.chmod(0o600)
+        os.utime(marker, ns=(NOW + 42, NOW + 42))
+
+    plan, spool, _ = exchange(tmp_path, command)
+    assert [(entry.path, offset) for entry, offset in plan.puts] == [("exit-code", -1)]
+    apply_to(tmp_path / "client", plan, spool)
+    marker = tmp_path / "client" / "home" / "exit-code"
+    assert marker.read_bytes() == b"1"
+    assert stat.S_IMODE(marker.stat().st_mode) == 0o600 and marker.stat().st_mtime_ns == NOW + 42
+    assert trees(tmp_path / "client") == trees(tmp_path / "stage")
+
+
+def test_deeply_nested_json_is_a_tree_error():
+    nested = b"[" * 16000
+    data = struct.pack(">I", len(nested)) + nested + struct.pack(">I", 0)
+    with pytest.raises(tree.TreeError, match="not valid JSON"):
+        receive(data)
+
+
+def test_holder_answers_deeply_nested_json_with_a_failure_line(tmp_path):
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    nested = b"[" * 16000
+    bad_import = frame(wire.IMPORT_DATA, struct.pack(">I", len(nested)) + nested + struct.pack(">I", 0)) \
+        + frame(wire.IMPORT_END)
+    stdout = io.BytesIO()
+    assert holder.serve(stage, Script(bad_import), stdout, CAPS) == 1
+    stdout.seek(0)
+    assert wire.recv(stdout) == (wire.FAILURE, b"import refused: record is not valid JSON")
+
+
+def swap_file_for_other_file(path):
+    write(path.with_name("replacement"), b"alpha\n")
+    os.rename(path.with_name("replacement"), path)
+
+
+def swap_file_for_fifo(path):
+    path.unlink()
+    os.mkfifo(path)
+
+
+def swap_file_for_symlink(path):
+    path.unlink()
+    os.symlink("/etc/hostname", path)
+
+
+SCAN_RACES = [
+    ("file replaced by another file", swap_file_for_other_file, "replaced while scanning"),
+    ("file replaced by a fifo", swap_file_for_fifo, "replaced while scanning"),
+    ("file replaced by a symlink", swap_file_for_symlink, "cannot read file"),
+]
+
+
+@pytest.mark.parametrize("swap, reason", [case[1:] for case in SCAN_RACES], ids=[c[0] for c in SCAN_RACES])
+def test_holder_scan_refuses_a_file_swapped_between_lstat_and_open(tmp_path, monkeypatch, swap, reason):
+    real_open = os.open
+    fired = []
+
+    def hooked_open(path, flags, *args, **kwargs):
+        if path == "a.txt" and flags == tree._READ_FLAGS and not fired:
+            fired.append(path)
+            swap(tmp_path / "stage" / "project" / "a.txt")
+        return real_open(path, flags, *args, **kwargs)
+
+    def command(stage):
+        monkeypatch.setattr(tree, "os", Hooked(open=hooked_open))
+
+    stdout, _, status = run_holder(tmp_path, command)
+    monkeypatch.undo()
+    assert fired
+    kind, payload = wire.recv(stdout)
+    assert status == 0 and kind == wire.EXPORT_REFUSED and reason in payload.decode()
+    assert wire.recv(stdout) is None
+
+
+def test_holder_scan_refuses_a_directory_swapped_before_its_descriptor_is_compared(tmp_path, monkeypatch):
+    real_open = os.open
+    fired = []
+
+    def hooked_open(path, flags, *args, **kwargs):
+        if path == "sub" and flags & os.O_DIRECTORY and not fired:
+            fired.append(path)
+            project = tmp_path / "stage" / "project"
+            os.rename(project / "sub", project / "sub-old")
+            (project / "sub").mkdir()
+        return real_open(path, flags, *args, **kwargs)
+
+    stdout, _, status = run_holder(tmp_path, lambda stage: monkeypatch.setattr(tree, "os", Hooked(open=hooked_open)))
+    monkeypatch.undo()
+    assert fired
+    kind, payload = wire.recv(stdout)
+    assert kind == wire.EXPORT_REFUSED and b"directory replaced while scanning" in payload
+
+
+def changed_while_sent(tmp_path, monkeypatch, big):
+    real_open = os.open
+    opens = []
+
+    def hooked_open(path, flags, *args, **kwargs):
+        if path == "a.txt" and flags == tree._READ_FLAGS:
+            opens.append(path)
+            if len(opens) == 2:  # the scan read it once; this is the send
+                (tmp_path / "stage" / "project" / "a.txt").write_bytes(b"ALPHA\n")
+        return real_open(path, flags, *args, **kwargs)
+
+    def command(stage):
+        write(stage / "project" / "a.txt", b"other\n")  # changed, so its bytes are sent
+        if big:
+            write(stage / "project" / "0-big", b"b" * (2 * tree.CHUNK))  # sorts first and fills the send buffer
+        monkeypatch.setattr(tree, "os", Hooked(open=hooked_open))
+
+    stdout, _, status = run_holder(tmp_path, command)
+    monkeypatch.undo()
+    assert len(opens) == 2
+    frames = []
+    while (item := wire.recv(stdout)) is not None:
+        frames.append(item)
+    return status, frames
+
+
+def test_a_file_changed_after_export_bytes_went_out_is_a_failure_not_a_refusal(tmp_path, monkeypatch):
+    status, frames = changed_while_sent(tmp_path, monkeypatch, big=True)
+    assert status == 1
+    assert frames[-1] == (wire.FAILURE, b"export failed: file changed while sending in project: 'a.txt'")
+    assert frames[:-1] and {kind for kind, _ in frames[:-1]} == {wire.EXPORT_DATA}
+
+
+def test_a_file_changed_before_any_export_byte_went_out_is_a_refusal(tmp_path, monkeypatch):
+    status, frames = changed_while_sent(tmp_path, monkeypatch, big=False)
+    assert status == 0
+    assert frames == [(wire.EXPORT_REFUSED, b"export refused: file changed while sending in project: 'a.txt'")]
+
+
+def deny_first_read_open(monkeypatch, name):
+    """Make the first plain read open of `name` fail as it does for an owner without read permission."""
+    real_open, real_chmod = os.open, os.chmod
+    events = []
+
+    def hooked_open(path, flags, *args, **kwargs):
+        if path == name and flags == tree._READ_FLAGS and "denied" not in events:
+            events.append("denied")
+            raise PermissionError(errno.EACCES, "denied")
+        return real_open(path, flags, *args, **kwargs)
+
+    def hooked_chmod(path, mode, *args, **kwargs):
+        events.append(("chmod", str(path).startswith("/proc/self/fd/"), mode))
+        return real_chmod(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(tree, "os", Hooked(open=hooked_open, chmod=hooked_chmod))
+    return events
+
+
+def test_an_owner_unreadable_file_is_read_through_its_descriptor_and_its_mode_restored(tmp_path, monkeypatch):
+    write(tmp_path / "locked", b"secret bytes", 0o200)
+    events = deny_first_read_open(monkeypatch, "locked")
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        entries = tree.scan(fd, "project", CAPS)
+    finally:
+        os.close(fd)
+        monkeypatch.undo()
+    assert events == ["denied", ("chmod", True, 0o600), ("chmod", True, 0o200)]
+    assert entries[0].sha256 == sha(b"secret bytes") and entries[0].mode == 0o200
+    assert stat.S_IMODE(os.stat(tmp_path / "locked").st_mode) == 0o200
+    assert os.stat(tmp_path / "locked").st_mtime_ns == NOW
+
+
+def test_the_unreadable_fallback_refuses_a_symlink_and_a_file_of_another_owner(tmp_path, monkeypatch):
+    write(tmp_path / "file", b"x", 0o200)
+    os.symlink("file", tmp_path / "link")
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        events = deny_first_read_open(monkeypatch, "link")
+        with pytest.raises(tree.TreeError, match="cannot read file"):
+            tree._open_file(fd, "link", "project", "link")
+        monkeypatch.undo()
+        events = deny_first_read_open(monkeypatch, "file")
+        monkeypatch.setattr(tree.os, "geteuid", lambda: os.geteuid() + 1, raising=False)
+        with pytest.raises(tree.TreeError, match="cannot read file"):
+            tree._open_file(fd, "file", "project", "file")
+        monkeypatch.undo()
+    finally:
+        os.close(fd)
+    assert not any(isinstance(event, tuple) for event in events)  # no mode was touched
+    assert stat.S_IMODE(os.stat(tmp_path / "file").st_mode) == 0o200
