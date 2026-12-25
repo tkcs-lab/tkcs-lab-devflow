@@ -1,0 +1,30 @@
+{
+  "image": "sha256:abababababababababababababababababababababababababababababababab",
+  "workload_uid": 1000,
+  "workload_gid": 1000,
+  "compose_project": "devflow",
+  "compose_service": "controller",
+  "worktree_root": "/srv/worktrees",
+  "scratch_root": "/tmp",
+  "slice": "tldverify.slice",
+  "unit": {
+    "memory_bytes": 2147483648,
+    "processes": 64,
+    "cpus": 1
+  },
+  "max": {
+    "seconds": 7200,
+    "log_bytes": 67108864,
+    "scratch_bytes": 536870912
+  },
+  "accept_piped_core": false,
+  "ro_mounts": [
+    {
+      "source": "/opt/tools",
+      "target": "/opt/tools"
+    }
+  ],
+  "python": "/usr/bin/python3",
+  "docker": "/usr/bin/docker",
+  "package_dir": "/opt/tld-verify-runner"
+}

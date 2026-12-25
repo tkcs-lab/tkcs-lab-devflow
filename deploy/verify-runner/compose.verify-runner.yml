@@ -1,0 +1,7 @@
+# Compose override for the verify runner: two read-only mounts for the controller service, nothing else.
+# Add it to the wrapper's list of Compose files by hand (one more -f); an override is not loaded by itself.
+services:
+  controller:
+    volumes:
+      - /run/tld-verify:/run/tld-verify:ro
+      - ${VERIFY_RUNNER_CLIENT_DIR:-/usr/local/share/tld-verify-runner/client}:/opt/tld-verify-runner:ro
