@@ -10,6 +10,7 @@ import json
 import os
 import re
 import socket
+import stat
 import subprocess
 import tempfile
 import threading
@@ -36,6 +37,7 @@ _VOLUME = re.compile(r"tvr-[0-9a-f]{12}")
 _ZERO_TIME = "0001-01-01T00:00:00Z"
 _HOLDER_CODE = ('import sys; sys.path.insert(0, "/opt/tvr"); '
                 'from tld_verify_runner.holder import main; sys.exit(main())')
+_IMPORT_CODE = 'import sys; sys.path.insert(0, "/opt/tvr"); import tld_verify_runner.holder'
 _PERIOD = 100000
 
 
@@ -69,8 +71,10 @@ def _peerpidfd_available() -> bool:
 class Engine:
     def __init__(self, config: LauncherConfig, run: Callable[..., Any] = subprocess.run,
                  popen: Callable[..., Any] = subprocess.Popen, *, cgroup_root: Path = Path("/sys/fs/cgroup"),
-                 proc: Path = Path("/proc"), sleep: Callable[[float], None] = time.sleep) -> None:
+                 proc: Path = Path("/proc"), sleep: Callable[[float], None] = time.sleep,
+                 package_owner: int = 0) -> None:
         self.config = config
+        self._package_owner = package_owner
         self._sleep = sleep
         self._run = run
         self._popen = popen
@@ -185,10 +189,34 @@ class Engine:
                     problems.append(f"an ro_mounts target overlaps {what}")
         return problems
 
+    def _package_problems(self) -> list[str]:
+        """The holder code runs inside the containers: the package directory, its parents and its files must be
+        plain items of root (or of the expected owner) that nobody else can write. A parent that others can write
+        is fine only with the sticky bit. The line names no path."""
+        base = Path(self.config.package_dir)
+        checks: list[tuple[Path, bool, bool]] = [(item, True, True) for item in reversed(base.parents)]
+        checks += [(base, True, False), (base / "tld_verify_runner", True, False)]
+        try:
+            checks += [(item, False, False) for item in sorted((base / "tld_verify_runner").glob("*.py"))]
+        except OSError:
+            pass
+        for path, directory, parent in checks:
+            try:
+                info = path.lstat()
+            except OSError:
+                return ["the package directory or one of its files cannot be inspected"]
+            kind_ok = stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)
+            writable = bool(info.st_mode & 0o022) and not (parent and info.st_mode & stat.S_ISVTX)
+            if not kind_ok or info.st_uid not in {0, self._package_owner} or writable:
+                return ["the package directory, its parents or its files are not plain items of root "
+                        "that only root can write"]
+        return []
+
     def preflight(self) -> list[str]:
         """Every problem found, as one line each; an empty list means the host and the image are usable."""
         config = self.config
         problems = self._configuration_problems()
+        problems.extend(self._package_problems())
         info: dict[str, Any] = {}
         try:
             result = self._call(["info", "--format", "{{json .}}"])
@@ -247,13 +275,16 @@ class Engine:
                 "--user", f"{config.workload_uid}:{config.workload_gid}"]
         for mount in config.ro_mounts:
             args += ["--mount", f"type=bind,source={mount.source},target={mount.target},readonly"]
-        args += ["--entrypoint", "/usr/bin/env", config.image, "timeout", "10", config.python, "-I", "-c", "pass"]
+        args += ["--mount", f"type=bind,source={config.package_dir},target=/opt/tvr,readonly"]
+        args += ["--entrypoint", "/usr/bin/env", config.image, "timeout", "10", config.python, "-I", "-c",
+                 _IMPORT_CODE]
         cid = None
         try:
             cid = self._create(args)
             result = self._call(["start", "-a", cid])
             if result.returncode != 0:
-                problems.append("a probe container cannot run env, timeout and python with the ro_mounts")
+                problems.append("a probe container cannot run env, timeout and python, mount the package and the "
+                                "ro_mounts and import the holder")
         except EngineError:
             problems.append("a probe container cannot be created or run")
         finally:
