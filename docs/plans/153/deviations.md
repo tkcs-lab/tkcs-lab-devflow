@@ -29,11 +29,17 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p4-launcher
 
-- pending
+- worker: Launcher and main take test-only keyword arguments; no command-line option uses them
+- worker: Bounds beyond plan 3.6 after security review: the last F and C frames give up after the header timeout, the header deadline starts after authentication, an inherited socket needs LISTEN_PID, a --socket file is at most mode 0660
+- review: Left open: the X frames relay the docker CLI error output of start -a with the container stderr, so daemon messages can reach the authenticated caller
+- review: Merge verified together with p5-client in one run; full suite with 4 parallel workers and test_guard_mutations.py serial, approved by the owner in chat
 
 ## p5-client
 
-- pending
+- worker: The worker did not finish the full suite; the post-merge checks cover it
+- worker: The client forwards the whole environment and the launcher refuses other names; it packs input before connecting; a half-way refused export is read up to C; .tld-no-marker is reserved inside .venv
+- review: Left open: a launcher F can be lost when the client send hits a broken pipe; the status is still 197
+- review: The first commit of the phase has no Plan-Phase line; the merge commit carries the trailer
 
 ## p6-docker-tests
 
