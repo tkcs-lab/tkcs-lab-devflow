@@ -20,7 +20,9 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p3-engine
 
-- pending
+- worker: Added container_pid, two flags on Job for the launcher, keyword arguments on Engine for tests, and a preflight read of the slice through systemctl; the command container is created in start_command
+- worker: The worker had no virtual environment and saw one wheel build test error; the post-merge checks passed in full
+- review: Left open: the empty Docker configuration directory sits in the shared temp directory (the service needs PrivateTmp or an own directory); kill racing close can report a false cleanup failure; start_command does not require check_unit, so the launcher must call it first
 
 ## p4-launcher
 
