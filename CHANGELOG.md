@@ -7,7 +7,7 @@ entry of the released version at the top of the GitHub release, above the list o
 
 ### Added
 
-- A deployable sandbox runner for native verification (issue 153), `deploy/verify-runner/`: a client for the controller container, a socket-activated host launcher that accepts only the configured controller container and runs each `worker-verify` call in a throwaway Docker container (no network, no capability, read-only root, one systemd slice for CPU, memory, processes and scratch), an installer, a Compose override, an acceptance script and the guide `docs/guides/verify-runner.md` with its adversarial procedure, rollback and deployment blockers. Nothing is installed or started by the repository.
+- A deployable sandbox runner for native verification (issue 153), `deploy/verify-runner/`: a client for the controller container, a socket-activated host launcher that accepts only the configured controller container and runs each `worker-verify` call in a throwaway Docker container (no network, no capability, read-only root, one systemd slice for CPU, memory and processes, a size-limited volume for scratch), an installer, a Compose override, an acceptance script and the guide `docs/guides/verify-runner.md` with its adversarial procedure, rollback and deployment blockers. Nothing is installed or started by the repository.
 
 ### Changed
 
