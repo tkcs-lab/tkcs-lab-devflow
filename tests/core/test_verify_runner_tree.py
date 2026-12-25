@@ -1133,6 +1133,7 @@ def test_the_unreadable_fallback_refuses_a_symlink_and_a_file_of_another_owner(t
         with pytest.raises(tree.TreeError, match="cannot read file"):
             tree._open_file(fd, "link", "project", "link")
         monkeypatch.undo()
+        assert events == ["denied"]  # refused before any mode was touched
         events = deny_first_read_open(monkeypatch, "file")
         monkeypatch.setattr(tree.os, "geteuid", lambda: os.geteuid() + 1, raising=False)
         with pytest.raises(tree.TreeError, match="cannot read file"):
