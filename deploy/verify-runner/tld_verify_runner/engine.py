@@ -336,6 +336,9 @@ class Engine:
         """Refuse the job unless the live slice holds the configured limits and the holder runs below it."""
         config = self.config
         directory = self._cgroup_root / config.slice
+        # First the holder (it may take a moment to run), then the limits, so they are read right before the holder
+        # is confirmed.
+        pid = self._running_pid(job.holder_id) if job.holder_id else 0
 
         def read(name: str) -> str:
             try:
@@ -351,7 +354,6 @@ class Engine:
         if (read("memory.max") != str(config.unit.memory_bytes) or read("memory.swap.max") != "0"
                 or read("pids.max") != str(config.unit.processes) or not cpu_ok):
             raise EngineError("the slice limits differ from the configured unit")
-        pid = self._running_pid(job.holder_id) if job.holder_id else 0
         try:
             lines = (self._proc / str(pid) / "cgroup").read_text().splitlines()
         except OSError as error:
