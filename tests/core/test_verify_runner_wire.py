@@ -272,6 +272,19 @@ def test_short_writes_are_completed_and_a_stuck_stream_is_an_error():
     with pytest.raises(wire.ProtocolError):
         wire.send(Stuck(), wire.HEADER, b"x")
 
+    class Blocked(io.BytesIO):
+        def write(self, data):
+            return None
+
+    with pytest.raises(wire.ProtocolError):
+        wire.send(Blocked(), wire.HEADER, b"x")
+
+
+def test_a_path_longer_than_4096_bytes_is_refused(config):
+    data = support.verify_request()
+    data["project"] = f"{support.SCRATCH}/tld-verify-" + "a" * 5000 + "/project"
+    refused(config, data, "project: too long")
+
 
 def test_payload_on_an_empty_frame_type_and_empty_data_frame_are_protocol_errors():
     with pytest.raises(wire.ProtocolError):

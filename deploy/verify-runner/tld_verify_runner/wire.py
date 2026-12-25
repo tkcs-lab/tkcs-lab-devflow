@@ -39,9 +39,7 @@ def send(stream: BinaryIO, type: bytes, payload: bytes = b"") -> None:
     view = memoryview(_PREFIX.pack(type, len(payload)) + payload)
     while view:
         written = stream.write(view)
-        if written is None:
-            written = len(view)  # a buffered stream takes everything
-        if written <= 0:
+        if written is None or written <= 0:
             raise ProtocolError("short write")
         view = view[written:]
     flush = getattr(stream, "flush", None)

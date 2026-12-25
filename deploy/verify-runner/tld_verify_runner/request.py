@@ -13,6 +13,7 @@ ENV_NAMES = frozenset("HOME PATH LANG TMPDIR GIT_ALLOW_PROTOCOL OPENSPEC_TELEMET
                       "PIP_NO_INDEX PIP_FIND_LINKS TLD_WORKER_LIMITS".split())
 LIMIT_KEYS = ("seconds", "log_bytes", "memory_bytes", "scratch_bytes", "processes", "cpus")
 HEADER_KEYS = ("v", "shape", "project", "home", "argv", "env", "limits")
+MAX_PATH = 4096
 MAX_ARGV = 1000
 MAX_ARGV_BYTES = 131072
 MAX_ENV_VALUE = 4096
@@ -63,6 +64,8 @@ def _check_path(value: object, what: str) -> str:
     if (not isinstance(value, str) or not value.startswith("/") or posixpath.normpath(value) != value
             or "//" in value or ".." in value.split("/")):
         _fail(f"{what}: not an absolute normalized path")
+    if len(value) > MAX_PATH:
+        _fail(f"{what}: too long")
     if PATH_CHARS.fullmatch(value) is None:
         _fail(f"{what}: character outside the allowed set")
     return value
