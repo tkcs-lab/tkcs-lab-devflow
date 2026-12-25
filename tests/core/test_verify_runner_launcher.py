@@ -596,14 +596,20 @@ def test_client_that_stops_reading_cannot_block_the_last_frame(tmp_path, ending)
     rig = fast_rig(tmp_path, header=0.5)
     rig.engine.close_fails = ending == "failure"
     deaf = rig.listener.connect()
-    rig.engine.close_hook = lambda: fill(rig.listener.servers[0])
+    filled = threading.Event()
+
+    def hook():
+        fill(rig.listener.servers[0])
+        filled.set()
+
+    rig.engine.close_hook = hook
     thread = rig.serve(2)
     assert types([deaf.start(header())]) == [wire.READY]
     deaf.send(wire.IMPORT_DATA, b"payload")
     deaf.send(wire.IMPORT_END)
     started = time.monotonic()
-    while "closed" not in rig.events and "close" not in rig.events and time.monotonic() - started < 10:
-        time.sleep(0.01)
+    # the hook runs inside close(), after it recorded "close": wait for the hook itself, or the test could remove it first
+    assert filled.wait(10), "the send buffer was never filled"
     rig.engine.close_hook = None
     frames = rig.listener.connect().exchange(header())
     thread.join(20)
