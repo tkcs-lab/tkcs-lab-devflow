@@ -177,6 +177,17 @@ def _files(prefix: Path) -> list[str]:
     return sorted(str(p.relative_to(prefix)) for p in prefix.rglob("*") if p.is_file())
 
 
+def test_install_puts_the_package_under_the_example_package_dir(tmp_path: Path) -> None:
+    env, _log = _stub_path(tmp_path)
+    prefix = tmp_path / "root"
+    prefix.mkdir()
+    result = _run(env, prefix, "install", "--client-python", "/usr/bin/python3")
+    assert result.returncode == 0, result.stderr
+    package_dir = json.loads((RUNNER / "config" / "launcher.example.json").read_text())["package_dir"]
+    assert package_dir == EXAMPLE_LAUNCHER["package_dir"] == "/usr/local/lib/tld-verify-runner"
+    assert (prefix / package_dir.lstrip("/") / "tld_verify_runner" / "holder.py").is_file()
+
+
 def test_install_is_idempotent_and_uninstall_leaves_the_json_files(tmp_path: Path) -> None:
     env, log = _stub_path(tmp_path)
     prefix = tmp_path / "root"
