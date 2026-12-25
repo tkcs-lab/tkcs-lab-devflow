@@ -84,16 +84,16 @@ class Engine:
             return self._run([self.config.docker, *args], capture_output=True, text=True, errors="replace",
                              stdin=subprocess.DEVNULL, timeout=timeout, env=self._env if env is None else env,
                              check=False)
-        except subprocess.TimeoutExpired as error:
-            raise EngineError("a docker call timed out") from error
-        except (OSError, ValueError) as error:
-            raise EngineError("a docker call could not be started") from error
+        except subprocess.TimeoutExpired:
+            raise EngineError("a docker call timed out") from None
+        except (OSError, ValueError):
+            raise EngineError("a docker call could not be started") from None
 
     def _start_process(self, args: list[str], **kwargs: Any) -> Any:
         try:
             return self._popen([self.config.docker, *args], env=self._env, bufsize=0, close_fds=True, **kwargs)
-        except (OSError, ValueError) as error:
-            raise EngineError("a docker process could not be started") from error
+        except (OSError, ValueError):
+            raise EngineError("a docker process could not be started") from None
 
     def _lines(self, args: list[str]) -> list[str]:
         result = self._call(args)
@@ -124,7 +124,7 @@ class Engine:
 
     def _remove_container(self, name: str, cid: str | None) -> None:
         """Remove by ID (by name when no ID is known) and confirm with a listing; EngineError otherwise."""
-        result = self._call(["rm", "-f", cid or name])
+        result = self._call(["rm", "-f", "-v", cid or name])
         if result.returncode != 0 and "No such container" not in (result.stderr or ""):
             raise EngineError("a container could not be removed")
         if name in self._container_names(name):
@@ -233,7 +233,8 @@ class Engine:
             return ["the image cannot be inspected"]
         problems = []
         if isinstance(image, dict) and image.get("Volumes"):
-            problems.append("the image declares a volume")
+            # No probe: removing its container would leave an anonymous volume that reconcile cannot find.
+            return ["the image declares a volume"]
         job = os.urandom(6).hex()
         name = f"tvr-{job}-run"
         args = ["create", "--name", name, "--label", f"{LABEL}=1", "--label", f"{JOB_LABEL}={job}", "--pull", "never",
@@ -420,7 +421,11 @@ class Engine:
             raise EngineError("the image environment is unreadable") from error
         if not isinstance(entries, list) or not all(isinstance(item, str) for item in entries):
             raise EngineError("the image environment is unreadable")
-        return sorted({item.split("=", 1)[0] for item in entries if item.split("=", 1)[0]})
+        names = sorted({item.split("=", 1)[0] for item in entries if item.split("=", 1)[0]})
+        if any(name in self._env for name in names):
+            # `-e NAME` would copy the launcher's own value into the container: refuse, never pass it on.
+            raise EngineError("the image environment collides with the launcher environment")
+        return names
 
 
 class Job:
@@ -492,6 +497,8 @@ class Job:
         if self.command_id is None:
             raise EngineError("the command did not run")
         text = self._engine._inspect(self.command_id, "{{json .State}}")
+        if self._cancelled() or self.deadline_passed.is_set() or self.output_exceeded.is_set():
+            raise EngineError("the command was cancelled or exceeded a limit")
         try:
             state = json.loads(text)
         except ValueError as error:

@@ -295,6 +295,18 @@ def test_image_variables_are_bare_and_removed_from_the_child_environment(docker,
     assert "=" not in "".join(create[i + 1] for i, item in enumerate(create) if item == "-e")
 
 
+@pytest.mark.parametrize("name", ["DOCKER_CONFIG", "DOCKER_HOST"])
+def test_an_image_variable_that_the_launcher_itself_uses_is_refused(docker, monkeypatch, name):
+    monkeypatch.setenv("DOCKER_HOST", "unix:///x.sock")
+    fresh = Engine(make_config(), docker.run, docker.popen)
+    docker.image["Env"] = [f"{name}=from-image"]
+    job = fresh.start_job(request(), JOB, threading.Event())
+    with pytest.raises(EngineError):
+        job.start_command()
+    assert not any(c[1] == "create" and f"tvr-{JOB}-run" in c for c in docker.calls)
+    settle(docker, fresh, job)
+
+
 def test_the_docker_config_directory_is_empty(engine):
     import os
     assert os.listdir(engine._env["DOCKER_CONFIG"]) == []
@@ -796,3 +808,26 @@ def test_the_peer_pidfd_probe_answers_on_this_kernel_without_raising():
 def test_a_problem_never_names_a_value_from_the_configuration(docker, host, tmp_path):
     problems = preflight(docker, tmp_path, ro_mounts=[{"source": "/opt/secretsrc", "target": "/tmp/secrettarget"}])
     assert problems and not any("secret" in item for item in problems)
+
+
+def test_a_flag_set_during_the_inspect_is_still_a_runner_failure(docker, engine):
+    job = run_command(docker, engine)
+    docker.containers[COMMAND]["state"].update(Status="exited", ExitCode=137)
+    real = docker.run
+
+    def trip(argv, **kwargs):
+        if argv[1] == "inspect":
+            job.deadline_passed.set()
+        return real(argv, **kwargs)
+    engine._run = trip
+    with pytest.raises(EngineError):
+        job.command_result()
+
+
+def test_a_timeout_error_does_not_carry_the_command_line(docker, engine):
+    docker.fail["ps"] = "timeout"
+    try:
+        engine.caller_container()
+    except Refused as error:
+        text = repr(error.__cause__) + repr(error.__cause__.__cause__) + str(error.__cause__.__suppress_context__)
+    assert "/usr/bin/docker" not in text
