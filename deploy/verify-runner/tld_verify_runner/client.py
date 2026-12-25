@@ -247,8 +247,8 @@ def worktree_accept(config: ClientConfig):
             return True
         if entry.path == VENV:
             return entry.type == "dir"
-        if not entry.path.startswith(VENV + "/"):
-            return False
+        if not entry.path.startswith(VENV + "/") or entry.path == f"{VENV}/{NO_MARKER[1]}":
+            return False   # the second is the name `apply` is given as its marker: the result may not use it
         if entry.type == "symlink":
             return link_allowed(entry.target, config.interpreters)
         return True
@@ -322,14 +322,18 @@ class _Run:
         self.fds.append(fd)
         return fd
 
-    def drop_marker(self) -> None:
-        """Remove `home/exit-code` of a tree call, whatever it is; best effort, never raises."""
+    def drop_marker(self) -> bool:
+        """Remove `home/exit-code` of a tree call, whatever it is. Never raises; True when it is confirmed absent."""
         if self.home_fd is None or self.call is None or self.call.shape != "tree":
-            return
+            return True
         try:
             tree._remove_if_present(self.home_fd, "exit-code")
+            os.stat("exit-code", dir_fd=self.home_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return True
         except (OSError, tree.TreeError):
             pass
+        return False
 
     def abort(self) -> None:
         sock = self.sock
@@ -385,7 +389,12 @@ def _install_signals(run: _Run) -> dict[int, Any]:
 
 # --- output ---
 
+_open_line = [False]   # the relayed stderr ended inside a line
+
+
 def _write(stream: BinaryIO, data: bytes) -> None:
+    if stream is sys.stderr.buffer:
+        _open_line[0] = not data.endswith(b"\n")
     try:
         stream.write(data)
         stream.flush()
@@ -394,7 +403,8 @@ def _write(stream: BinaryIO, data: bytes) -> None:
 
 
 def say(reason: str) -> None:
-    line = PREFIX.encode() + reason_line(reason) + b"\n"
+    line = (b"\n" if _open_line[0] else b"") + PREFIX.encode() + reason_line(reason) + b"\n"
+    _open_line[0] = False
     try:
         sys.stderr.buffer.write(line)
         sys.stderr.buffer.flush()
@@ -590,9 +600,9 @@ def _execute(run: _Run, argv: Sequence[str], env: Mapping[str, str], config: Cli
         except tree.TreeError as error:
             reason = f"export refused: {error}"
     if plan is None:
-        run.drop_marker()  # an old marker must not answer for this run
-        if code == 0:
-            _fail(reason)
+        gone = run.drop_marker()  # an old marker must not answer for this run
+        if code == 0 or not gone:
+            _fail(reason if gone else "an old exit marker cannot be removed")
         say(reason)
         return _public_status(code)
 

@@ -1106,3 +1106,44 @@ def test_a_failing_import_or_configuration_in_the_executable_is_197(world, tmp_p
     assert process.returncode == RUNNER_FAILED
     assert len([line for line in process.stderr.decode().splitlines() if line.startswith(PREFIX)]) == 1
     assert b"Traceback" not in process.stderr
+
+
+# --- findings of the security review ---
+
+def test_the_result_may_not_use_the_name_apply_gets_as_its_marker(world, launch, capfdbinary):
+    project, home = world.worktree()
+    before = snap(project)
+    launch(lambda p, h: venv(p, lambda q: write(q / ".venv" / client.NO_MARKER[1], "x")))
+    status, out = invoke(world, capfdbinary, project, home, prepare_argv(project, home))
+    assert status == RUNNER_FAILED and len(reasons(out)) == 1 and snap(project) == before
+
+
+def test_a_refused_export_with_a_status_fails_when_the_old_marker_cannot_be_removed(world, launch, capfdbinary, monkeypatch):
+    project, home = world.verify_tree(home_files={"exit-code": "3"})
+    launch()
+    monkeypatch.setattr(tree, "_remove_if_present", lambda *args: None)
+    status, out = invoke(world, capfdbinary, project, home,
+                         ["/bin/sh", "-c", 'cd "$1"; ln a.txt hard.txt; exit 3', "x", str(project)])
+    assert status == RUNNER_FAILED and reasons(out) == ["an old exit marker cannot be removed"]
+
+
+def test_the_reason_starts_on_its_own_line_after_unterminated_stderr(world, launch, capfdbinary):
+    project, home = world.verify_tree()
+    launch()
+    status, out = invoke(world, capfdbinary, project, home, plain(project, "printf partial >&2; ln a.txt h"))
+    assert status == RUNNER_FAILED and out.err.startswith(b"partial\n" + PREFIX.encode())
+
+
+def test_a_failing_output_stream_still_ends_the_executable_with_197(world, launch, tmp_path):
+    project, home = world.verify_tree()
+    launch()
+    install = tmp_path / "install"
+    (install / "bin").mkdir(parents=True)
+    os.symlink(RUNNER / "tld_verify_runner", install / "tld_verify_runner")
+    (install / "bin" / "tld-verify-runner").write_bytes(BIN.read_bytes())
+    (install / "client.json").write_bytes(world.client_json.read_bytes())
+    with open("/dev/full", "wb") as full:
+        process = subprocess.run([sys.executable, "-I", str(install / "bin" / "tld-verify-runner"),
+                                  *args_for(project, home, plain(project, "echo out"))], env=env_for(home), stdout=full,
+                                 stderr=subprocess.PIPE, timeout=60)
+    assert process.returncode == RUNNER_FAILED

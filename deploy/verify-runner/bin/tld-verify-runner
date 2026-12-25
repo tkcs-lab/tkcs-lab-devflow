@@ -37,8 +37,9 @@ def fail(reason):
 
 if __name__ == "__main__":
     status = run()
-    try:
-        sys.stdout.flush()
-    except Exception:
-        pass
-    sys.exit(status)
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except Exception:
+            pass
+    os._exit(status)  # a failed flush at interpreter shutdown must not replace the status
