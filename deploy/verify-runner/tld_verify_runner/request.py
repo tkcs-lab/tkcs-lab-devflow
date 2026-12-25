@@ -48,6 +48,13 @@ def _fail(rule: str):
     raise Refused(rule)
 
 
+def _encode(text: str) -> bytes | None:
+    try:
+        return text.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+
+
 def _is_int(value: object) -> bool:
     return type(value) is int
 
@@ -91,10 +98,10 @@ def _check_argv(argv: object) -> tuple[str, ...]:
         _fail("argv: not a list of strings")
     if any("\0" in item for item in argv):
         _fail("argv: NUL byte")
-    try:
-        total = sum(len(item.encode("utf-8")) for item in argv)
-    except UnicodeEncodeError:
+    sizes = [_encode(item) for item in argv]
+    if None in sizes:
         _fail("argv: not encodable")
+    total = sum(len(item) for item in sizes)  # type: ignore[arg-type]
     if total > MAX_ARGV_BYTES:
         _fail("argv: too large")
     if "=" in argv[0]:
@@ -110,10 +117,13 @@ def _check_env(env: object, home: str) -> Mapping[str, str]:
             _fail("env: name outside the allowed list")
         if not isinstance(value, str) or "\0" in value:
             _fail("env: value is not a string without NUL")
-        if len(value.encode("utf-8", "surrogatepass")) > MAX_ENV_VALUE:
+        encoded = _encode(value)
+        if encoded is None:
+            _fail("env: value not encodable")
+        if len(encoded) > MAX_ENV_VALUE:
             _fail("env: value too large")
-    if any(name in env and env[name] != home for name in ("HOME", "TMPDIR")):
-        _fail("env: HOME and TMPDIR must equal home")
+    if any(env.get(name) != home for name in ("HOME", "TMPDIR")):
+        _fail("env: HOME and TMPDIR must be set and equal home")
     return MappingProxyType(dict(env))
 
 

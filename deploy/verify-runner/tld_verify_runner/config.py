@@ -70,12 +70,12 @@ class ClientConfig:
 def safe_path(value: object) -> bool:
     """Absolute, normalized, only the allowed characters, no `..` component, not the root itself."""
     return (isinstance(value, str) and value != "/" and PATH_CHARS.fullmatch(value) is not None
-            and posixpath.isabs(value) and posixpath.normpath(value) == value and ".." not in value.split("/"))
+            and posixpath.isabs(value) and posixpath.normpath(value) == value and "//" not in value and ".." not in value.split("/"))
 
 
 def _read(path: Path, *, launcher: bool, require_root: bool = True) -> dict:
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
     except OSError as error:
         raise ConfigError(f"cannot open the configuration file: {error.strerror}") from error
     with os.fdopen(fd, "rb") as handle:
@@ -88,7 +88,7 @@ def _read(path: Path, *, launcher: bool, require_root: bool = True) -> dict:
             raise ConfigError("the configuration file is not owned by root")
         try:
             data = json.loads(handle.read())
-        except (ValueError, OSError) as error:
+        except (ValueError, OSError, RecursionError) as error:
             raise ConfigError("the configuration file is not valid JSON") from error
     if not isinstance(data, dict):
         raise ConfigError("the configuration must be a JSON object")
@@ -143,8 +143,8 @@ def load(path: str | Path, require_root: bool = True) -> LauncherConfig:
         parsed.append(Mount(_path(item["source"], "ro_mounts source"), _path(item["target"], "ro_mounts target")))
     config = LauncherConfig(
         image=data["image"],
-        workload_uid=_int(data["workload_uid"], "workload_uid", minimum=0),
-        workload_gid=_int(data["workload_gid"], "workload_gid", minimum=0),
+        workload_uid=_int(data["workload_uid"], "workload_uid"),
+        workload_gid=_int(data["workload_gid"], "workload_gid"),
         compose_project=_name(data["compose_project"], "compose_project"),
         compose_service=_name(data["compose_service"], "compose_service"),
         worktree_root=_path(data["worktree_root"], "worktree_root"),

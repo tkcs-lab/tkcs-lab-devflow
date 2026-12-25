@@ -23,6 +23,7 @@ FAILURE = b"F"
 
 TYPES = frozenset({HEADER, READY, IMPORT_DATA, IMPORT_END, STDOUT, STDERR, RESULT, EXPORT_NOW, EXPORT_DATA,
                    EXPORT_END, EXPORT_REFUSED, CLEANED, ABORT, FAILURE})
+EMPTY_TYPES = frozenset({READY, IMPORT_END, EXPORT_NOW, EXPORT_END, CLEANED, ABORT})
 _PREFIX = struct.Struct(">cI")
 
 
@@ -35,7 +36,14 @@ def send(stream: BinaryIO, type: bytes, payload: bytes = b"") -> None:
         raise ProtocolError("unknown frame type")
     if len(payload) > MAX_PAYLOAD:
         raise ProtocolError("payload too large")
-    stream.write(_PREFIX.pack(type, len(payload)) + payload)
+    view = memoryview(_PREFIX.pack(type, len(payload)) + payload)
+    while view:
+        written = stream.write(view)
+        if written is None:
+            written = len(view)  # a buffered stream takes everything
+        if written <= 0:
+            raise ProtocolError("short write")
+        view = view[written:]
     flush = getattr(stream, "flush", None)
     if flush is not None:
         flush()
@@ -64,6 +72,8 @@ def recv(stream: BinaryIO) -> tuple[bytes, bytes] | None:
         raise ProtocolError("unknown frame type")
     if length > MAX_PAYLOAD:
         raise ProtocolError("oversized frame")
+    if length and type in EMPTY_TYPES:
+        raise ProtocolError("payload on an empty frame type")
     payload = _exact(stream, length)
     if len(payload) != length:
         raise ProtocolError("truncated frame payload")
@@ -97,7 +107,7 @@ class FrameReader:
         self._stream = stream
         self._data = data_type
         self._end = end_type
-        self._buffer = b""
+        self._buffer = bytearray()
         self._done = False
 
     def _fill(self) -> None:
@@ -106,6 +116,8 @@ class FrameReader:
             raise ProtocolError("stream ended before the end frame")
         type, payload = frame
         if type == self._data:
+            if not payload:
+                raise ProtocolError("empty data frame")
             self._buffer += payload
         elif type == self._end:
             self._done = True
@@ -119,5 +131,6 @@ class FrameReader:
             self._fill()
         if size < 0 or size > len(self._buffer):
             size = len(self._buffer)
-        data, self._buffer = self._buffer[:size], self._buffer[size:]
+        data = bytes(self._buffer[:size])
+        del self._buffer[:size]
         return data

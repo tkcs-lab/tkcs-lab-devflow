@@ -155,7 +155,7 @@ def test_unsupported_version_and_shape_are_refused(config):
 
 
 @pytest.mark.parametrize("bad", ["tld-verify-ab/project", "/tmp/tld-verify-a,b/project", "/tmp/tld-verify-ab/../project",
-                                 "/tmp//tld-verify-ab/project", "/tmp/tld-verify-a b/project", "/tmp/tld-verify-ab/project/"])
+                                 "/tmp//tld-verify-ab/project", "/tmp/tld-verify-a b/project", "/tmp/tld-verify-ab/project/", "/tmp/tld-verify-ab/project\n", "//tmp/tld-verify-ab/project"])
 def test_a_path_that_is_not_safe_is_refused(config, bad):
     data = support.verify_request()
     data["project"] = bad
@@ -239,6 +239,62 @@ def test_env_name_outside_the_list_is_refused(config):
     data["env"]["LD_PRELOAD"] = "/x.so"
     reason = refused(config, data, "env: name outside")
     assert "LD_PRELOAD" not in reason
+
+
+def test_env_value_with_a_lone_surrogate_is_refused_not_raised(config):
+    data = support.verify_request()
+    data["env"]["LANG"] = "\ud800"
+    refused(config, data, "env: value not encodable")
+    data = support.verify_request()
+    data["argv"] = ["ls", "\ud800"]
+    refused(config, data, "argv: not encodable")
+
+
+def test_env_without_home_or_tmpdir_is_refused(config):
+    data = support.verify_request()
+    del data["env"]["TMPDIR"]
+    refused(config, data, "HOME and TMPDIR")
+
+
+def test_short_writes_are_completed_and_a_stuck_stream_is_an_error():
+    class Slow(io.BytesIO):
+        def write(self, data):
+            return super().write(bytes(data[:3]))
+
+    slow = Slow()
+    wire.send(slow, wire.HEADER, b"abcdefgh")
+    assert wire.recv(io.BytesIO(slow.getvalue())) == (b"H", b"abcdefgh")
+
+    class Stuck(io.BytesIO):
+        def write(self, data):
+            return 0
+
+    with pytest.raises(wire.ProtocolError):
+        wire.send(Stuck(), wire.HEADER, b"x")
+
+
+def test_payload_on_an_empty_frame_type_and_empty_data_frame_are_protocol_errors():
+    with pytest.raises(wire.ProtocolError):
+        wire.recv(io.BytesIO(b"E\0\0\0\x03abc"))
+    reader = wire.FrameReader(frames((wire.IMPORT_DATA, b"")), wire.IMPORT_DATA, wire.IMPORT_END)
+    with pytest.raises(wire.ProtocolError):
+        reader.read(1)
+
+
+@pytest.mark.parametrize("bad", ["//tmp", "/tmp/x\n", "/tmp/\u0661"])
+def test_launcher_config_refuses_paths_that_are_not_canonical(tmp_path, bad):
+    with pytest.raises(cfg.ConfigError):
+        cfg.load(support.write_config(tmp_path / "c.json", support.launcher_config(scratch_root=bad)), require_root=False)
+
+
+def test_launcher_config_refuses_uid_zero_and_deep_nesting(tmp_path):
+    with pytest.raises(cfg.ConfigError):
+        cfg.load(support.write_config(tmp_path / "c.json", support.launcher_config(workload_uid=0)), require_root=False)
+    path = tmp_path / "deep.json"
+    path.write_text("[" * 100000)
+    path.chmod(0o644)
+    with pytest.raises(cfg.ConfigError):
+        cfg.load(path, require_root=False)
 
 
 def test_env_values_and_home_rules(config):
