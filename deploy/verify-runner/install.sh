@@ -189,7 +189,9 @@ active() {
 reconcile() {
     if [ "$(id -u)" -eq 0 ] && getent passwd "$USER_NAME" >/dev/null 2>&1; then
         command -v runuser >/dev/null 2>&1 || die "runuser is missing, so --reconcile cannot run as $USER_NAME: nothing was removed"
-        runuser -u "$USER_NAME" -- "$LIB/bin/tld-verify-launcher" --config "$LAUNCHER_JSON" --reconcile
+        # The unit gets Docker access from SupplementaryGroups=docker; runuser must give the same group.
+        primary=$(id -gn "$USER_NAME") || die "cannot read the primary group of $USER_NAME: nothing was removed"
+        runuser -u "$USER_NAME" -g "$primary" -G docker -- "$LIB/bin/tld-verify-launcher" --config "$LAUNCHER_JSON" --reconcile
     else
         "$LIB/bin/tld-verify-launcher" --config "$LAUNCHER_JSON" --reconcile
     fi

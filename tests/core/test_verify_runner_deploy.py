@@ -345,9 +345,9 @@ def test_uninstall_as_root_reconciles_as_the_service_user(tmp_path: Path) -> Non
     env, _ = _stub_path(tmp_path)
     bin_dir = tmp_path / "stubbin"
     for name, body in {
-        "id": '#!/bin/sh\n[ "$1" = -u ] && echo 0\nexit 0\n',
+        "id": '#!/bin/sh\n[ "$1" = -u ] && echo 0\n[ "$1" = -gn ] && echo tld-verify\nexit 0\n',
         "getent": '#!/bin/sh\n[ "$1 $2" = "passwd tld-verify" ] && echo "tld-verify:x:998:998::/nonexistent:/sbin/nologin"\nexit 0\n',
-        "runuser": f'#!/bin/sh\necho "runuser $*" >> "{tmp_path}/runuser.log"\nshift 3\nexec "$@"\n',
+        "runuser": f'#!/bin/sh\necho "runuser $*" >> "{tmp_path}/runuser.log"\nshift 7\nexec "$@"\n',
     }.items():
         (bin_dir / name).write_text(body)
         (bin_dir / name).chmod(0o755)
@@ -359,7 +359,7 @@ def test_uninstall_as_root_reconciles_as_the_service_user(tmp_path: Path) -> Non
     launcher.chmod(0o755)
     assert _run(env, prefix, "uninstall").returncode == 0, "uninstall failed"
     logged = (tmp_path / "runuser.log").read_text().splitlines()
-    assert logged == [f"runuser -u tld-verify -- {launcher} --config {prefix}/etc/tld-verify-runner/launcher.json --reconcile"]
+    assert logged == [f"runuser -u tld-verify -g tld-verify -G docker -- {launcher} --config {prefix}/etc/tld-verify-runner/launcher.json --reconcile"]
     (bin_dir / "runuser").unlink()
     assert _run(env, prefix, "install").returncode == 0
     assert "runuser" in _run(env, prefix, "uninstall").stderr  # no runuser: nothing is removed, and it says so
