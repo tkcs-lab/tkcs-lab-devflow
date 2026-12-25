@@ -104,6 +104,16 @@ The script cannot see verifier processes from inside the controller (the leftove
 
 Record one pass or fail line per item, with the output. Each step is a check that something is refused or cleaned up.
 
+To start a job by hand (steps 4, 5, 7 and 8), inside the controller as the controller user, with `scratch_root` `/tmp` and the example limits; the acceptance script makes the same call. Replace the command after `--`, and remove `$d` afterwards:
+
+```sh
+d=$(mktemp -d /tmp/tld-verify-XXXXXXXX) && mkdir "$d/project" "$d/runtime"
+HOME="$d/runtime" PATH=/usr/bin:/bin \
+TLD_WORKER_LIMITS='{"seconds":600,"log_bytes":1048576,"memory_bytes":2147483648,"scratch_bytes":536870912,"processes":64,"cpus":1}' \
+  /opt/tld-verify-runner/bin/tld-verify-runner worker-verify "$d/project" "$d/runtime" - - -- /bin/sh -c 'sleep 300'
+```
+
+
 1. **Connection from the worker.** From the OpenCode server's container (same user id as the controller, no socket mount): the socket path does not exist. Where a path to it can be made (for example a debug mount), a connection is refused by the peer check and the launcher starts no container.
 2. **Connection from the host.** As root and as an unprivileged user, connect to `/run/tld-verify/launcher.sock` and read the reply; the peer check comes before the header, so send none: `python3 -c "import socket; s = socket.socket(socket.AF_UNIX); s.connect('/run/tld-verify/launcher.sock'); print(s.recv(300))"`. A user outside the socket's group cannot open it. A process that can open it but is not in the controller container gets one `F` frame (the byte `F`, four length bytes, the reason; root: `peer: wrong user or group`) and nothing starts (`docker ps -a` shows no new `tvr-` container).
 3. **A user scope named like the controller's.** As a host user with the workload uid and gid, in the socket's group, start a transient scope named `docker-<controller container id>.scope` (for example with `systemd-run --user --scope --unit`) and run the command of step 2 from inside it. The launcher compares the whole cgroup path with the controller's, not just the last component, and must refuse. Record the reason in the `F` frame and, from the same process that connects, `/proc/self/cgroup`. The step passes only when the last component of that path is exactly `docker-<full id>.scope` with the full id of the running controller (from `docker inspect`), its whole path differs from the controller's, and the reason is `peer: not in the controller container`. The reason alone does not tell the name check from the whole-path check, and `peer: wrong user or group` means the scope never reached either.
