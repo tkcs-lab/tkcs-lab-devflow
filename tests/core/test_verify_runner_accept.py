@@ -1,6 +1,7 @@
 """The target-host acceptance script (plan 153, phase p8): run against the pass-through stand-in runner."""
 from __future__ import annotations
 
+import builtins
 import os
 import subprocess
 import sys
@@ -127,3 +128,63 @@ def test_verify_runner_accept_refuses_unbounded_timing_options(flag):
     done = subprocess.run([sys.executable, str(ACCEPT), "--runner", str(RUNNER), *flag], capture_output=True,
                           text=True, timeout=30)
     assert done.returncode == 2
+
+
+# -- the UNKNOWN network result and the cancel wait ------------------------------------------------------------
+
+def _accept_module():
+    sys.path.insert(0, str(ACCEPT.parent))
+    try:
+        import accept
+    finally:
+        sys.path.remove(str(ACCEPT.parent))
+    return accept
+
+
+def test_verify_runner_accept_reports_an_unreadable_network_state_as_unknown(monkeypatch, capsys):
+    accept = _accept_module()
+
+    def unreadable(path, *args, **kwargs):
+        if str(path).startswith("/proc/net/"):
+            raise OSError("no such file")
+        return open(path, *args, **kwargs)
+    monkeypatch.setattr(sys, "argv", ["probe"])
+    exec(accept.CONNECT_PROBE, {"__builtins__": {**vars(builtins), "open": unreadable}})  # noqa: S102
+    assert capsys.readouterr().out.split() == ["UNKNOWN", "DONE"]
+
+
+class _FakeContext:
+    """What check_outbound_refused and check_cancel use of a Context, with a scripted runner."""
+
+    def __init__(self, accept, output="", runner=None, **options):
+        self.accept = accept
+        self.output = output
+        self.runner = runner
+        self.options = type("Options", (), {"start_wait": 5.0, "settle": 1.0, **options})()
+
+    def call(self, box, argv, **limits):
+        return self.accept.Result(0, self.output, "", 0.0)
+
+    def command(self, box, argv, limits):
+        return [str(self.runner)], {}
+
+
+@pytest.mark.parametrize("output, passes", [("DONE\n", True), ("UNKNOWN\nDONE\n", False), ("INTERFACE\nDONE\n", False),
+                                            ("DONE\nCONNECTED\n", False), ("", False)])
+def test_verify_runner_accept_fails_the_network_check_on_anything_but_done(output, passes):
+    accept = _accept_module()
+    assert (accept.check_outbound_refused(_FakeContext(accept, output)) is True) is passes
+
+
+@pytest.mark.parametrize("script, options, expected", [
+    ("sleep 30\n", {"start_wait": 0.5}, "the command did not start"),
+    ("echo STARTED\ntrap '' TERM\nwhile :; do sleep 1; done\n", {"settle": 1.0}, "the runner did not end on SIGTERM"),
+    ("echo STARTED\ntrap 'exit 3' TERM\nwhile :; do sleep 0.1; done\n", {}, "ended with 3, not by the signal"),
+    ("echo STARTED\nwhile :; do sleep 0.1; done\n", {}, True),
+])
+def test_verify_runner_accept_cancel_waits_for_the_start_and_the_end(tmp_path, script, options, expected):
+    accept = _accept_module()
+    runner = tmp_path / "runner"
+    runner.write_text("#!/bin/sh\n" + script)
+    runner.chmod(0o755)
+    assert accept.check_cancel(_FakeContext(accept, runner=runner, **options)) == expected
