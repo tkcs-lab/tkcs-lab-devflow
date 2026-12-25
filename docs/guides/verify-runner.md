@@ -144,7 +144,7 @@ These stay open. None is fixed by acceptance; each needs the owner's or the admi
 - **Unit limits check.** After starting the holder the launcher waits about 10 seconds (plus the inspect calls) for it to run, then reads the slice limits. When they differ, or the holder does not run, it refuses the job and logs `launcher: unit check refused`; the caller sees the fixed reason `runner: the unit limits could not be confirmed`. A missing or edited slice shows up this way.
 - **Limits are not raised.** A command that needs more than 512 MiB of scratch, 2 GiB or 64 processes fails (`No space left on device`, the memory line); report it, do not raise the limit.
 - **Changes that are undone.** A change a command makes and undoes before it ends stays invisible, as with any runner.
-- **Open review items.** preflight does not probe `package_dir` (above); uninstall runs `--reconcile` as root and ignores an enabled but stopped socket; an upgrade keeps old `.py` files; an existing `tld-verify` account is not checked; the service unit could be sandboxed further; a launcher `F` frame can be lost when the client's send hits a broken pipe (the status is still 197).
+- **Open review items.** Uninstall ignores an enabled but stopped socket; the service unit could be sandboxed further; a launcher `F` frame can be lost when the client's send hits a broken pipe (the status is still 197).
 
 ## What CI shows and what only the target shows
 
