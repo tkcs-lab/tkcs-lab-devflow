@@ -153,6 +153,13 @@ class _Link:
     def recv(self) -> tuple[bytes, bytes] | None:
         return wire.recv(self)
 
+    def bound(self, seconds: float) -> None:
+        """Every later send gives up after `seconds`: a peer that stops reading cannot hold the launcher."""
+        try:
+            self._conn.settimeout(seconds)
+        except OSError:
+            pass
+
     def fail(self, reason: str) -> None:
         try:
             self.send(wire.FAILURE, one_line(reason).encode())
@@ -371,6 +378,7 @@ class Launcher:
                 raise _Stop("refused", str(error)) from None
             except Exception:  # noqa: BLE001 - any doubt about the peer is a refusal
                 raise _Stop("refused", "peer: authentication failed") from None
+            watch.set_deadline(self._timeouts.header)
             watch.start()
             request = self._read_header(link, watch)
             shape = request.shape
@@ -380,9 +388,11 @@ class Launcher:
         except _Stop as stop:
             outcome = stop.outcome if stop.outcome == "cleanup-failed" else (watch.reason or stop.outcome)
             if stop.reason is not None:
+                link.bound(self._timeouts.header)
                 link.fail(stop.reason)
         except Exception:  # noqa: BLE001 - the launcher must survive any one connection
             outcome = "failed"
+            link.bound(self._timeouts.header)
             link.fail("runner: internal error")
         finally:
             watch.stop()
@@ -442,6 +452,8 @@ class Launcher:
             raise _Stop("cleanup-failed", "cleanup unresolved") from None
         if failure is not None:
             raise failure
+        # The deadline no longer runs (cleanup may take long); the last frame has its own bound.
+        link.bound(self._timeouts.header)
         try:
             link.send(wire.CLEANED)
         except (OSError, wire.ProtocolError):
@@ -636,7 +648,7 @@ def listener_from(socket_path: str | None, env: dict[str, str], *, fd: int = 3) 
     if inherited and socket_path is not None:
         raise ValueError("--socket and an inherited socket are both given")
     if inherited:
-        if env.get("LISTEN_FDS") != "1" or env.get("LISTEN_PID", str(os.getpid())) != str(os.getpid()):
+        if env.get("LISTEN_FDS") != "1" or env.get("LISTEN_PID") != str(os.getpid()):
             raise ValueError("expected exactly one inherited socket")
         return _check_listener(socket.socket(fileno=fd))
     if socket_path is None:
@@ -649,12 +661,15 @@ def listener_from(socket_path: str | None, env: dict[str, str], *, fd: int = 3) 
     except FileNotFoundError:
         pass
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    previous = os.umask(0o117)  # the socket file is created with mode 0660 at most
     try:
         sock.bind(socket_path)
         sock.listen(16)
     except OSError:
         sock.close()
         raise
+    finally:
+        os.umask(previous)
     return _check_listener(sock)
 
 

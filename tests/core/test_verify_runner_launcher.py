@@ -179,6 +179,8 @@ class FakeJob:
                 if stream is not None:
                     stream.close()
             proc.wait()
+        if self.engine.close_hook is not None:
+            self.engine.close_hook()
         self.engine.close_gate.wait(10)
         if self.engine.close_fails:
             self.engine.close_fails = False
@@ -203,6 +205,7 @@ class FakeEngine:
         self.fail_start_command = False
         self.final_check = True
         self.hook = None
+        self.close_hook = None
         self.jobs = []
         self.problems = []
 
@@ -272,9 +275,11 @@ class FakeListener:
     def __init__(self, events):
         self.events = events
         self.pending = queue.Queue()
+        self.servers = []
 
     def connect(self):
         server, client = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.servers.append(server)
         self.pending.put(RecordingConn(server, self.events))
         return Client(client)
 
@@ -560,6 +565,52 @@ def test_client_that_stops_reading_is_dropped_at_the_deadline(tmp_path, where):
     assert rig.engine.jobs[0].deadline_passed.is_set()
     assert rig.events.count("closed") == 2
     deaf.close()
+
+
+def fill(sock):
+    """Fill the send buffer of `sock`, so that its next send blocks while the peer does not read."""
+    sock.setblocking(False)
+    try:
+        while True:
+            sock.send(b"\0" * 4096)
+    except BlockingIOError:
+        pass
+    finally:
+        sock.setblocking(True)
+
+
+@pytest.mark.parametrize("ending", ["cleaned", "failure"])
+def test_client_that_stops_reading_cannot_block_the_last_frame(tmp_path, ending):
+    rig = fast_rig(tmp_path, header=0.5)
+    rig.engine.close_fails = ending == "failure"
+    deaf = rig.listener.connect()
+    rig.engine.close_hook = lambda: fill(rig.listener.servers[0])
+    thread = rig.serve(2)
+    assert types([deaf.start(header())]) == [wire.READY]
+    deaf.send(wire.IMPORT_DATA, b"payload")
+    deaf.send(wire.IMPORT_END)
+    started = time.monotonic()
+    while "closed" not in rig.events and "close" not in rig.events and time.monotonic() - started < 10:
+        time.sleep(0.01)
+    rig.engine.close_hook = None
+    frames = rig.listener.connect().exchange(header())
+    thread.join(20)
+    assert not thread.is_alive()
+    assert time.monotonic() - started < 10
+    assert types(frames)[-1] == wire.CLEANED
+    assert rig.outcomes() == ["lost" if ending == "cleaned" else "cleanup-failed", "done"]
+    deaf.close()
+
+
+def test_listener_socket_file_is_not_world_accessible(tmp_path):
+    directory = tempfile.mkdtemp(prefix="tvr", dir="/tmp")
+    try:
+        listener = launcher_module.listener_from(os.path.join(directory, "s"), {})
+        assert os.stat(os.path.join(directory, "s")).st_mode & 0o777 <= 0o660
+        assert os.stat(os.path.join(directory, "s")).st_mode & 0o007 == 0
+        listener.close()
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
 
 
 def test_holder_that_ignores_the_first_kill_is_killed_again(tmp_path):
@@ -1097,7 +1148,7 @@ def test_listener_from_uses_the_inherited_socket(tmp_path):
                                                  fd=os.dup(sock.fileno()))
         assert listener.getsockname() == os.path.join(directory, "s")
         listener.close()
-        for env in ({"LISTEN_FDS": "2"}, {"LISTEN_FDS": "1", "LISTEN_PID": "1"}):
+        for env in ({"LISTEN_FDS": "2"}, {"LISTEN_FDS": "1", "LISTEN_PID": "1"}, {"LISTEN_FDS": "1"}):
             with pytest.raises(ValueError):
                 launcher_module.listener_from(None, env, fd=sock.fileno())
         with pytest.raises(ValueError):
@@ -1112,14 +1163,14 @@ def test_listener_from_refuses_an_abstract_or_idle_socket():
     abstract.bind("\0tvr-test-" + os.urandom(4).hex())
     abstract.listen(1)
     with pytest.raises(ValueError, match="not a socket file"):
-        launcher_module.listener_from(None, {"LISTEN_FDS": "1"}, fd=os.dup(abstract.fileno()))
+        launcher_module.listener_from(None, {"LISTEN_FDS": "1", "LISTEN_PID": str(os.getpid())}, fd=os.dup(abstract.fileno()))
     abstract.close()
     directory = tempfile.mkdtemp(prefix="tvr", dir="/tmp")
     try:
         idle = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         idle.bind(os.path.join(directory, "s"))
         with pytest.raises(ValueError, match="does not listen"):
-            launcher_module.listener_from(None, {"LISTEN_FDS": "1"}, fd=os.dup(idle.fileno()))
+            launcher_module.listener_from(None, {"LISTEN_FDS": "1", "LISTEN_PID": str(os.getpid())}, fd=os.dup(idle.fileno()))
         idle.close()
         with pytest.raises(ValueError):
             launcher_module.listener_from(None, {})
