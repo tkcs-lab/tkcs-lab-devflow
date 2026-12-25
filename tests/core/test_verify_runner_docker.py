@@ -359,6 +359,7 @@ def test_a_listener_on_the_bridge_gateway_is_reached_from_a_plain_container_and_
 
 
 def test_the_launcher_logged_every_job_with_its_outcome_and_nothing_else(host):
+    assert host.run(["/bin/sh", "-c", "exit 0"])[0].returncode == 0
     lines = [line for line in host.thread.lines if "job=" in line]
     assert lines and all(" outcome=" in line and " shape=" in line and " seconds=" in line for line in lines)
     assert not any(str(host.base) in line or "tld-verify" in line for line in host.thread.lines)
