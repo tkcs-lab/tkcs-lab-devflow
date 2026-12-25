@@ -71,7 +71,7 @@ class World:
         self.worktrees = tmp_path / "worktrees"
         self.scratch.mkdir()
         self.worktrees.mkdir()
-        self.sock_dir = Path(tempfile.mkdtemp(prefix="tvr"))
+        self.sock_dir = Path(tempfile.mkdtemp(prefix="tvr", dir="/tmp"))
         self.socket = str(self.sock_dir / "s")
         self.stages = tmp_path / "stages"
         self.stages.mkdir()

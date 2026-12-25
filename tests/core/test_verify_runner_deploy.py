@@ -74,17 +74,44 @@ def test_tmpfiles() -> None:
                                        "d /run/tld-verify-launcher 0700 tld-verify tld-verify -"]
 
 
-@pytest.mark.skipif(shutil.which("systemd-analyze") is None, reason="systemd-analyze is not installed")
-def test_units_pass_systemd_analyze_verify(tmp_path: Path) -> None:
-    for name in ("tld-verify-launcher.socket", "tld-verify-launcher.service", "tldverify.slice"):
+UNITS = ("tld-verify-launcher.socket", "tld-verify-launcher.service", "tldverify.slice")
+
+
+def _analyze(tmp_path: Path, edit=None) -> list[str]:
+    """The lines `systemd-analyze verify` prints about our own units: it also loads units of the host and reports
+    their problems, which are not ours; a line is ours when it names one of these files (by path or by name only)."""
+    for name in UNITS:
         text = (SYSTEMD / name).read_text().replace("@CLIENT_GROUP@", "root")
-        (tmp_path / name).write_text(text)
+        (tmp_path / name).write_text(edit(name, text) if edit else text)
     result = subprocess.run(["systemd-analyze", "verify", "--man=no", str(tmp_path / "tldverify.slice"),
                              str(tmp_path / "tld-verify-launcher.socket")],
                             capture_output=True, text=True, check=False, timeout=60)
-    problems = [line for line in result.stderr.splitlines()
-                if line and "bus" not in line.lower() and "systemd as init" not in line]
+    return _ours(result.stderr)
+
+
+def _ours(stderr: str) -> list[str]:
+    return [line for line in stderr.splitlines() if any(name in line for name in UNITS)]
+
+
+@pytest.mark.skipif(shutil.which("systemd-analyze") is None, reason="systemd-analyze is not installed")
+def test_units_pass_systemd_analyze_verify(tmp_path: Path) -> None:
+    problems = _analyze(tmp_path)
     assert not problems, problems
+
+
+@pytest.mark.skipif(shutil.which("systemd-analyze") is None, reason="systemd-analyze is not installed")
+def test_systemd_analyze_verify_reports_a_bad_directive_of_our_own_unit(tmp_path: Path) -> None:
+    def bad(name: str, text: str) -> str:
+        return text.replace("[Slice]\n", "[Slice]\nNoSuchDirectiveOfTheRunner=yes\n") if name == "tldverify.slice" else text
+
+    problems = _analyze(tmp_path, bad)
+    assert any("NoSuchDirectiveOfTheRunner" in line and "tldverify.slice" in line for line in problems), problems
+
+
+def test_the_analyze_filter_keeps_a_message_that_names_a_unit_by_file_name_only() -> None:
+    names_only = "tld-verify-launcher.service: Failed to create unit file"
+    foreign = "/usr/lib/systemd/system/other.service:26: Support for option CPUAccounting= has been removed"
+    assert _ours(f"{names_only}\n{foreign}\nFailed to connect to bus: no such file") == [names_only]
 
 
 def test_override_names_only_the_controller() -> None:
