@@ -40,7 +40,8 @@ _PERIOD = 100000
 
 
 class EngineError(Exception):
-    """A Docker call failed, timed out or answered something unexpected; the message holds no request data."""
+    """A Docker call failed, timed out or answered something unexpected. The message is a fixed string (the launcher
+    logs it): it holds no path, content or request data."""
 
 
 class CleanupFailed(Exception):
