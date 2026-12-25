@@ -16,7 +16,10 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p2-tree-holder
 
-- pending
+- worker: The 32 MiB record total is a module constant, because the Caps signature of the plan has no field for it
+- worker: Files the owner cannot read are opened by adding owner read on the pinned inode and restoring the mode
+- worker: The holder sends F, not N, when the export breaks after data frames went out; an unchanged exit marker is rewritten
+- review: apply can leave the exit marker behind when restoring a directory mode fails after the marker is written; the client removes the marker on any apply failure
 
 ## p3-engine
 
