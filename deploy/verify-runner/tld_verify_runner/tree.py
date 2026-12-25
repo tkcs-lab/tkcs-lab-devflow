@@ -20,6 +20,8 @@ import struct
 from dataclasses import dataclass, replace
 from typing import BinaryIO, Callable, Iterable, Iterator, Mapping
 
+from . import wire
+
 ROOTS = ("project", "home")
 TYPES = ("dir", "file", "symlink")
 KEYS = ("root", "path", "type", "mode", "mtime_ns", "size", "sha256", "target", "data")
@@ -469,15 +471,6 @@ def delta(out: BinaryIO, before: Manifest, roots: Mapping[str, int], caps: Caps)
 
 # --- receiving ---
 
-def _no_duplicates(pairs: list[tuple[str, object]]) -> dict:
-    result: dict = {}
-    for key, value in pairs:
-        if key in result:
-            raise TreeError("duplicate JSON key")
-        result[key] = value
-    return result
-
-
 def _no_constant(name: str) -> None:
     raise TreeError("JSON constant not allowed")
 
@@ -540,8 +533,10 @@ def _records(inp: BinaryIO, caps: Caps) -> Iterator[Entry]:
         budget.json_bytes(length)
         payload = _exact(inp, length)
         try:
-            record = json.loads(payload.decode("utf-8"), object_pairs_hook=_no_duplicates,
+            record = json.loads(payload.decode("utf-8"), object_pairs_hook=wire.no_duplicates,
                                 parse_constant=_no_constant)
+        except wire.DuplicateKey:
+            raise TreeError("duplicate JSON key") from None
         except (UnicodeDecodeError, ValueError, RecursionError):
             raise TreeError("record is not valid JSON") from None
         if type(record) is not dict or set(record) != set(KEYS):

@@ -20,13 +20,13 @@ from typing import Any
 
 from .config import LauncherConfig
 from .request import Refused, Request
+from .wire import MIB
 
 LABEL = "tld.verify-runner"
 JOB_LABEL = "tld.verify-runner.job"
 CALL_TIMEOUT = 30
 # `docker start -a -i` returns before the container runs: the holder gets this long (attempts x seconds) to appear.
 START_ATTEMPTS, START_STEP = 200, 0.05
-MIB = 1024**2
 MIN_ENGINE = 26
 SO_PEERPIDFD = 77
 _FULL_ID = re.compile(r"[0-9a-f]{64}")

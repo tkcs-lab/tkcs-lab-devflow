@@ -26,7 +26,6 @@ from typing import Any, BinaryIO, Mapping, Sequence
 
 from . import RUNNER_FAILED, tree, wire
 from .config import PATH_CHARS, ClientConfig
-from .holder import reason_line
 from .request import LIMIT_KEYS
 
 PREFIX = "tld-verify-runner: "
@@ -403,7 +402,7 @@ def _write(stream: BinaryIO, data: bytes) -> None:
 
 
 def say(reason: str) -> None:
-    line = (b"\n" if _open_line[0] else b"") + PREFIX.encode() + reason_line(reason) + b"\n"
+    line = (b"\n" if _open_line[0] else b"") + PREFIX.encode() + wire.one_line(reason).encode("ascii") + b"\n"
     _open_line[0] = False
     try:
         sys.stderr.buffer.write(line)
@@ -413,7 +412,7 @@ def say(reason: str) -> None:
 
 
 def _relayed(payload: bytes) -> str:
-    return reason_line(payload.decode("utf-8", "replace")).decode("ascii")
+    return wire.one_line(payload)
 
 
 # --- free space ---

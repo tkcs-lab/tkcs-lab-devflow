@@ -25,28 +25,19 @@ from pathlib import Path
 from typing import Any
 
 from . import wire
+from .wire import MIB, REASON_BYTES, no_duplicates, one_line
 from .config import ConfigError, LauncherConfig, load
 from .engine import SO_PEERPIDFD, CleanupFailed, Engine, EngineError
 from .request import Limits, Refused, Request, validate
 
 DEFAULT_CONFIG = "/etc/tld-verify-runner/launcher.json"
 DEFAULT_RUNTIME_DIR = "/run/tld-verify-launcher"
-REASON_BYTES = 200
 CHUNK = 65536
-MIB = 1024**2
 # The caps of plan 3.4: at most 60000 records of four length bytes, 32 MiB of record JSON, a zero terminator.
 RECORDS = 60000
 RECORD_JSON = 32 * MIB
 _UCRED = struct.Struct("3i")
 _CGROUP_BYTES = 65536
-
-
-def one_line(text: str | bytes, limit: int = REASON_BYTES) -> str:
-    """One printable ASCII line of at most `limit` bytes; anything else becomes a space."""
-    if isinstance(text, bytes):
-        text = text.decode("utf-8", "replace")
-    cleaned = " ".join("".join(char if " " <= char <= "~" else " " for char in text).split())
-    return cleaned[:limit]
 
 
 def stream_cap(limits: Limits) -> int:
@@ -311,15 +302,6 @@ class _Watch(threading.Thread):
                     self._cond.wait(wait)
 
 
-def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate key")
-        result[key] = value
-    return result
-
-
 def _log_stderr(line: str) -> None:
     print(line, file=sys.stderr, flush=True)
 
@@ -412,7 +394,7 @@ class Launcher:
         if type != wire.HEADER:
             raise _Stop("failed", "protocol: expected a header")
         try:
-            data = json.loads(payload.decode("utf-8"), object_pairs_hook=_no_duplicates)
+            data = json.loads(payload.decode("utf-8"), object_pairs_hook=no_duplicates)
         except (ValueError, RecursionError):
             raise _Stop("refused", "header: not valid JSON") from None
         try:
