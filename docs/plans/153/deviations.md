@@ -51,7 +51,9 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p6b-docker-limits
 
-- pending
+- worker: The suite workflow calls verify_seed.main through a small driver that records output, runs on a clone whose pytest commands have -rs added, and starts the launcher through the test-only wrapper with the peer check replaced
+- worker: The suite workflow could not run before the pull request; a local rehearsal passed 10505 tests with 200 skipped, which the expected-skips list is derived from; the anonymous base-profile fetch of the seed build is untested in CI
+- review: Left open from the security review: one test does not assert the exact refusal text
 
 ## p7-deploy
 
