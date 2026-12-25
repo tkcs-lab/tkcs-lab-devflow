@@ -90,4 +90,7 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## Finishing
 
-- pending
+- scope: p6b-docker-limits changed three test files outside its touches; accepted, merged as is
+- review: The Fixes-Finding lines of the fix round commits are outside the git trailer block
+- review: The fix worker did not repeat its security review after fixing its blocking finding, so the orchestrator ran it on the fix round diff: no blocking finding, 8 non-blocking ones listed in the pull request and not fixed
+- final: fix round: 29 fixed, 7 declined
