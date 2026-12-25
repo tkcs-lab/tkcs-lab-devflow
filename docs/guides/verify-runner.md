@@ -160,7 +160,7 @@ The client spools the export under `scratch_root`, and the trees exist twice whi
 
 ## Limitations and deployment blockers
 
-These stay open. None is fixed by acceptance; each needs the owner's or the administrator's decision.
+These stay open. None is fixed by acceptance; each needs the owner's or the administrator's decision. The labels are those of the plan record `docs/plans/153/plan.md`: **ma4** is a mandatory acceptance blocker (the plugin-loading probe below), **O2** and **O3** are owner decisions (status 197 in `tld`, and the piped core handler).
 
 - **No live run before `tld` handles status 197.** A separate `tld` change must treat runner status 197 as needing a person (owner decision O2). Until it is released, run no live native run and record no baseline, because a runner failure can be taken for a failed check.
 - **Mandatory blocker ma4 (plugin loading).** The `opencode run` and `session export` clients run in the controller, outside the runner, with a worktree as their directory. Probe whether OpenCode loads project plugins from `.opencode/` there (a throwaway worktree with a plugin that writes a marker, one client turn, look for the marker). The runner does not close this gap. No live run starts before the probe is done and shows "not loaded".
