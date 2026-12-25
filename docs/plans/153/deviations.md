@@ -12,6 +12,7 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 - worker: For later phases: refuse duplicate header keys and decode errors, refuse overlapping mount targets and roots, cut relayed reasons to one printable line
 - review: The Plan-Phase line of the phase tip commit is outside the git trailer block; the merge commit carries the trailer
 - review: Merge pushed before the post-merge checks finished, at the request of the unpushed-commits hook
+- review: The post-merge run of the p1-only merge ran in a temporary worktree an unprivileged user cannot enter, and three install tests failed for that reason; the run of the following merge, which holds it, passed in full
 
 ## p2-tree-holder
 
