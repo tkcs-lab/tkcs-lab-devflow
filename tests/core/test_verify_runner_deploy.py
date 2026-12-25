@@ -286,6 +286,51 @@ def test_uninstall_reconciles_before_it_removes(tmp_path: Path) -> None:
     assert not (prefix / "usr/local/lib/tld-verify-runner").exists()
 
 
+def test_install_removes_stale_modules_and_subdirectories(tmp_path: Path) -> None:
+    env, _ = _stub_path(tmp_path)
+    prefix = tmp_path / "root"
+    prefix.mkdir()
+    assert _run(env, prefix, "install").returncode == 0
+    for package in ("usr/local/lib/tld-verify-runner/tld_verify_runner",
+                    "usr/local/share/tld-verify-runner/client/tld_verify_runner"):
+        directory = prefix / package
+        before = _files(prefix)
+        (directory / "old_module.py").write_text("x = 1\n")
+        (directory / ".hidden").write_text("x")
+        (directory / "__pycache__").mkdir()
+        (directory / "__pycache__" / "wire.pyc").write_text("x")
+        (directory / "linked.py").symlink_to(directory / "wire.py")
+        (directory / "wire.py").write_text("# tampered\n")
+        assert _run(env, prefix, "install").returncode == 0
+        assert _files(prefix) == before
+        assert sorted(p.name for p in directory.iterdir() if p.is_dir() or p.is_symlink()) == []
+        assert (directory / "wire.py").read_text() == (RUNNER / "tld_verify_runner/wire.py").read_text()
+
+
+@pytest.mark.parametrize("entry", ["tld-verify:x:0:0::/root:/usr/sbin/nologin",
+                                   "tld-verify:x:998:998::/home/x:/bin/bash"])
+def test_install_refuses_an_existing_account_that_is_not_a_service_account(tmp_path: Path, entry: str) -> None:
+    env, _ = _stub_path(tmp_path)
+    getent = tmp_path / "stubbin" / "getent"
+    getent.write_text(f'#!/bin/sh\n[ "$1 $2" = "passwd tld-verify" ] && echo "{entry}"\nexit 0\n')
+    getent.chmod(0o755)
+    prefix = tmp_path / "root"
+    prefix.mkdir()
+    result = _run(env, prefix, "install")
+    assert result.returncode != 0 and "tld-verify" in result.stderr
+    assert _files(prefix) == []
+
+
+def test_install_accepts_an_existing_service_account(tmp_path: Path) -> None:
+    env, _ = _stub_path(tmp_path)
+    getent = tmp_path / "stubbin" / "getent"
+    getent.write_text('#!/bin/sh\n[ "$1 $2" = "passwd tld-verify" ] && echo "tld-verify:x:998:998::/nonexistent:/usr/sbin/nologin"\nexit 0\n')
+    getent.chmod(0o755)
+    prefix = tmp_path / "root"
+    prefix.mkdir()
+    assert _run(env, prefix, "install").returncode == 0
+
+
 def test_uninstall_as_root_reconciles_as_the_service_user(tmp_path: Path) -> None:
     env, _ = _stub_path(tmp_path)
     bin_dir = tmp_path / "stubbin"

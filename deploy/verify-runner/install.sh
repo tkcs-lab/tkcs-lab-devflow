@@ -71,13 +71,27 @@ check_group_gid() {
     [ "$have" = "$CLIENT_GID" ] || die "group $GROUP exists with id $have, not $CLIENT_GID: nothing was installed"
 }
 
+# An account that already has the name must be an ordinary service account: not root, no login shell.
+check_user() {
+    command -v getent >/dev/null 2>&1 || return 0
+    entry=$(getent passwd "$USER_NAME" 2>/dev/null) || return 0
+    [ -n "$entry" ] || return 0
+    uid=$(printf '%s\n' "$entry" | cut -d: -f3)
+    shell=$(printf '%s\n' "$entry" | cut -d: -f7)
+    [ "$uid" != 0 ] || die "the account $USER_NAME has user id 0: nothing was installed"
+    case "$shell" in */nologin | */false) ;; *) die "the account $USER_NAME has a login shell: nothing was installed" ;; esac
+}
+
 ensure_identity() {
     [ -z "$PREFIX" ] || return 0
     if ! getent group "$GROUP" >/dev/null 2>&1; then
         groupadd --system --gid "$CLIENT_GID" "$GROUP"
     fi
     if ! getent passwd "$USER_NAME" >/dev/null 2>&1; then
-        useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$USER_NAME"
+        # A group of that name may remain from an earlier install; otherwise the account gets its own group.
+        if getent group "$USER_NAME" >/dev/null 2>&1; then own_group="--gid $USER_NAME"; else own_group="--user-group"; fi
+        # shellcheck disable=SC2086
+        useradd --system $own_group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$USER_NAME"
     fi
 }
 
@@ -106,8 +120,14 @@ put_new() {
 }
 
 put_tree() {
-    # put_tree SOURCE_DIR DEST_DIR: the Python files of a package directory, mode 0644.
+    # put_tree SOURCE_DIR DEST_DIR: the Python files of a package directory, mode 0644; anything else in DEST_DIR
+    # (a module that no longer exists, a subdirectory, a bytecode cache) is removed first.
     mkdir -p "$2"
+    for old in "$2"/* "$2"/.[!.]*; do
+        [ -e "$old" ] || [ -L "$old" ] || continue
+        case "$old" in *.py) [ -f "$1/$(basename -- "$old")" ] && [ ! -L "$old" ] && continue ;; esac
+        rm -rf -- "$old"
+    done
     for f in "$1"/*.py; do
         [ -f "$f" ] || continue
         put 0644 "$f" "$2/$(basename -- "$f")"
@@ -126,6 +146,7 @@ do_install() {
     GROUP=$(group_name)
     case "$GROUP" in '' | *[!A-Za-z0-9_.-]*) die "the group name holds a character that is not allowed" ;; esac
     check_group_gid
+    check_user
     ensure_identity
     mkdir -p "$LIB/bin" "$LIB/tld_verify_runner" "$ETC" "$CLIENT/bin" "$CLIENT/tld_verify_runner" "$UNIT_DIR" \
         "$(dirname -- "$TMPFILES")"
