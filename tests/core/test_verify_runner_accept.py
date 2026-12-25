@@ -50,7 +50,7 @@ def run():
         os.chmod(scratch, 0o755)
         done = subprocess.run(
             [sys.executable, str(ACCEPT), "--runner", str(RUNNER), "--canary", canary, "--skip", "limits",
-             "--timeout-seconds", "1", "--start-wait", "1", "--settle", "3"],
+             "--timeout-seconds", "1", "--start-wait", "5", "--settle", "3"],
             capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
     return done
 
@@ -101,7 +101,29 @@ def test_verify_runner_accept_refuses_a_canary_it_cannot_test(canary):
 
 def test_verify_runner_accept_refuses_the_limit_probes_without_isolation():
     done = subprocess.run([sys.executable, str(ACCEPT), "--runner", str(RUNNER), "--timeout-seconds", "1",
-                           "--start-wait", "1", "--settle", "1"], capture_output=True, text=True, timeout=300)
+                           "--start-wait", "5", "--settle", "1"], capture_output=True, text=True, timeout=300)
     verdicts = _verdicts(done)
     assert all(verdicts[name] is False for name in LIMIT_CHECKS)
     assert done.stderr.count("not run:") == 3
+
+
+def test_verify_runner_accept_probes_the_absolute_and_the_real_path_of_a_canary(tmp_path, monkeypatch):
+    sys.path.insert(0, str(ACCEPT.parent))
+    try:
+        import accept
+    finally:
+        sys.path.remove(str(ACCEPT.parent))
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "secret").write_text(CANARY_TEXT)
+    (tmp_path / "link").symlink_to(real)
+    monkeypatch.chdir(tmp_path)
+    options = accept.parse(["--runner", "r", "--canary", "link/secret"])
+    assert options.canary == [str(tmp_path / "link" / "secret"), str(real / "secret")]
+
+
+@pytest.mark.parametrize("flag", [["--timeout-seconds", "0"], ["--start-wait", "0"], ["--settle", "nan"]])
+def test_verify_runner_accept_refuses_unbounded_timing_options(flag):
+    done = subprocess.run([sys.executable, str(ACCEPT), "--runner", str(RUNNER), *flag], capture_output=True,
+                          text=True, timeout=30)
+    assert done.returncode == 2

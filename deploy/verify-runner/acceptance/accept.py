@@ -21,6 +21,7 @@ import argparse
 import json
 import os
 import secrets
+import select
 import shutil
 import signal
 import socket
@@ -82,12 +83,15 @@ def rows(name):
     try:
         return open('/proc/net/' + name).read().splitlines()[1:]
     except OSError:
-        return []
-if any(line.split(':')[0].strip() != 'lo' for line in rows('dev')[1:] if ':' in line):
+        return None
+names = [line.split(':')[0].strip() for line in (rows('dev') or [])[1:] if ':' in line]
+if 'lo' not in names:
+    print('UNKNOWN')
+if any(name != 'lo' for name in names):
     print('INTERFACE')
-if any(line.split()[0] != 'lo' for line in rows('route') if line.split()):
+if any(line.split()[0] != 'lo' for line in (rows('route') or []) if line.split()):
     print('ROUTE')
-if any(line.split()[-1] != 'lo' for line in rows('ipv6_route') if line.split()):
+if any(line.split()[-1] != 'lo' for line in (rows('ipv6_route') or []) if line.split()):
     print('ROUTE')
 for address in sys.argv[1:]:
     host, port = address.rsplit(':', 1)
@@ -169,6 +173,7 @@ HOLD_PROBE = r"""
 import subprocess, sys, time
 token = open(sys.argv[1], 'rb').read().decode().strip()
 subprocess.Popen(['python3', '-I', '-c', 'import time; time.sleep(600)', token])
+print('STARTED', flush=True)
 time.sleep(600)
 """
 SLEEP_PROBE = "import sys, time; time.sleep(int(sys.argv[1]))"
@@ -532,6 +537,20 @@ def check_timeout(ctx):
         box.close()
 
 
+def wait_for_line(process, word, deadline):
+    """True once the runner has relayed `word` on its stdout within `deadline` seconds."""
+    end = time.monotonic() + deadline
+    seen = b""
+    while word not in seen and time.monotonic() < end:
+        ready, _, _ = select.select([process.stdout], [], [], 0.25)
+        if ready:
+            chunk = os.read(process.stdout.fileno(), 4096)
+            if not chunk:
+                break
+            seen += chunk
+    return word in seen
+
+
 def check_cancel(ctx):
     box = Sandbox()
     token = "tvr" + secrets.token_hex(12)
@@ -541,7 +560,8 @@ def check_cancel(ctx):
         process = subprocess.Popen(command, env=env, cwd=box.home, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, start_new_session=True)
         try:
-            time.sleep(ctx.options.start_wait)
+            if not wait_for_line(process, b"STARTED", ctx.options.start_wait):
+                return "the command did not start"
             process.send_signal(signal.SIGTERM)
             try:
                 process.wait(timeout=ctx.options.settle)  # not communicate: a surviving child may hold the pipes
@@ -593,19 +613,23 @@ def parse(argv):
     parser.add_argument("--scratch-bytes", type=int, default=DEFAULTS["scratch_bytes"])
     parser.add_argument("--processes", type=int, default=DEFAULTS["processes"])
     parser.add_argument("--timeout-seconds", type=int, default=5, help="time limit of the timeout check")
-    parser.add_argument("--start-wait", type=float, default=5.0, help="seconds before the cancel check signals")
+    parser.add_argument("--start-wait", type=float, default=30.0, help="seconds the cancel check waits for its command to start")
     parser.add_argument("--settle", type=float, default=15.0, help="seconds to wait for cleanup after a call")
     options = parser.parse_args(argv)
     for name, limit in (("memory_bytes", DEFAULTS["memory_bytes"]), ("scratch_bytes", DEFAULTS["scratch_bytes"]),
                         ("processes", DEFAULTS["processes"])):
         if not 0 < getattr(options, name) <= limit:
             parser.error(f"--{name.replace('_', '-')} must be positive and at most {limit}")
+    if options.timeout_seconds < 1 or not all(0 < value < 3600 for value in (options.start_wait, options.settle)):
+        parser.error("--timeout-seconds must be at least 1; --start-wait and --settle must be between 0 and 3600")
     canaries = []
     for path in options.canary:
         path = os.path.abspath(path)
         if not os.path.isfile(path) or not os.access(path, os.R_OK):
             parser.error("every --canary must be an existing regular file the caller can read")
-        canaries.append(path)
+        for form in (path, os.path.realpath(path)):  # a link and its target are both probed
+            if form not in canaries:
+                canaries.append(form)
     options.canary = canaries
     return options
 
