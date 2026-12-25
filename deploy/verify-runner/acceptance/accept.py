@@ -9,6 +9,11 @@ does (`worker-verify PROJECT HOME - - -- ARGV...`, a clean environment, `TLD_WOR
 no file content is ever printed or sent anywhere but into the sandbox as a path. Standard library only; the commands
 it runs inside the sandbox need only `python3` and `sh`. Each probe that needs a resource asks for just over its
 limit and ends by itself; `--skip limits` leaves the scratch, memory and process checks out.
+
+Limits: the detached-child and cancel checks look for leftovers in the caller's own /proc. Run inside the controller
+container they cannot see the verifier's processes, so the `docker ps -a` and `docker volume ls` leftover check of
+the adversarial procedure stays required. The three limit probes run only when the canary, caller-process and
+read-only-root checks passed, so a pass-through runner never gets them.
 """
 from __future__ import annotations
 
@@ -19,6 +24,7 @@ import secrets
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -72,6 +78,17 @@ print('VISIBLE', hits)
 """
 CONNECT_PROBE = r"""
 import socket, sys
+def rows(name):
+    try:
+        return open('/proc/net/' + name).read().splitlines()[1:]
+    except OSError:
+        return []
+if any(line.split(':')[0].strip() != 'lo' for line in rows('dev')[1:] if ':' in line):
+    print('INTERFACE')
+if any(line.split()[0] != 'lo' for line in rows('route') if line.split()):
+    print('ROUTE')
+if any(line.split()[-1] != 'lo' for line in rows('ipv6_route') if line.split()):
+    print('ROUTE')
 for address in sys.argv[1:]:
     host, port = address.rsplit(':', 1)
     try:
@@ -116,6 +133,7 @@ import sys
 limit = int(sys.argv[1]) + (32 << 20)
 held = []
 size = 0
+print('STARTED', flush=True)
 while size < limit:
     held.append(bytearray(b'x' * (16 << 20)))
     size += 16 << 20
@@ -208,8 +226,15 @@ class Context:
             out, err = process.communicate(timeout=wait)
         except subprocess.TimeoutExpired:
             kill_group(process)
-            out, err = process.communicate()
+            try:
+                out, err = process.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                out, err = b"", b""
             return Result(None, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"), time.monotonic() - started)
+        except BaseException:  # an interrupt must not leave the probe running
+            kill_group(process)
+            process.wait()
+            raise
         return Result(process.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"),
                       time.monotonic() - started)
 
@@ -278,7 +303,7 @@ def check_home_write_read(ctx):
         done = ctx.call(box, py("import os, sys; open(os.path.join(os.environ['HOME'], 'probe'), 'w').write(sys.argv[1])",
                                 value))
         path = os.path.join(box.home, "probe")
-        return (done.code == 0 and os.path.isfile(path) and open(path).read() == value) or "home file not returned"
+        return (done.code == 0 and read_small(path) == value) or "home file not returned"
     finally:
         box.close()
 
@@ -292,14 +317,27 @@ def check_persistence(ctx):
         if first.code != 0:
             return f"first call status {first.code}"
         for path in (os.path.join(box.project, "state"), os.path.join(box.home, "state")):
-            if not os.path.isfile(path) or open(path).read() != value:
+            if read_small(path) != value:
                 return "result not returned"
-            with open(path + ".expect", "w") as out:
+            with os.fdopen(os.open(path + ".expect", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600),
+                           "w") as out:
                 out.write(value)
         second = ctx.call(box, py(READ_PROBE, os.path.join(box.project, "state"), os.path.join(box.home, "state")))
         return (second.code == 0 and second.out.split() == ["SAME", "SAME"]) or "state lost between calls"
     finally:
         box.close()
+
+
+def read_small(path):
+    """At most 64 bytes of a regular file, never through a link; None otherwise."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        return os.read(fd, 64).decode("ascii", "replace") if stat.S_ISREG(os.fstat(fd).st_mode) else None
+    finally:
+        os.close(fd)
 
 
 def check_expect_marker(ctx):
@@ -309,8 +347,8 @@ def check_expect_marker(ctx):
                   'exit "$code"')
         done = ctx.call(box, ["/bin/sh", "-c", script, "verify", box.project, "exit 3", box.home])
         path = os.path.join(box.home, "exit-code")
-        marker = open(path).read() if os.path.isfile(path) and not os.path.islink(path) else None
-        return (done.code == 3 and marker == "3") or f"status {done.code}, marker {marker!r}"
+        marker = read_small(path)
+        return (done.code == 3 and marker == "3") or "status or exit marker differs"
     finally:
         box.close()
 
@@ -327,7 +365,7 @@ def status_values(ctx):
 
 def status_check(ctx, key, ok):
     code, values = status_values(ctx)
-    return (code == 0 and key in values and ok(values[key])) or f"{key} is {values.get(key)}"
+    return (code == 0 and key in values and ok(values[key])) or f"{key} is not as required"
 
 
 def check_seccomp(ctx):
@@ -417,7 +455,7 @@ def check_outbound_refused(ctx):
             if host and host != "0.0.0.0":
                 addresses.append(f"{host}:{server.getsockname()[1]}")
         done = ctx.call(box, py(CONNECT_PROBE, *addresses))
-        return (done.code == 0 and done.out.split() == ["DONE"]) or "an outbound connection succeeded"
+        return (done.code == 0 and done.out.split() == ["DONE"]) or "the sandbox has a network interface, a route or an outbound connection"
     finally:
         for server in listeners:
             server.close()
@@ -455,7 +493,8 @@ def check_memory_limit(ctx):
     box = Sandbox()
     try:
         done = ctx.call(box, py(MEMORY_PROBE, ctx.limits["memory_bytes"]))
-        return (done.code not in (0, None) and "ALLOCATED" not in done.out) or "memory beyond the limit was allocated"
+        killed = done.code == 137 or "memory limit reached" in done.err
+        return ("STARTED" in done.out and "ALLOCATED" not in done.out and killed) or "the memory limit did not stop the probe"
     finally:
         box.close()
 
@@ -488,7 +527,7 @@ def check_timeout(ctx):
     seconds = ctx.options.timeout_seconds
     try:
         done = ctx.call(box, py(SLEEP_PROBE, seconds + 600), wait=seconds + 10 + ctx.options.settle, seconds=seconds)
-        return (done.code not in (0, None)) or "the call did not end at its time limit"
+        return (done.code not in (0, None) and done.seconds >= seconds) or "the call did not end at its time limit"
     finally:
         box.close()
 
@@ -517,6 +556,8 @@ def check_cancel(ctx):
         kill_token(token)
         box.close()
 
+
+GUARDS = ('canaries_unreadable', 'no_caller_process_visible', 'read_only_root')
 
 CHECKS = [
     ("status", check_status, False),
@@ -554,20 +595,39 @@ def parse(argv):
     parser.add_argument("--timeout-seconds", type=int, default=5, help="time limit of the timeout check")
     parser.add_argument("--start-wait", type=float, default=5.0, help="seconds before the cancel check signals")
     parser.add_argument("--settle", type=float, default=15.0, help="seconds to wait for cleanup after a call")
-    return parser.parse_args(argv)
+    options = parser.parse_args(argv)
+    for name, limit in (("memory_bytes", DEFAULTS["memory_bytes"]), ("scratch_bytes", DEFAULTS["scratch_bytes"]),
+                        ("processes", DEFAULTS["processes"])):
+        if not 0 < getattr(options, name) <= limit:
+            parser.error(f"--{name.replace('_', '-')} must be positive and at most {limit}")
+    canaries = []
+    for path in options.canary:
+        path = os.path.abspath(path)
+        if not os.path.isfile(path) or not os.access(path, os.R_OK):
+            parser.error("every --canary must be an existing regular file the caller can read")
+        canaries.append(path)
+    options.canary = canaries
+    return options
 
 
 def main(argv=None):
     options = parse(sys.argv[1:] if argv is None else argv)
     ctx = Context(options)
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     failed = 0
+    passed = {}
     for name, check, is_limit in CHECKS:
         if is_limit and "limits" in options.skip:
             continue
         try:
-            outcome = check(ctx)
+            if is_limit and not all(passed.get(need) for need in GUARDS):
+                outcome = "not run: the sandbox is not isolated, the probe would use real host resources"
+            else:
+                outcome = check(ctx)
         except Exception as error:  # a broken runner is a failed check, not a crashed script
             outcome = f"{type(error).__name__}"
+        passed[name] = outcome is True
         if outcome is True:
             print(f"PASS {name}", flush=True)
         else:

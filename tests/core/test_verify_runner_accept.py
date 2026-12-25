@@ -89,3 +89,19 @@ def test_verify_runner_accept_requires_a_runner():
     assert done.returncode == 2
     assert "--runner" in done.stderr
 
+
+
+@pytest.mark.parametrize("canary", ["relative-canary", "/nonexistent/tld-canary"])
+def test_verify_runner_accept_refuses_a_canary_it_cannot_test(canary):
+    done = subprocess.run([sys.executable, str(ACCEPT), "--runner", str(RUNNER), "--canary", canary],
+                          capture_output=True, text=True, timeout=30, cwd="/")
+    assert done.returncode == 2
+    assert done.stdout == ""
+
+
+def test_verify_runner_accept_refuses_the_limit_probes_without_isolation():
+    done = subprocess.run([sys.executable, str(ACCEPT), "--runner", str(RUNNER), "--timeout-seconds", "1",
+                           "--start-wait", "1", "--settle", "1"], capture_output=True, text=True, timeout=300)
+    verdicts = _verdicts(done)
+    assert all(verdicts[name] is False for name in LIMIT_CHECKS)
+    assert done.stderr.count("not run:") == 3
