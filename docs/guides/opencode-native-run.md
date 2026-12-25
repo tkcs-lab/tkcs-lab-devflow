@@ -255,7 +255,7 @@ Record each item with its evidence (for example a verification command that trie
 - Server authentication: the server requires `OPENCODE_PASSWORD`, and the controller's environment holds the same value ([server password](#the-server-password)).
 - No cloud reviewer credential readable by the controller or the server.
 - Server environment: `python3`, `git` and `node` with the controller's versions on its `PATH`; no `PIP_*` variable or user `pip.conf` that overrides the venv; its own `HOME`, holding no secret.
-- Deployment order: release tld and reinstall the OpenCode assets; a non-root controller user; provision and accept the runner (blocker above) and set `runner`; build the seed with `--hashes`, make it read-only and pin the digest; `verify_seconds` at least 900 for this repository; `deadline_seconds` at least `phase_max_seconds`; run `record` mode; probe (ma2); approve limits and enable `enforce`.
+- Deployment order: release tld and reinstall the OpenCode assets; a non-root controller user; provision and accept the runner (blocker above) and set `runner`; build the seed with `--hashes`, make it read-only and pin the digest; `verify_seconds` at least 3600 for this repository with the [verify runner](verify-runner.md) (one suite run took about 34 minutes on one CPU; the runner's own limit `max.seconds` must allow it); `deadline_seconds` at least `phase_max_seconds`; run `record` mode; probe (ma2); approve limits and enable `enforce`.
 
 Compatibility: an interrupted run of an older release is not resumed, and an older tld rejects a journal that holds the new events. Rollback: remove the new keys, reinstall the previous release, and finish or abandon open runs first.
 
