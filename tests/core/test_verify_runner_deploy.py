@@ -86,9 +86,11 @@ def _analyze(tmp_path: Path, edit=None) -> list[str]:
     result = subprocess.run(["systemd-analyze", "verify", "--man=no", str(tmp_path / "tldverify.slice"),
                              str(tmp_path / "tld-verify-launcher.socket")],
                             capture_output=True, text=True, check=False, timeout=60)
-    return [line for line in result.stderr.splitlines()
-            if line and "bus" not in line.lower() and "systemd as init" not in line
-            and any(name in line for name in UNITS)]
+    return _ours(result.stderr)
+
+
+def _ours(stderr: str) -> list[str]:
+    return [line for line in stderr.splitlines() if any(name in line for name in UNITS)]
 
 
 @pytest.mark.skipif(shutil.which("systemd-analyze") is None, reason="systemd-analyze is not installed")
@@ -109,8 +111,7 @@ def test_systemd_analyze_verify_reports_a_bad_directive_of_our_own_unit(tmp_path
 def test_the_analyze_filter_keeps_a_message_that_names_a_unit_by_file_name_only() -> None:
     names_only = "tld-verify-launcher.service: Failed to create unit file"
     foreign = "/usr/lib/systemd/system/other.service:26: Support for option CPUAccounting= has been removed"
-    kept = [line for line in (names_only, foreign) if any(name in line for name in UNITS)]
-    assert kept == [names_only]
+    assert _ours(f"{names_only}\n{foreign}\nFailed to connect to bus: no such file") == [names_only]
 
 
 def test_override_names_only_the_controller() -> None:
