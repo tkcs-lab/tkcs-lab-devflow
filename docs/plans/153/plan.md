@@ -74,12 +74,14 @@ Frames: one byte type, four bytes big-endian payload length, payload. `MAX_PAYLO
 | `R` | result | JSON `{"code": int, "oom": bool}` |
 | `G` | export now (launcher to holder) | empty |
 | `P` / `Q` | export data / end | bytes / empty |
+| `N` | export refused | one printable line |
+| `C` | cleaned | empty |
 | `A` | abort | empty |
 | `F` | failure | one printable line, at most 200 bytes |
 
 `FrameWriter(stream, type)` (`write`, `close` sends nothing) and `FrameReader(stream, data_type, end_type)` (`read(n)`, b"" at the end frame; `F` or `A` raises `ProtocolError`) let `tree.py` use plain byte streams.
 
-Client to launcher: `H`; wait `K`; `D`… `E`; receive `O`/`X`…, `R`, `P`… `Q`. `F` may come at any point and ends the exchange. After `Q` the launcher removes the job's objects and only then closes the connection, or sends `F` when removal failed. The client reads to the end of the stream before it applies anything.
+Client to launcher: `H`; wait `K`; `D`… `E`; receive `O`/`X`…, `R`, then either `P`… `Q` or `N` (export refused, one reason line), then `C` (cleaned). The launcher sends `C` only after the containers and the volume are confirmed gone. `F` may come at any point and ends the exchange. The client applies nothing before `C`; a stream that ends without `C` is a runner failure, so a launcher killed after `Q` cannot look like success.
 
 ### 3.3 Request, limits and configuration (`request.py`, `config.py`)
 
@@ -90,13 +92,17 @@ Header: `{"v":1,"shape":"tree"|"worktree","project":str,"home":str,"argv":[str],
 - `worktree` shape: `project` is `<worktree_root>/<run>/<label>` (exactly two components); `home` matches `<scratch_root>/tld-worktree-seed-[A-Za-z0-9_]+`; `argv` equals `["/bin/sh","-ec",'cd -- "$1" && exec "$2"',"prepare",project,home+"/seed/bin/prepare-env"]`.
 - `argv`: 1 to 1000 strings, no NUL, at most 131072 bytes together; `argv[0]` holds no `=`.
 - `env`: names only from `HOME PATH LANG TMPDIR GIT_ALLOW_PROTOCOL OPENSPEC_TELEMETRY CI TLD_VERIFY_SEED TLD_CACHE_DIR PIP_NO_INDEX PIP_FIND_LINKS TLD_WORKER_LIMITS`; values without NUL, at most 4096 bytes; `HOME` and `TMPDIR` equal `home`.
-- `limits`: exactly `seconds log_bytes memory_bytes scratch_bytes processes cpus`, positive integers. Refused when above the configured `max`, when `memory_bytes` < 64 MiB or `scratch_bytes` < 64 MiB. A limit is never changed.
+- `limits`: exactly `seconds log_bytes memory_bytes scratch_bytes processes cpus`, positive integers. `memory_bytes`, `processes` and `cpus` must equal the configured `unit` (3.7); `seconds`, `log_bytes` and `scratch_bytes` must not exceed the configured `max`; `scratch_bytes` is at least 64 MiB. Anything else is refused and a limit is never changed.
 
-Launcher configuration (JSON file, exactly these keys): `image` (`sha256:<64 hex>`), `workload_uid`, `workload_gid`, `compose_project`, `compose_service`, `worktree_root`, `scratch_root`, `max` (the six limit keys), `ro_mounts` (list of `{"source","target"}`, same path charset), `python` (interpreter inside the image), `docker` (path of the CLI), `package_dir` (host directory that holds `tld_verify_runner`). The launcher refuses a configuration file that is group- or world-writable or not owned by root; `load(path, require_root=True)` lets tests turn the owner check off.
+Launcher configuration (JSON file, exactly these keys): `image` (`sha256:<64 hex>`), `workload_uid`, `workload_gid`, `compose_project`, `compose_service`, `worktree_root`, `scratch_root`, `slice` (`<name>.slice`, no dash in the name, because a dash nests slices), `unit` (`memory_bytes`, `processes`, `cpus`), `max` (`seconds`, `log_bytes`, `scratch_bytes`), `accept_piped_core` (boolean), `ro_mounts` (list of `{"source","target"}`, same path charset), `python` (interpreter inside the image), `docker` (path of the CLI), `package_dir` (host directory that holds `tld_verify_runner`). The launcher refuses a configuration file that is group- or world-writable or not owned by root; `load(path, require_root=True)` lets tests turn the owner check off.
 
 Client configuration `client.json` next to `bin/`: `socket`, `worktree_root`, `scratch_root`, `interpreters` (absolute paths a virtual-environment link may point to).
 
-Defaults in the example: `max` = 7200 s, 4 MiB log, 2 GiB memory, 512 MiB scratch, 64 processes, 1 CPU.
+Example values: `unit` 2 GiB, 64 processes, 1 CPU (the constants of `Limits` in `process.py`); `max` 7200 s, 64 MiB log, 512 MiB scratch; `accept_piped_core` false. The log maximum is the upper bound of `output_bytes` in the native configuration, whose default of 16 MiB is therefore accepted. Settings that work together:
+
+```json
+"runner": "/opt/tld-verify-runner/bin/tld-verify-runner", "verify_seconds": 3600, "output_bytes": 16777216, "max_parallel": 1
+```
 
 ### 3.4 Trees (`tree.py`, `holder.py`)
 
@@ -112,29 +118,39 @@ pack(out, roots, caps, only=None, extra=()) -> Manifest
 unpack(inp, roots, caps) -> Manifest
 delta(out, before: Manifest, roots, caps) -> None
 spool(inp, spool_file, caps) -> list[tuple[Entry, int]]                        # entry and data offset
-apply(records, spool_file, roots, sent: Manifest, *, accept=None, last=("home", "exit-code")) -> None
+validate(records, spool_file, sent: Manifest, caps, *, accept=None) -> Plan  # pure; raises TreeError
+apply(plan, spool_file, roots, *, last=("home", "exit-code")) -> None
      # accept(entry) -> bool is asked for every change and deletion; False raises TreeError
+     # Plan: the ordered, already checked changes and deletions
 ```
 
 The stand-in Git directory of 3.5 is passed as `extra`; no temporary directory is built.
 
-One stream format in both directions: per record a four-byte big-endian length, that many bytes of JSON, then `size` raw bytes when `data` is true; a zero length ends the stream. JSON keys: `root` (`"project"` or `"home"`), `path` (relative POSIX, surrogateescape), `type` (`dir`, `file`, `symlink`, `link`, `special`), `mode` (all `S_IMODE` bits), `mtime_ns`, `size`, `sha256`, `target`, `data`.
+One stream format in both directions: per record a four-byte big-endian length, that many bytes of JSON, then `size` raw bytes when `data` is true; a zero length ends the stream. JSON keys: `root` (`"project"` or `"home"`), `path` (relative POSIX, surrogateescape), `type` (`dir`, `file`, `symlink`), `mode` (0 to 0o777), `mtime_ns`, `size`, `sha256`, `target`, `data`.
 
-- **Scan** by directory descriptors with `lstat`; files are opened with `O_NOFOLLOW|O_NONBLOCK`. FIFOs, sockets and devices are `special` and never opened. A second path to one inode is `link` with `target` the first path. A directory without owner read or search permission is recorded with its mode and then opened up for the scan.
-- **Caps**, checked while scanning and while receiving: at most 60000 records, the sum of `size` at most `scratch_bytes` (so a sparse file cannot exceed it), paths and link targets at most 4096 bytes, 100 components, one record's JSON at most 16 KiB. Exceeding one is an error.
-- **Unpack and apply** never follow a link: every component is opened with `O_NOFOLLOW` below a root descriptor; files are written to a new `O_EXCL` name and renamed; `special` becomes a FIFO; `link` uses `os.link`; a directory without owner write permission is opened up before its children change; directory modes are set after their contents; `mtime_ns` is preserved.
-- **Holder** (`holder.py`, in its own container, never runs repository code): `serve(stage, stdin, stdout, caps)`; `main()` takes `scratch_bytes` as its one argument and calls it with `/stage`. It reads `D`… `E` from stdin, unpacks under `/stage/project` and `/stage/home`, creates `/stage/tmp`, keeps the import manifest in memory, sends `K`, waits for `G`, rescans and streams `P`… `Q`.
-- **Export is a complete manifest.** Every present entry is listed. `data` is true when the entry is new or its type, bytes or link target differ from the import. Missing entries are deletions.
-- **The client** keeps its own manifest of what it sent. It refuses a record with `data` false whose type, size, `sha256` or target differs from that manifest. It spools the whole export to a temporary file outside both trees, validates it, then applies deletions, directories, files, links and modes, and writes `home/exit-code` last. So a change to an input reaches `check_inputs`, and a half-applied result never carries the exit marker.
+**Only three types travel.** A file with `st_nlink != 1`, a FIFO, socket or device, a setuid, setgid or sticky bit, and a directory without owner read, write and search permission are refused; nothing is skipped, masked or rebuilt. This is compatible with the controller: `check_inputs` and `read_snapshot` reject links and special files and compare the whole mode (`src/tld/workers/repository.py:158,187`), so all of `0o777` is carried exactly. In the retirement and final-check shapes symlinks are refused as well, because the controller writes into that tree before it checks it (`finish.py:36`).
 
-A change that a command makes and undoes before it ends stays invisible, as with any runner. Inode numbers and change times differ between invocations.
+- **Scan** by directory descriptors with `lstat`; files are opened with `O_NOFOLLOW|O_NONBLOCK`.
+- **Caps**, checked while scanning and while receiving: at most 60000 records, 32 MiB of record JSON in all and 16 KiB in one, the sum of `size` at most `scratch_bytes` (so a sparse file cannot exceed it), paths and link targets at most 4096 bytes, 100 components.
+- **Validation is complete before the first write.** A pure pass over the whole spool checks: the exact key set, no duplicate JSON key, exact types (`bool` is not an integer) and bounded integers; `os.fsdecode(os.fsencode(path)) == path`, no empty, `.` or `..` component, no NUL; uniqueness and parent checks on the encoded bytes; every parent present as a `dir` record; data length equal to `size`, `sha256` recomputed, no trailing bytes; `data` false only for a path the client sent with equal type, size, hash and target.
+- **Unpack and apply** open every component with `O_NOFOLLOW` below a root descriptor; a file is written to a new `O_EXCL` name and renamed; modes and times are set with `fchmod` and `utime` on an open descriptor, never by name; `mtime_ns` is preserved. A directory replaced by another type, or the reverse, is removed by descriptor without following links.
+- **Exit marker:** an old `home/exit-code` is removed before the first change and the new one is written last. Any exception during apply is a runner failure, so a half-applied result never passes.
+- **Holder** (`holder.py`, in its own container, never runs repository code): `serve(stage, stdin, stdout, caps)`; `main()` takes `scratch_bytes` as its one argument and calls it with `/stage`. It reads `D`… `E`, unpacks under `/stage/project` and `/stage/home`, creates `/stage/tmp`, keeps the import manifest in memory, sends `K`, waits for `G`, rescans and streams `P`… `Q`, or `N` with the reason when an entry is refused.
+- **Export is a complete manifest.** Every present entry is listed; `data` is true when the entry is new or its type, bytes or link target differ. Missing entries are deletions, so a change to an input reaches `check_inputs`.
+
+**A refused export** (`N`, or the client's validation) applies nothing. When the command's status is not 0 the client returns that status and prints the reason: it cannot create a pass, because no marker is written. When the status is 0 it is a runner failure.
+
+A change that a command makes and undoes before it ends stays invisible, as with any runner. Inode numbers and change times differ between invocations. The security review of this boundary is not optional: the profile requires `security-reviewer`, blocking, on every implementation phase and on the final diff.
 
 ### 3.5 Client (`client.py`)
 
 `main(argv, env, config) -> int`; `bin/tld-verify-runner` loads `client.json` next to `bin/` and passes it. It accepts only `worker-verify PROJECT HOME - - -- ARGV...`, reads `TLD_WORKER_LIMITS` and picks the shape from the paths (3.3).
 
 - **Tree shape:** packs all of `PROJECT` and `HOME`, applies the delta to both. The export is spooled into `tempfile.TemporaryFile(dir=scratch_root)`, which has no name, because `TMPDIR` is inside the home tree.
-- **Worktree shape:** opens `PROJECT` component by component from `worktree_root` without following links. It refuses when `.venv` exists, or when `.gitignore`, `tests` or `tests/requirements.txt` is a link or not the expected type (both files may be absent). It sends only those two files and a stand-in Git directory (`.git/HEAD` = `ref: refs/heads/main\n`, `.git/config` = `[core]\n\trepositoryformatversion = 0\n\tbare = false\n`, empty `objects/` and `refs/heads/`), and all of `HOME`. From the export it accepts changes only under `.venv/` in `project`; any other difference there is an error. No `link` or `special` record; a symlink target is either relative and stays inside `.venv`, or is in `interpreters`. `home` changes are discarded. The environment is written to `.venv.partial-verify`, which is renamed to `.venv` as the last step; a leftover of that name is removed at the start of the next preparation, so a killed client leaves no half `.venv`. The worker can write to the worktree, so that removal walks by descriptor and never follows a link: a link or a file at that name is unlinked itself. The real Git directory and the rest of the worktree never leave the controller. `.git/info/exclude` is absent in the stand-in, so a repository that ignores `.venv` only there fails closed.
+- **Worktree shape:** opens `PROJECT` component by component from `worktree_root` without following links. It refuses when `.venv` or `.venv.partial-verify` exists in any form, or when `.gitignore`, `tests` or `tests/requirements.txt` is a link or not the expected type (both files may be absent; each is read through `O_NOFOLLOW|O_NONBLOCK`, checked with `fstat` and capped at 1 MiB). It sends only those two files and a stand-in Git directory (`.git/HEAD` = `ref: refs/heads/main\n`, `.git/config` = `[core]\n\trepositoryformatversion = 0\n\tbare = false\n`, empty `objects/` and `refs/heads/`), and all of `HOME`. From the export it accepts changes only under `.venv/` in `project`. A symlink there targets one name in its own directory or an exact `interpreters` entry. `home` changes are discarded.
+- **Publication:** the client creates `.venv.partial-verify` with an exclusive `mkdir`, opens it with `O_NOFOLLOW`, works only from that descriptor and publishes it with `renameat2(RENAME_NOREPLACE)` (through `ctypes`). There is no fallback: `EEXIST`, `ENOSYS` or `EINVAL` is a runner failure, so a `.venv` that appears meanwhile, even an empty directory, is never replaced. Nothing left behind is ever removed: each preparation gets a new worktree (`worktree.py:127`), so a leftover is not legitimate. The worker can change the content before and after publication; the controller never executes the worktree `.venv`.
+- **Space:** before the first change the client checks free space on the target and spool file systems.
+- The real Git directory and the rest of the worktree never leave the controller. `.git/info/exclude` is absent in the stand-in, so a repository that ignores `.venv` only there fails closed.
 - **Exit status:** the command's status after a complete apply. Any runner failure: status `197` (`RUNNER_FAILED`) and one line `tld-verify-runner: <reason>` on stderr. `oom` adds the line `tld-verify-runner: memory limit reached`.
 - **Signals:** on SIGTERM or SIGINT send `A`, shut down the sending side, exit 143. Cleanup is the launcher's job.
 
@@ -144,13 +160,13 @@ Rejected: status 125 for failures (it is a legal `expect_exit`).
 
 `Launcher(config, engine, authenticate, listener)`; `serve_forever()` handles one connection at a time, so one verifier runs at a time and others wait in the listen queue. The guide requires `max_parallel: 1`, because waiting counts against the caller's time limit.
 
-- **Start:** check the configuration, take an exclusive `flock` on `/run/tld-verify-launcher/lock` (`--runtime-dir` for tests; `--preflight` and `--reconcile` take the same lock and exit 1 when it is held), run `engine.preflight()` (exit 1 on any problem), `engine.reconcile()` (exit 1 when it fails), then accept. The socket is file descriptor 3 (`LISTEN_FDS=1`) or `--socket PATH`. Never an abstract socket.
+- **Start:** check the configuration, take an exclusive `flock` on `/run/tld-verify-launcher/lock` (`--runtime-dir` for tests; `--preflight` and `--reconcile` take the same lock and exit 1 when it is held), run `engine.preflight()` (exit 1 on any problem), then accept. The socket is file descriptor 3 (`LISTEN_FDS=1`) or `--socket PATH`. Never an abstract socket.
+- **Reconcile before every job** and at start. When it fails, the launcher stays up, answers the request with `F cleanup unresolved` and starts nothing; the next request tries again. No new verification starts before the earlier unit is confirmed gone.
 - **Authentication** (`authenticate(sock, config, engine, *, proc=Path("/proc"))` in `launcher.py`): `SO_PEERCRED` uid and gid equal the workload ids; `SO_PEERPIDFD` (option 77) gives a descriptor; the last component of `/proc/<pid>/cgroup` is exactly `docker-<cid>.scope` or `<cid>` under a `docker` parent, where `cid` is the one running container with the configured Compose project and service labels and `oneoff=False` (none or several is a refusal); the descriptor shows the process is still alive afterwards. Refusal closes the connection with `F`. The socket mount is the primary boundary; this check is the second one, because the worker shares the user id.
 - **Deadlines:** 10 s to receive the header; after validation one deadline `limits.seconds + 10` s covers import, command and export. A request above `max.seconds` is refused, never shortened.
-- **Caller loss:** one watcher thread watches the connection and the deadline. On end of stream, reset, `A` or the deadline it sets a cancel flag and calls `job.kill()`, again every 0.5 s until the attached processes have ended; `kill()` also kills the local `docker` processes, so a container that did not exist yet cannot outlive the flag; `start_job` checks the flag between its calls; the main thread then fails out of its read and calls `close()`. A waiting connection that is already closed is dropped before anything is created.
+- **Caller loss:** one watcher thread watches the connection and the deadline. On end of stream, reset, `A` or the deadline it sets a cancel flag and calls `job.kill()`, again every 0.5 s until the job is closed. `start_job` checks the flag between its calls; no `start` is issued once the flag is set.
 - **Output:** the command's stdout and stderr are relayed; after `log_bytes + 1` bytes the command is killed, so the controller still sees its limit exceeded.
-- **Result:** wait for the command, read status and OOM flag, **remove the command container**, then send `R`, then `G` to the holder and relay `P`… `Q`. A detached child therefore cannot change a file during the export.
-- **Cleanup** runs on every path. When it fails the launcher exits non-zero; systemd restarts it and `reconcile` removes the leftovers before new work.
+- **Result:** wait for the command, read the status (3.7), **remove the command container and confirm it**, then send `R`, then `G` to the holder and relay the export. A failed or timed-out removal never leads to `G`. Then remove the holder and the volume, confirm, send `C`.
 - **Logs:** one line per job with job id, shape, outcome and seconds. Never argv, environment, paths or output.
 
 ### 3.7 Docker (`engine.py`)
@@ -162,35 +178,56 @@ class Engine:
     preflight() -> list[str]
     caller_container() -> str            # raises Refused
     reconcile() -> None                  # raises CleanupFailed
+    check_unit(job) -> None              # raises EngineError unless the slice limits equal `unit`
     start_job(request, job_id, cancelled) -> Job   # job_id 12 hex; removes what it made before raising EngineError
 class Job:
     holder: subprocess.Popen             # attached, binary stdin and stdout
     start_command() -> subprocess.Popen  # stdout and stderr pipes
-    command_result() -> tuple[int, bool] # status, OOM killed
+    command_result() -> tuple[int, bool] # status, OOM killed; EngineError when the command did not run to its end
     remove_command() -> None
     kill_command() -> None
-    kill() -> None                       # thread-safe: kills the command and holder containers and the local docker processes
+    kill() -> None                       # thread-safe: removes both containers by ID and ends the local docker processes
     close() -> None                      # removes containers and volume; raises CleanupFailed
 ```
 
-Every object carries the labels `tld.verify-runner=1` and `tld.verify-runner.job=<id>`. The volume is `tvr-<job>`, the holder `tvr-<job>-hold`, the command `tvr-<job>-run`. Every Docker call has a 30 s timeout except the attached `run -i` and `start -a`, which the job deadline bounds.
+Every object carries the labels `tld.verify-runner=1` and `tld.verify-runner.job=<id>`; `id` is `secrets.token_hex(6)`. The volume is `tvr-<id>`, the holder `tvr-<id>-hold`, the command `tvr-<id>-run`. Calls have a 30 s timeout except the attached `start -a`, which the job deadline bounds.
+
+**The daemon does not cancel a submitted operation.** Verified here with a delaying proxy: a `docker create` whose CLI was killed still created the container and its named volume, after `rm -f` had already found nothing; a never-started container reports exit code 0; `start` by ID after removal fails. Therefore:
+
+- Holder and command are both `create` followed by `start` with the ID `create` returned. Never `docker run`, never `--rm`, never a restart policy. A `create` whose outcome is unknown (timeout, killed CLI) ends the job; nothing is started. Only `start` executes code, so a late `create` is inert.
+- A late `start` after a confirmed removal finds no container; the in-container `timeout` bounds anything that did start.
+- `reconcile` selects by label **and** by the name pattern `tvr-[0-9a-f]{12}(-hold|-run)?` (a late `create` can re-create the volume without labels or size limit, empty), removes, lists again and fails unless the list is empty.
+- `command_result()` returns a status only when `State.Status` is `exited`, `StartedAt` is not the zero time, `State.Error` is empty and no cancel, deadline or output flag is set. Anything else is a runner failure.
+
+**Whole-unit limits.** The runner contract sets CPU, memory and process limits for the whole unit. Holder and command both run below one administrator-installed systemd slice (`--cgroup-parent <slice>`) with `MemoryMax=2G`, `MemorySwapMax=0`, `TasksMax=64`, `CPUQuota=100%`, so there is no extra allowance to approve. The tmpfs pages count in the slice, so scratch and memory share the 2 GiB and nothing is swapped. The holder's two tasks and its memory reduce what the command can use. After the holder starts and before the command starts, `check_unit` reads the slice's `memory.max`, `memory.swap.max`, `pids.max` and `cpu.max` and the holder's cgroup path; a difference refuses the job, because a missing slice unit would otherwise be created without limits. The Docker daemon, the shims and the launcher are host infrastructure outside the unit. **Not yet verified:** this needs cgroup v2 and the systemd driver, which the planning container lacks; p6b proves it in CI and ma2 on the host.
 
 - **Volume:** `volume create --driver local --opt type=tmpfs --opt device=tmpfs --opt o=size=<scratch_bytes - 16 MiB>,nr_inodes=200000,mode=0700,uid=U,gid=G,nosuid,nodev`. The 16 MiB are the verifier's `/dev/shm`, so writable space adds up to `scratch_bytes`.
-- **Holder:** `run -i --rm` with `--pull never --network none --cap-drop ALL --security-opt no-new-privileges --read-only --user U:G --pids-limit 64 --cpus 1 --memory <scratch_bytes + 256 MiB> --log-driver none --no-healthcheck`, the volume at `/stage`, `package_dir` read-only at `/opt/tvr`, and as entrypoint `timeout` with the arguments `-s KILL <seconds + 60> <python> -I -c 'import sys; sys.path.insert(0, "/opt/tvr"); from tld_verify_runner.holder import main; sys.exit(main())' <scratch_bytes>`.
-- **Command:** `create` then `start -a` with `--pull never --init --user U:G --network none --cap-drop ALL --security-opt no-new-privileges --read-only --ipc private --cgroupns private --pids-limit <processes> --cpus <cpus> --memory <m> --memory-swap <m> --shm-size 16m --log-driver none --no-healthcheck --ulimit core=1 --ulimit msgqueue=0 --ulimit nofile=1024:1024`; volume mounts with `volume-subpath` and `volume-nocopy`: `tmp` at `/tmp`, `project` at the project path, `home` at the home path; each `ro_mounts` entry read-only; `-w <project>`; `--entrypoint /usr/bin/env <image> -i NAME=VALUE... timeout -s KILL <seconds + 30> argv...`. For each variable of the image's own environment, `-e NAME` with that name removed from the launcher's environment, so the image values do not reach the container.
-- **Preflight:** Engine 26 or later; cgroup v2; a `seccomp` security option; no user-namespace remapping; memory and swap limits supported; `SO_PEERPIDFD` available (Linux 6.5 or later); the image exists, declares no volume, and a probe container from it with every `ro_mounts` entry runs `/usr/bin/env`, `timeout` and `python` (so the daemon, not the launcher user, resolves the sources).
+- **Holder:** `create -i`, then `start -a -i`, with `--cgroup-parent <slice> --oom-score-adj -500 --pull never --network none --cap-drop ALL --security-opt no-new-privileges --read-only --user U:G --pids-limit 64 --cpus 1 --memory <scratch_bytes + 256 MiB> --log-driver none --no-healthcheck`, the volume at `/stage`, `package_dir` read-only at `/opt/tvr`, and as entrypoint `timeout` with the arguments `-s KILL <seconds + 60> <python> -I -c 'import sys; sys.path.insert(0, "/opt/tvr"); from tld_verify_runner.holder import main; sys.exit(main())' <scratch_bytes>`.
+- **Command:** `create` then `start -a` with `--cgroup-parent <slice> --pull never --init --user U:G --network none --cap-drop ALL --security-opt no-new-privileges --read-only --ipc private --cgroupns private --pids-limit <processes> --cpus <cpus> --memory <m> --memory-swap <m> --shm-size 16m --log-driver none --no-healthcheck --ulimit core=1 --ulimit msgqueue=0 --ulimit nofile=1024:1024`; volume mounts with `volume-subpath` and `volume-nocopy`: `tmp` at `/tmp`, `project` at the project path, `home` at the home path; each `ro_mounts` entry read-only; `-w <project>`; `--entrypoint /usr/bin/env <image> -i NAME=VALUE... timeout -s KILL <seconds + 30> argv...`. For each variable of the image's own environment, `-e NAME` with that name removed from the launcher's environment, so the image values do not reach the container.
+- **Preflight:** Engine 26 or later; cgroup v2 with the systemd driver; the slice unit is loaded with the `unit` limits; `/proc/sys/kernel/core_pattern` does not start with `|` or `@` unless `accept_piped_core` is true (repository code can lower its own core limit and so reach a piped host handler despite `--ulimit core=1`); a `seccomp` security option; no user-namespace remapping; memory and swap limits supported; `SO_PEERPIDFD` available (Linux 6.5 or later); the image exists, declares no volume, and a probe container from it with every `ro_mounts` entry runs `/usr/bin/env`, `timeout` and `python` (so the daemon, not the launcher user, resolves the sources).
 
 ### 3.8 Deployment files
 
 - `systemd/tld-verify-launcher.socket`: `ListenStream=/run/tld-verify/launcher.sock`, `SocketUser=root`, `SocketGroup=@CLIENT_GROUP@`, `SocketMode=0660`. `tmpfiles.conf`: `d /run/tld-verify 0750 root @CLIENT_GROUP@ -` and `d /run/tld-verify-launcher 0700 tld-verify tld-verify -`, so the directory exists before Docker mounts it.
+- `systemd/@SLICE@`: the unit slice with the four limits of 3.7.
 - `.service`: `User=tld-verify`, `SupplementaryGroups=docker`, `Restart=always`, `RestartSec=2`, `StartLimitIntervalSec=0` (in `[Unit]`), `ReadWritePaths=/run/tld-verify-launcher`, `ExecStopPost=… --reconcile`, `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`, `PrivateDevices=yes`, `CapabilityBoundingSet=`, `RestrictAddressFamilies=AF_UNIX`, `ProtectKernelTunables=yes`, `ProtectControlGroups=yes`, `UMask=0077`. No `ProtectProc`: the peer's `/proc` entry must be readable.
-- `compose.verify-runner.yml` adds two read-only volumes to the service `controller` only: `/run/tld-verify:/run/tld-verify` and `${VERIFY_RUNNER_CLIENT_DIR:?}:/opt/tld-verify-runner`.
+- `compose.verify-runner.yml` adds two read-only volumes to the service `controller` only: `/run/tld-verify:/run/tld-verify` and `${VERIFY_RUNNER_CLIENT_DIR:-/usr/local/share/tld-verify-runner/client}:/opt/tld-verify-runner`. An existing deployment whose wrapper names its Compose files with `-f` does **not** load an override by itself: the wrapper needs one more `-f compose.verify-runner.yml`, made by hand with a backup, and ma1 checks the controller's mounts.
 - `install.sh [--prefix-root DIR] [--client-python PATH] --client-gid N install|uninstall`: creates the system user `tld-verify`, copies the host files to `/usr/local/lib/tld-verify-runner` and `/etc/tld-verify-runner`, the units and tmpfiles entry, and the client (with `acceptance/accept.py`) to `/usr/local/share/tld-verify-runner/client` with its first line set to `#!<client-python> -I`; everything owned by root, not group- or world-writable. `@CLIENT_GROUP@` is the existing group with `--client-gid`, else a new group `tld-verify-client` with that id (systemd needs the group to exist). It never enables or starts a unit and never overwrites an existing JSON file. `uninstall` refuses while either unit is active, runs `--reconcile`, and removes everything but the user, the group and the JSON files. With `--prefix-root` it writes below `DIR` and creates no user.
-- The native configuration then holds `"runner": "/opt/tld-verify-runner/bin/tld-verify-runner"`.
+- The native configuration then holds the settings of 3.3.
 
 ### 3.9 The scratch limit for this repository
 
-`pyproject.toml` gains `tmp_path_retention_policy = "failed"` under `[tool.pytest.ini_options]`. The test `test_read_bytes_reads_at_most_limit_plus_one_when_the_file_grew` in `tests/core/test_sysml_files.py` patches `os.fstat` for its whole duration, which breaks the new cleanup at teardown; the patch moves into `with monkeypatch.context()`. The runner itself never raises a limit. Making the four limits configurable in `tld` is not part of this plan.
+`pyproject.toml` gains `tmp_path_retention_policy = "failed"` under `[tool.pytest.ini_options]`. The test `test_read_bytes_reads_at_most_limit_plus_one_when_the_file_grew` in `tests/core/test_sysml_files.py` patches `os.fstat` for its whole duration, which breaks the new cleanup at teardown; the patch moves into `with monkeypatch.context()`. The runner itself never raises a limit. The full suite must pass unsplit through the runner before the phases are done (p6b) and again on the target (ma3), and any repository baseline that is evaluated through the runner must contain this change.
+
+**Revision in progress:** the unsplit-suite result and the CPU measurements are not in this plan yet. Do not start implementation from this version.
+
+### 3.11 What a runner failure does to a run
+
+`tld` cannot tell status 197 from a failing command. With a seed every check begins with `prepare-repo`, whose failure is `NeedsHuman` (`native.py:988`), and so is a worktree preparation: the run stops for a person. A runner failure during the command itself is recorded as a failed check: it can use one implementation attempt, including a worker turn, before the next check stops at preparation; a phase evaluation loses one of its two attempts; on the baseline run it is stored as a failing baseline; an `expect_exit` entry never matches it. The smallest remedy is a `tld` change that treats the documented status 197 as `NeedsHuman` (owner decision O2); without it the guide tells the operator to read stderr for `tld-verify-runner:` before trusting a failed check.
+
+### 3.12 Measured and assumed
+
+Pending: unsplit full-suite runs at 1, 2 and 4 CPUs.
 
 ### 3.10 Spec and architecture changes
 
@@ -216,26 +253,28 @@ None.
 ### After implementation
 
 **ma1 — Install and preflight on the target host (about 45 minutes).**
-1. Check out the feature branch and read https://github.com/tkcs-lab/tkcs-lab-devflow/blob/feature/verify-runner/docs/guides/verify-runner.md.
-2. Run `sudo deploy/verify-runner/install.sh --client-gid <controller gid> --client-python <interpreter in the controller> install`.
-3. Fill `/etc/tld-verify-runner/launcher.json` (the image ID from `docker image inspect <image> --format '{{.Id}}'`) and the client's `client.json`.
-4. Run `sudo -u tld-verify -g docker /usr/local/lib/tld-verify-runner/bin/tld-verify-launcher --config /etc/tld-verify-runner/launcher.json --preflight`. It must print no problem.
-5. Enable the socket, add the Compose override to the controller only and set `runner`.
-Report: preflight output, pass or fail.
+1. Before any change, save `docker inspect` of the two existing containers and copies of the Compose file and wrapper. This work extends that deployment; it does not rebuild it.
+2. Check out the feature branch and read https://github.com/tkcs-lab/tkcs-lab-devflow/blob/feature/verify-runner/docs/guides/verify-runner.md.
+3. Run `sudo deploy/verify-runner/install.sh --client-gid <controller gid> --client-python <interpreter in the controller> install`.
+4. Fill `/etc/tld-verify-runner/launcher.json` (the image ID from `docker image inspect <image> --format '{{.Id}}'`) and the client's `client.json`.
+5. Run `sudo -u tld-verify -g docker /usr/local/lib/tld-verify-runner/bin/tld-verify-launcher --config /etc/tld-verify-runner/launcher.json --preflight`. It must print no problem; a piped core handler is a problem until decision O3 is carried out.
+6. Enable the socket, add the override to the wrapper, recreate only the controller and set the native settings of 3.3.
+7. Compare `docker inspect` with step 1: the two new read-only mounts are the only difference.
+Report: preflight output, the comparison, pass or fail.
 
 **ma2 — Acceptance and adversarial checks (about 90 minutes).**
 1. Run `acceptance/accept.py` inside the controller as the guide shows.
-2. Work through the guide's adversarial procedure: connection attempts from the worker and the host, launcher restart during a run, and a leftover check with `docker ps -a` and `docker volume ls` filtered by the label.
+2. Work through the guide's adversarial procedure: connection attempts from the worker and the host, launcher restart during a run, the slice limits during a run, and a leftover check with `docker ps -a` and `docker volume ls`.
 Report: one pass or fail line per item.
 
-**ma3 — Real verification run (about 90 minutes).**
-1. Build the seed, set `verify_seconds` to 3600 and run `python -m tld.workers.verify_seed check` with the runner.
-2. Record the duration and the peak scratch use of each command.
-Report: the figures, and any command that did not pass.
+**ma3 — Real verification run (about 3 hours, mostly waiting).**
+1. Build the seed and run `python -m tld.workers.verify_seed check` with the runner on a commit that holds the retention setting, with the pinned image.
+2. Record the duration, memory peak and scratch peak of each command.
+Report: the figures, and any command that did not pass. CI and prototype results do not replace this run.
 
-**ma4 — Probe the client's plugin loading (about 30 minutes).**
+**ma4 — Probe the client's plugin loading (about 30 minutes). Mandatory blocker.**
 1. In a throwaway worktree add `.opencode/` with a plugin that writes a marker, run one client turn from the controller and look for the marker.
-Report: loaded or not. The runner does not close this gap; if the plugin loads, no live run starts.
+Report: loaded or not. The runner does not close this gap: until this probe is done and shows "not loaded", no live run starts.
 
 ## Risks and open questions
 
@@ -251,7 +290,10 @@ Report: loaded or not. The runner does not close this gap; if the plugin loads, 
 | The launcher user is in the docker group | taking it over is root on the host | accepted by the owner; keep its code small and its input validated |
 | Processes of the controller can submit jobs | they get a sandbox run, nothing more | by design |
 | The worker and controller share the workspace and Git metadata | the runner does not protect either from the server's tools | stays an open item of the run guide |
-| `ulimit core` does not stop a piped core handler on the host | core files of repository code on the host | ma2 check; report |
+| The host pipes core dumps to a handler | repository code could feed it input | preflight refuses (decision O3) |
+| The shared slice behaves differently than assumed | jobs refused, or the holder is killed for memory | p6b in CI, ma2 on the host; stop and re-plan |
+| A test leaves an unsupported file in a passing run | status 0 becomes a runner failure | the reason names the type; fix the test or report |
+| A runner failure looks like a failed check to `tld` | a wasted attempt or a wrong baseline (3.11) | stderr line; decision O2 |
 
 A worker that finds the named code different from section 2 stops with `status=blocked`.
 
@@ -274,7 +316,7 @@ manual_after:
     why: isolation must be shown on the deployed host
   - id: ma3-real-verification
     title: Run the seeded verification check through the runner and record time and scratch use
-    why: the contract limits must fit the real workload
+    why: the contract limits must fit the real workload with the pinned image
   - id: ma4-plugin-probe
     title: Probe whether the OpenCode client loads plugins from its working directory
     why: the runner cannot confine the client
@@ -282,6 +324,8 @@ verify_after_merge:
   - .venv/bin/python -m pytest -q -k verify_runner
 final_checks:
   - the CI job `verify-runner` is green on the pull request and reports no skipped test (it is the only evidence for isolation, limits and cleanup)
+  - an unsplit run of the whole suite through the runner passed with 512 MiB scratch and is recorded in the deviations file
+  - the security-reviewer reports of the final diff hold no open blocking finding on the transfer boundary or the container lifecycle
   - "`tld plan deviations check --file docs/plans/153/deviations.md --plan docs/plans/153/plan.md --all` exits 0"
   - the changelog has entries under [Unreleased] and no new version heading
   - "`tld ops docs-index check --profile .tld/toolkit.yaml` exits 0"
@@ -302,7 +346,7 @@ phases:
       Read sections 3.1, 3.2 and 3.3 of the plan. Standard library only, no tld import, Python 3.11 syntax.
       1. tests/verify_runner_support.py inserts deploy/verify-runner into sys.path (ROOT from conftest).
       2. wire.py: frame constants named after the table of 3.2, MAX_PAYLOAD, ProtocolError, send, recv, FrameWriter, FrameReader.
-      3. request.py: Refused(Exception), Limits and Request frozen dataclasses, validate(data, config) with every rule of 3.3. Reasons name the rule, never the value.
+      3. request.py: Refused(Exception), Limits and Request frozen dataclasses, validate(data, config) with every rule of 3.3, including equality with `unit` and a test that log_bytes 16777216 is accepted by the example configuration. Reasons name the rule, never the value.
       4. config.py: LauncherConfig, ClientConfig frozen dataclasses, load(path, require_root=True), load_client(path); unknown or missing keys and a group- or world-writable launcher file raise ConfigError.
       5. __init__.py: RUNNER_FAILED = 197.
       6. Tests: round trips; truncated and oversized frames; one accepted request per call shape built from the exact paths of section 2; one refusal per rule of 3.3, including a path holding a comma, a path holding "..", an environment name outside the list, a limit above max, an argv[0] with "=".
@@ -324,11 +368,11 @@ phases:
     brief: |
       Read first: docs/plans/153/plan.md
       Read section 3.4.
-      1. tree.py: TreeError and exactly the signatures of 3.4.
+      1. tree.py: TreeError and exactly the signatures of 3.4; validate is pure and apply takes only its Plan.
       2. Every open below a root descriptor uses O_NOFOLLOW per component; no string path of a tree is ever joined and opened.
       3. holder.py: main() and serve(stage, stdin, stdout, caps) as 3.4 says; tests pass tmp_path as stage.
-      4. Tests: round trip of files, modes, mtime_ns, empty dirs, symlinks, hard links, a FIFO and non-UTF-8 names; delta flags and deletions; a record with data false and a different sha is refused; absolute, ".." and through-a-symlink paths are refused and nothing outside the root changes; a sparse file above the byte cap; a mode 000 directory; exit-code written last (a failing apply leaves none); holder sequence over pipes.
-      5. One parametrized test runs check_inputs after a full pack, holder and apply round trip and expects it to raise for: a deleted input, a symlink to identical bytes, a parent directory swapped for a symlink, a FIFO, a same-size edit with mtime restored, and a hard link sorting before and after the input; one unchanged run passes. A record with data false and only a new mode is applied.
+      4. Tests: round trip of files, all 0o777 modes, mtime_ns, empty dirs, symlinks and non-UTF-8 names. Refused: hard link (also one whose second name lies outside the roots), FIFO, socket, setuid, setgid, sticky, a directory without owner rwx, symlinks in the retire and final shapes. validate refuses, with nothing written: duplicate records including two spellings of the same bytes, duplicate JSON keys, a bool for an integer, an out-of-range mtime_ns, a missing parent, a child under a file or symlink, wrong sha256, short and trailing data, a data-false record that differs from the sent manifest, absolute, "..", "." and NUL paths, each cap. apply: a directory swapped for a symlink during the apply changes nothing outside the root; a directory replaced by a file and the reverse; an apply made to fail at each step leaves no exit-code, including an old one.
+      5. One parametrized test runs check_inputs after a full pack, holder and apply round trip and expects it to raise, or the export to be refused, for: a deleted input, a symlink to identical bytes, a parent directory swapped for a symlink, a FIFO, a mode change, a same-size edit with mtime restored, and a hard link sorting before and after the input; one unchanged run passes.
       Stop with status=blocked when check_inputs in repository.py reads anything a record does not carry.
     acceptance:
       - "Scenario `A changed input is visible` is a test: after apply, tld.workers.repository.check_inputs raises for a changed content, mode and hard-linked input"
@@ -344,7 +388,7 @@ phases:
     brief: |
       Read first: docs/plans/153/plan.md
       Read section 3.7; the class and method names there are the interface p4 uses.
-      1. engine.py: CleanupFailed, Engine, Job exactly as listed, with the flags of 3.7 verbatim. Engine takes run and popen callables so tests record argument lists. A test fails in turn volume create, holder start and command create, and times one call out: everything created is removed or CleanupFailed is raised. When the container kill reports no such container, kill() still ends the attached holder and command processes and does not raise.
+      1. engine.py: CleanupFailed, Engine, Job exactly as listed, with the flags of 3.7 verbatim. Engine takes run and popen callables so tests record argument lists. A test fails in turn volume create, holder create, holder start, command create and command start, and times each out: nothing is started after an unknown create, everything created is removed or CleanupFailed is raised. kill() ends the attached processes even when the daemon reports no such container. command_result raises for a container in state created, a start error, a dead or missing container and a set cancel flag. reconcile removes an unlabelled volume with a job name and fails when the list is not empty afterwards. check_unit refuses a missing slice, a differing value and a holder outside it. run and --rm never occur in any argv.
       2. Tests with a fake docker: the exact argv of volume, holder and command for a fixed request; image variables are passed as bare -e and removed from the child environment; no argument comes from the request except paths, argv, env and limits; close() removes all three and raises CleanupFailed when one fails; reconcile removes every labelled object; caller_container refuses none and two; one preflight problem per bullet of 3.7.
       Stop with status=blocked when a flag of 3.7 is rejected by `docker create --help` of a local Docker 26 or later.
     acceptance:
@@ -363,10 +407,10 @@ phases:
       - run: .venv/bin/python -m pytest -q -k verify_runner_launcher
     brief: |
       Read first: docs/plans/153/plan.md
-      Read sections 3.2 and 3.6.
+      Read sections 3.2, 3.6 and 3.7.
       1. launcher.py: authenticate(sock, config, engine, *, proc=Path("/proc")), Launcher(config, engine, authenticate, listener) with serve_forever and serve_one, main(argv) with --config, --socket, --runtime-dir, --preflight, --reconcile. No configuration switch turns authentication off; tests inject a function.
       2. bin/tld-verify-launcher: `#!/usr/bin/python3 -I`, adds its parent's parent to sys.path, calls main; mode 0755.
-      3. Tests with a fake engine whose Job uses real subprocesses (/bin/sh) over temporary pipes: the success sequence with R before G; the command container is removed before G; relay stops at log_bytes + 1; deadline; end of stream and A during import, run and export each call close(); a closed waiting connection creates nothing; CleanupFailed exits non-zero; reconcile runs before the first accept; authenticate refuses a wrong uid, a wrong cgroup, a substring of the container id, no container and two, and accepts both cgroup forms against a fake proc directory. It also refuses a wrong gid, a peer gone before the last pidfd check and a oneoff container. With two live clients close() of the first job comes before start_job of the second; a client that sends no header, or one byte at a time, and an import that stalls after K are dropped at an injected deadline and the next client is served. A fake Job whose first kill() does nothing: end of stream, A and the deadline before the holder is up, between create and start and just after start each reach close() quickly, start nothing further and serve the next client. While close() blocks the client gets Q but no end of stream; on CleanupFailed it gets F after Q. With the lock held by another process, --reconcile and --preflight exit 1 and make no Docker call.
+      3. Tests with a fake engine whose Job uses real subprocesses (/bin/sh) over temporary pipes: the success sequence with R before G; the command container is removed before G; relay stops at log_bytes + 1; deadline; end of stream and A during import, run and export each call close(); a closed waiting connection creates nothing; CleanupFailed keeps the launcher up and refusing; authenticate refuses a wrong uid, a wrong cgroup, a substring of the container id, no container and two, and accepts both cgroup forms against a fake proc directory. It also refuses a wrong gid, a peer gone before the last pidfd check and a oneoff container. With two live clients close() of the first job comes before start_job of the second; a client that sends no header, or one byte at a time, and an import that stalls after K are dropped at an injected deadline and the next client is served. A fake Job whose first kill() does nothing: end of stream, A and the deadline before the holder is up, between create and start and just after start each reach close() quickly, start nothing further and serve the next client. While close() blocks the client gets Q but no C; on CleanupFailed it gets F instead of C. With the lock held by another process, --reconcile and --preflight exit 1 and make no Docker call. reconcile runs before every job; while it fails the caller gets F cleanup unresolved and no job starts, and the next request succeeds once it works. A failed command removal never sends G. C is sent only after confirmed removal.
       Stop with status=blocked when Engine or Job differ from section 3.7.
     acceptance:
       - "Scenarios `Another process connects`, `The caller disappears` and `The launcher restarts` are tests in tests/core/test_verify_runner_launcher.py"
@@ -387,9 +431,9 @@ phases:
       1. client.py: main(argv, env, config) -> int as 3.5 says, using tree.py for pack and apply.
       2. bin/tld-verify-runner: `#!/usr/bin/env -S python3 -I`, adds its parent's parent to sys.path, loads ../client.json; mode 0755.
       3. Tests with a fake launcher thread that runs holder.serve on a temporary stage and runs argv there with paths rewritten: each shape; exit status passthrough and 197 cases; expect-exit marker readable; worktree refusals (.venv exists, linked tests directory, a change outside .venv, a link leaving .venv, a hard link) each leave the worktree unchanged; SIGTERM sends A and exits 143.
-      4. The worktree test decodes the sent stream: the project paths are the two files and the stand-in Git entries, and canaries in a source file and in the real .git occur nowhere. Linked <run>, <label>, .gitignore and tests/requirements.txt are refused before any connection. Unchanged means a full snapshot (type, mode, bytes, link target), .git included. SIGKILL during a large .venv apply leaves no .venv, the retry succeeds and .venv.partial-verify is gone. A planted .venv.partial-verify (a link to an outside directory with a canary, a directory holding such a link, a file) leaves the outside tree unchanged. A preparation that writes in HOME leaves the caller's HOME unchanged.
+      4. The worktree test decodes the sent stream: the project paths are the two files and the stand-in Git entries, and canaries in a source file and in the real .git occur nowhere. Linked <run>, <label>, .gitignore and tests/requirements.txt are refused before any connection. Unchanged means a full snapshot (type, mode, bytes, link target), .git included. SIGKILL during a large .venv apply leaves no .venv. An existing .venv or .venv.partial-verify of any kind is refused and nothing outside changes; an empty .venv created just before publication survives and the run fails. A link chain that leaves .venv is refused. A refused export returns a non-zero command status unchanged and 197 for status 0, applying nothing in both. A preparation that writes in HOME leaves the caller's HOME unchanged.
       5. tests/core/test_verify_runner_calls.py (no Docker): record every call of a stub runner under the real NativeController.verify_commands with a seed, _prepare_worktree, finish.retire and finish.structural_checks; each passes the client's shape selection and request.validate (three seeded tree calls, one worktree, one retire tree, one final tree).
-      6. A fake launcher sends F, closes after R before Q, sends a complete export then F, and sends a corrupt export: each gives exit 197, one reason line, no exit-code and unchanged trees; so does a missing socket.
+      6. A fake launcher sends F, closes after R before Q, closes after Q before C, sends a complete export then F, and sends a corrupt export: each gives exit 197, one reason line, no exit-code and unchanged trees; so does a missing socket.
       Stop with status=blocked when prepare-env writes outside .venv and HOME.
     acceptance:
       - "Scenarios `A command exits with its own status` and `A preparation writes elsewhere` are tests in tests/core/test_verify_runner_client.py"
@@ -427,13 +471,14 @@ phases:
     brief: |
       Read first: docs/plans/153/plan.md
       Read sections 3.6 and 3.7. Same skip rules as p6 (tests/verify_runner_docker_support.py). Fix only small defects (no interface change) and list each in Deviations; a larger one is status=blocked.
-      1. cpu.max, memory.max, memory.swap.max 0 and pids.max equal the request. Writes split over home, project, /tmp and /dev/shm fail with ENOSPC at or below scratch_bytes and succeed just under it. After each exceeded limit the next call succeeds.
+      1. The test installs the slice with sudo (the CI job has it). cpu.max, memory.max, memory.swap.max 0 and pids.max of the slice equal the unit, holder and command run below it, and a removed or changed slice unit refuses the job. A command that fills scratch and allocates memory is stopped by the shared limit while the holder survives to report. Writes split over home, project, /tmp and /dev/shm fail with ENOSPC at or below scratch_bytes and succeed just under it. After each exceeded limit the next call succeeds.
       2. A sleeping command and a fork loop are gone by the deadline. A setsid child that keeps rewriting a project and a home file cannot change the export.
-      3. Cancel and client kill: first poll until holder, command, volume and the child's marker exist, then kill, then all are gone within a bound.
+      3. A Unix-socket proxy between the CLI and the daemon delays create and start past a cancel, a client kill and a launcher SIGKILL: no container ever runs afterwards and the next reconcile leaves nothing. Cancel and client kill: first poll until holder, command, volume and the child's marker exist, then kill, then all are gone within a bound.
       4. Runner failures (image removed after preflight, failing docker start) exit 197, never 125, with trees unchanged.
       5. Real launcher as a subprocess with the listener on fd 3 and LISTEN_FDS=1, started through a test-only wrapper in tests/ that injects the authenticator and loads the configuration with require_root=False (bin/tld-verify-launcher has no option for either, and a test asserts that): SIGKILL it mid-job, restart, the labelled objects are gone before the next request and an unlabelled container and volume survive.
       6. The client in a container with Compose labels passes the real authenticate; an unlabelled container and a host process with the workload uid are refused.
       7. accept.py through the real runner exits 0 with PASS for every named check.
+      8. Run the whole suite unsplit through client and launcher with the example limits (verify_seconds 7200), and record status, duration, memory peak and scratch peak in Deviations. A failure there is status=blocked, never a changed limit or assertion.
       Stop with status=blocked when a limit cannot be observed inside the container.
     acceptance:
       - "Scenarios `A limit is exceeded`, `The caller disappears` and `Another process connects` each have a real-Docker test in tests/core/test_verify_runner_limits.py"
@@ -442,15 +487,15 @@ phases:
     depends_on: [p4-launcher, p5-client]
     complexity: M
     touches: [deploy/verify-runner/systemd/*, deploy/verify-runner/compose.verify-runner.yml, deploy/verify-runner/config/*, deploy/verify-runner/install.sh, tests/core/test_verify_runner_deploy.py]
-    edit: [deploy/verify-runner/systemd/tld-verify-launcher.socket, deploy/verify-runner/systemd/tld-verify-launcher.service, deploy/verify-runner/systemd/tmpfiles.conf, deploy/verify-runner/compose.verify-runner.yml, deploy/verify-runner/config/launcher.example.json, deploy/verify-runner/config/client.example.json, deploy/verify-runner/install.sh, tests/core/test_verify_runner_deploy.py]
+    edit: [deploy/verify-runner/systemd/tldverify.slice, deploy/verify-runner/systemd/tld-verify-launcher.socket, deploy/verify-runner/systemd/tld-verify-launcher.service, deploy/verify-runner/systemd/tmpfiles.conf, deploy/verify-runner/compose.verify-runner.yml, deploy/verify-runner/config/launcher.example.json, deploy/verify-runner/config/client.example.json, deploy/verify-runner/install.sh, tests/core/test_verify_runner_deploy.py]
     read: [deploy/install.sh, tests/core/test_board_deploy.py, deploy/verify-runner/tld_verify_runner/config.py]
     verify:
       - run: .venv/bin/python -m pytest -q -k verify_runner_deploy
     brief: |
       Read first: docs/plans/153/plan.md
-      Read section 3.8.
+      Read sections 3.7 and 3.8.
       1. Write the unit files, tmpfiles.conf, the override and install.sh (POSIX sh, set -eu) exactly as 3.8 says; the examples hold placeholders and the defaults of 3.3.
-      2. Tests: parse units and override and assert every directive of 3.8; the override names only the service controller and no docker socket appears anywhere; the examples load with config.load after filling placeholders; install.sh --prefix-root twice then uninstall leaves only the two JSON files (stub PATH); installed modes are not group- or world-writable; uninstall with an active unit (stub systemctl) fails and removes nothing, and with inactive units runs --reconcile before removing; accept.py is in the installed client directory when the source exists; a logging systemctl stub sees no enable or start. StartLimitIntervalSec is in [Unit].
+      2. Tests: parse units and override and assert every directive of 3.8; the override names only the service controller and no docker socket appears anywhere; the examples load with config.load after filling placeholders; install.sh --prefix-root twice then uninstall leaves only the two JSON files (stub PATH); the slice unit holds the four limits; installed modes are not group- or world-writable; uninstall with an active unit (stub systemctl) fails and removes nothing, and with inactive units runs --reconcile before removing; accept.py is in the installed client directory when the source exists; a logging systemctl stub sees no enable or start. StartLimitIntervalSec is in [Unit].
       Stop with status=blocked when a directive makes `systemd-analyze verify` report an error.
     acceptance:
       - "`grep -rn 'docker.sock' deploy/verify-runner` prints nothing"
@@ -504,7 +549,7 @@ phases:
       - run: .venv/bin/python -m pytest -q -k verify_runner
     brief: |
       Read first: docs/plans/153/plan.md, docs/guides/opencode-native-run.md
-      1. docs/guides/verify-runner.md (under 400 lines): what it is; install; the two configuration files; native configuration (runner, max_parallel 1, verify_seconds 3600, output_bytes); acceptance script; adversarial procedure (connect from the worker and from the host, restart the launcher mid-run, kill the client, leftover check, core dump check); rollback (stop and disable the socket, remove the override, recreate only the controller, install.sh uninstall, restore the previous native configuration); limitations and deployment blockers (every row of section 6 that stays, the docker group, the plugin-loading probe ma4 as an open blocker).
+      1. docs/guides/verify-runner.md (under 400 lines): what it is; install; the two configuration files; native configuration (runner, max_parallel 1, verify_seconds 3600, output_bytes); acceptance script; adversarial procedure (connect from the worker and from the host, restart the launcher mid-run, kill the client, leftover check, core dump check); rollback (stop and disable the socket, remove the override, recreate only the controller, install.sh uninstall, restore the previous native configuration); what a runner failure does to a run (3.11); limitations and deployment blockers (every risk that stays, the docker group, piped core handlers, and the plugin-loading probe ma4 as a mandatory open blocker); which results come from CI and which only the target can give.
       2. opencode-native-run.md: one sentence in the runner bullet of the deployment checklist linking the new guide.
       3. docs/README.md: one row under Guides for guides/verify-runner.md. CHANGELOG.md under [Unreleased]: Added, the runner; Changed, the test temporary files.
       4. In this order: (1) reconcile openspec/changes/verify-runner/ with the deviations file; (2) `git diff --quiet $(git merge-base HEAD origin/main) origin/main -- openspec/specs` must exit 0, otherwise stop with status=blocked; (3) tld ops spec archive --profile .tld/toolkit.yaml verify-runner; (4) tld ops spec validate --profile .tld/toolkit.yaml exits 0; (5) grep -rn "TBD" openspec/specs prints nothing; (6) commit.
