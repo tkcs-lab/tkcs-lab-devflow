@@ -54,7 +54,9 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p7-deploy
 
-- pending
+- review: Left open for the final fix round: package_dir in launcher.example.json is the client path, but the installer puts the host package under /usr/local/lib, and preflight does not probe package_dir
+- review: Left open from the security review: uninstall runs reconcile as root, ignores an enabled but stopped socket, an upgrade keeps old .py files, an existing tld-verify account is not checked, the service unit could be sandboxed further
+- review: test_cancel_while_the_job_starts failed three cases once under parallel load in the worker run and passed alone
 
 ## p8-acceptance
 
