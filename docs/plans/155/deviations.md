@@ -5,7 +5,9 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p1-parallel
 
-- pending
+- worker: Beyond the brief, the shared-repository check also compares the bytes of state files directly in .git/tld, and tests/workers.py parses with isdecimal(); both follow the findings of the first security review.
+- review: The worker made those changes after its security review and relabelled the report line from adhoc to implement_phase; the orchestrator re-ran the security review on the final head.
+- review: Non-blocking: state files in subdirectories of .git/tld are compared by mode, size and mtime only, not by content, although the code comment reads as covering them.
 
 ## p2-hot-spots
 
