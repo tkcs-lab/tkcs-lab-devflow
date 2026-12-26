@@ -12,6 +12,11 @@ entry of the released version at the top of the GitHub release, above the list o
 ### Changed
 
 - This repository's test run deletes the temporary files of passed tests (`tmp_path_retention_policy = "failed"`), so the suite fits the runner's scratch limit, and the seed-tool tests use the interpreter that runs them.
+- This repository's tests run in parallel (`pytest-xdist`) and in two tiers: `verify.fast` leaves out the tests marked `slow`, `verify.dod` and CI run everything. The full suite takes about 5 minutes on four CPUs instead of about 33. A deployed verification seed must be rebuilt (issue 155).
+
+### Fixed
+
+- The verify runner's acceptance script no longer reports a pass for `cancel` and `detached_child` when it looks before the leftover process shows its command line (issue 155).
 
 ## [2.3.0] - 2026-12-24
 
