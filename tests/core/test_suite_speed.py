@@ -128,3 +128,78 @@ def test_suite_speed_same_names_in_every_process():
     first = collect("1")
     assert first
     assert first == collect("2")
+
+
+def test_suite_speed_over_sorts_the_slowest_first():
+    import budget
+    spent = {"b": 2.0, "a": 2.0, "c": 5.0, "quick": 0.5, "edge": 1.0}
+    assert budget.over(spent, 1.0) == [("c", 5.0), ("a", 2.0), ("b", 2.0)]
+    assert budget.over(spent, 10.0) == []
+
+
+_BUDGET_CONFTEST = """
+import sys
+sys.path.insert(0, {tests!r})
+import budget
+budget.REPORT_SECONDS = 0.2
+budget.FAIL_SECONDS = 0.6
+from budget import pytest_runtest_logreport, pytest_sessionfinish, pytest_terminal_summary  # noqa: F401
+"""
+
+_BUDGET_TESTS = """
+import time
+
+import pytest
+
+
+@pytest.fixture
+def naps():
+    time.sleep(0.4)
+    yield
+    time.sleep(0.4)
+
+
+def test_unmarked_nap(naps):
+    pass
+
+
+@pytest.mark.slow
+def test_marked_nap(naps):
+    pass
+
+
+def test_quick():
+    pass
+"""
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("workers_flag", ["0", "2"])
+def test_suite_speed_budget_fails_only_when_enforced(tmp_path, workers_flag):
+    (tmp_path / "conftest.py").write_text(_BUDGET_CONFTEST.format(tests=str(ROOT / "tests")))
+    (tmp_path / "test_naps.py").write_text(_BUDGET_TESTS)
+    (tmp_path / "pytest.ini").write_text("[pytest]\nmarkers =\n    slow: slow\n")
+
+    def run(**extra):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_XDIST", "TLD_TEST_BUDGET"))}
+        env.update(extra)
+        return subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-n", workers_flag,
+                               "test_naps.py"], cwd=tmp_path, env=env, capture_output=True, text=True)
+
+    loose = run()
+    assert loose.returncode == 0, loose.stdout + loose.stderr
+    assert "test_naps.py::test_unmarked_nap" in loose.stdout.split("without the marker")[-1]
+    assert "test_marked_nap" not in loose.stdout.split("without the marker")[-1]
+    assert "FAILED: over" not in loose.stdout
+    strict = run(TLD_TEST_BUDGET="1")
+    assert strict.returncode == 1, strict.stdout + strict.stderr
+    assert "FAILED: over 0.6 s" in strict.stdout
+
+
+def test_suite_speed_budget_is_registered():
+    import budget
+    import conftest
+    for name in ("pytest_runtest_logreport", "pytest_sessionfinish", "pytest_terminal_summary"):
+        assert getattr(conftest, name) is getattr(budget, name)
+    assert budget.REPORT_SECONDS == 1.0
+    assert budget.FAIL_SECONDS == 10.0

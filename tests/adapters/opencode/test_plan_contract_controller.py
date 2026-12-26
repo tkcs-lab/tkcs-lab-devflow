@@ -24,6 +24,8 @@ from tld.plan import manifest
 from tld.workers.local import Controller
 from tld.workers.repository import Blocked
 
+pytestmark = pytest.mark.slow
+
 SCOPES = {"example": {"edit": ["hello.txt"], "read": []},
           "parallel": {"edit": ["independent.txt"], "read": []},
           "retire": {"edit": ["guide.md"], "read": ["hello.txt", "independent.txt"]}}

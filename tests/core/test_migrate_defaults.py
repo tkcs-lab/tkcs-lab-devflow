@@ -418,6 +418,7 @@ def test_rename_refuses_protected_paths(tmp_path):
     assert r.returncode == 1 and "protected path" in r.stdout
 
 
+@pytest.mark.slow
 def test_rename_refuses_agent_files(tmp_path):
     cases = {
         ".claude/commands/rel.md": "---\nallowed-tools: Bash(python3 scripts/rel.py CHANGES.md)\n---\nrun CHANGES.md\n",

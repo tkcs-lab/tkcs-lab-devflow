@@ -301,6 +301,7 @@ def test_logout_survives_a_restart_and_login_works_after_it(tmp_path):
         assert call(srv, "GET", "/api/records", cookie=fresh)[0] == 200
 
 
+@pytest.mark.slow
 def test_a_silent_or_trickling_client_is_dropped(tmp_path, monkeypatch):
     import socket
     import time

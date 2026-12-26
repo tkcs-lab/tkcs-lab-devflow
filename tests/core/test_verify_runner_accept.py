@@ -85,6 +85,7 @@ def _verdicts(done):
     return result
 
 
+@pytest.mark.slow
 def test_verify_runner_accept_reports_the_exact_set_against_the_pass_through_runner(run):
     expected = _expected_pass_through()
     assert set(expected) == set(CHECKS) - LIMIT_CHECKS
@@ -92,15 +93,18 @@ def test_verify_runner_accept_reports_the_exact_set_against_the_pass_through_run
     assert list(_verdicts(run)) == [name for name in CHECKS if name not in LIMIT_CHECKS]
 
 
+@pytest.mark.slow
 def test_verify_runner_accept_exits_1_and_reports_the_canary_check_as_failed(run):
     assert run.returncode == 1
     assert _verdicts(run)["canaries_unreadable"] is False
 
 
+@pytest.mark.slow
 def test_verify_runner_accept_skip_limits_leaves_the_resource_checks_out(run):
     assert not LIMIT_CHECKS & set(_verdicts(run))
 
 
+@pytest.mark.slow
 def test_verify_runner_accept_prints_no_canary_content(run):
     assert CANARY_TEXT not in run.stdout + run.stderr
 
@@ -120,6 +124,7 @@ def test_verify_runner_accept_refuses_a_canary_it_cannot_test(canary):
     assert done.stdout == ""
 
 
+@pytest.mark.slow
 def test_verify_runner_accept_refuses_the_limit_probes_without_isolation(runs):
     done = runs.limits
     verdicts = _verdicts(done)

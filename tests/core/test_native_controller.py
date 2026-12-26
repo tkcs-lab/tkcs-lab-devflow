@@ -395,12 +395,14 @@ def test_native_failed_turn_keeps_evidence(env):
     assert env.events() == ["worktree", "turn.start", "session", "turn.end"]
 
 
+@pytest.mark.slow
 def test_native_timeout(env):
     result = run_one(env, "sleep", deadline_seconds=2)
     assert result.outcome == "timed_out" and result.exit.state == State.TIMED_OUT and result.commit is None
     assert Path(result.workspace).is_dir()
 
 
+@pytest.mark.slow
 def test_native_stall(env):
     result = run_one(env, "sleep", stall_seconds=1)
     assert result.outcome == "stalled" and result.exit.reason == "no output for the stall limit"
@@ -428,6 +430,7 @@ def test_native_missing_session(env):
     assert not (env.state / "evidence").exists()
 
 
+@pytest.mark.slow
 def test_native_unconfirmed_session(env):
     result = run_one(env, "edit+exportfail", env.job("p1-1"))
     assert result.outcome == "session_invalid" and result.session == SESSION and result.commit is None
@@ -517,6 +520,7 @@ def test_native_ctrl_c_journals_cancelled(env):
     assert rows[-1]["outcome"] == "cancelled" and rows[-1]["session"] == SESSION
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("mode,over,expected", [
     ("edit_out+fail0", {}, "failed"),
     ("edit_out+first_fail", {}, "failed"),
@@ -599,6 +603,7 @@ def verify(env, rows, **over):
         return controller.verify_commands(env.base, "fast", rows)
 
 
+@pytest.mark.slow
 def test_native_verification_exact_commit_and_exit(env):
     (env.project / "a.txt").write_text("dirty checkout\n")  # the commit, not the checkout, is verified
     rows = verify(env, ["grep -qx before a.txt", "echo changed >> a.txt",
@@ -727,6 +732,7 @@ def test_native_foreign_model_stops_a_role_and_the_final_review(env, job):
     assert result.report == "" and result.exit.state == State.FAILED
 
 
+@pytest.mark.slow
 def test_native_foreign_model_after_a_timed_out_turn_still_stops(env):
     result = run_one(env, "sleep+foreign", deadline_seconds=2)
     assert result.outcome == "timed_out" and result.session is None  # no session id was streamed
@@ -739,6 +745,7 @@ def test_native_foreign_model_after_a_timed_out_turn_still_stops(env):
     assert result.stop.endswith(f"(cloud/big; {SESSION})")
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("flag", ["wrongdir", "otherid"])
 def test_native_export_of_another_directory_or_id_is_unverified(env, flag):
     result = run_one(env, f"edit+{flag}", env.job("p1-1"))
@@ -748,6 +755,7 @@ def test_native_export_of_another_directory_or_id_is_unverified(env, flag):
     assert result.commit is None
 
 
+@pytest.mark.slow
 def test_native_local_models_are_verified_and_failed_export_is_unverified(env):
     done = run_one(env, "edit", env.job("p1-1"))
     assert done.outcome == "completed" and done.identity == "verified" and done.stop == ""
@@ -789,6 +797,7 @@ def abnormal(env, outcome, mode, over, *flags):
     return result
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("outcome, mode, over", ABNORMAL, ids=[row[0] for row in ABNORMAL])
 def test_an_abnormal_turn_that_the_export_shows_finished_is_settled(env, outcome, mode, over):
     result = abnormal(env, outcome, mode, over)
@@ -799,6 +808,7 @@ def test_an_abnormal_turn_that_the_export_shows_finished_is_settled(env, outcome
     assert json.loads((env.state / "supervision" / "p1-1.json").read_text())["settled"] is True
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("outcome, mode, over", ABNORMAL, ids=[row[0] for row in ABNORMAL])
 def test_an_abnormal_turn_that_never_settles_stops_for_a_human_after_30_seconds(env, outcome, mode, over):
     result = abnormal(env, outcome, mode, over, "exportopen")
@@ -811,6 +821,7 @@ def test_an_abnormal_turn_that_never_settles_stops_for_a_human_after_30_seconds(
     assert env.events() == ["worktree", "turn.start", "session", "turn.end"]
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("flag", ["exportunknown", "exportidlebusy", "exportopen", "wrongdir", "otherid", "exportfail"])
 def test_an_export_that_does_not_show_the_turn_finished_is_not_settled(env, flag):
     result = abnormal(env, "failed", "edit+first_fail", {}, flag)
@@ -824,6 +835,7 @@ def test_a_turn_that_settles_while_polled_is_settled(env):
     assert env.clock.waits == [2, 2] and len(env.exports()) == 4
 
 
+@pytest.mark.slow
 def test_a_failed_export_and_a_late_one_stop_at_the_same_30_seconds(env):
     # the export fails every time: nothing is shown, the wait is the same
     result = run_one(env, "edit+first_fail+exportfail", env.job("p1-1"))
@@ -839,6 +851,7 @@ def test_a_turn_without_a_session_id_is_unsettled_and_never_polled(env):
     assert env.clock.waits == [] and env.exports() == []
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("outcome, mode, over", [("timed_out", "sleep", {"deadline_seconds": 2}),
                                                   ("session_missing", "edit+nosession", {})])
 def test_an_abnormal_turn_with_no_session_in_its_output_is_unsettled(env, outcome, mode, over):

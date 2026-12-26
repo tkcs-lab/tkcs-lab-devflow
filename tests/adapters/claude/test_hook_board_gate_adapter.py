@@ -169,6 +169,7 @@ def not_blocked(repo):
     assert (r.returncode, r.stderr) == (0, ""), r
 
 
+@pytest.mark.slow
 def test_ask_without_timer_blocks_until_a_timer_is_armed(repo):
     run_script("board-gate", prompt(repo, "/tld:make-plan x"))
     run_script("board-gate", post(ASK, repo, mcp('{"id":"a-1f"}'), file="f.json"))
@@ -179,6 +180,7 @@ def test_ask_without_timer_blocks_until_a_timer_is_armed(repo):
     assert "armed no timer" not in r.stderr
 
 
+@pytest.mark.slow
 def test_push_then_stop_blocks_until_a_board_set(repo):
     run_script("board-gate", prompt(repo, "/tld:make-plan x"))
     run_script("board-gate", post(MCP_SET, repo, mcp('{"id":"p","version":1}'), id="p"))
@@ -190,6 +192,7 @@ def test_push_then_stop_blocks_until_a_board_set(repo):
     not_blocked(repo)
 
 
+@pytest.mark.slow
 def test_failed_board_set_changes_neither_rule(repo):
     run_script("board-gate", prompt(repo, "/tld:make-plan x"))
     run_script("board-gate", post(MCP_SET, repo, {**mcp("boom"), "isError": True}, id="p"))
@@ -200,6 +203,7 @@ def test_failed_board_set_changes_neither_rule(repo):
     blocked(repo, "changed things")  # the failed write did not clear the dirty rule
 
 
+@pytest.mark.slow
 def test_failed_ask_is_not_counted_and_failed_timer_does_not_arm(repo):
     run_script("board-gate", prompt(repo, "/tld:make-plan x"))
     run_script("board-gate", post(ASK, repo, {**mcp('{"id":"a-1f"}'), "isError": True}, file="f.json"))
