@@ -5,6 +5,16 @@ entry of the released version at the top of the GitHub release, above the list o
 
 ## [Unreleased]
 
+### Changed
+
+- This repository's tests run in parallel (`pytest-xdist`) and in two tiers: `verify.fast` leaves out the tests marked `slow`, `verify.dod` and CI run everything. The full suite takes about 5 minutes on four CPUs instead of about 33. A deployed verification seed must be rebuilt (issue 155).
+
+### Fixed
+
+- The verify runner's acceptance script no longer reports a pass for `cancel` and `detached_child` when it looks before the leftover process shows its command line (issue 155).
+
+## [2.4.0] - 2026-12-26
+
 ### Added
 
 - A deployable sandbox runner for native verification (issue 153), `deploy/verify-runner/`: a client for the controller container, a socket-activated host launcher that accepts only the configured controller container and runs each `worker-verify` call in a throwaway Docker container (no network, no capability, read-only root, one systemd slice for CPU, memory and processes, a size-limited volume for scratch), an installer, a Compose override, an acceptance script and the guide `docs/guides/verify-runner.md` with its adversarial procedure, rollback and deployment blockers. Nothing is installed or started by the repository.
@@ -12,11 +22,6 @@ entry of the released version at the top of the GitHub release, above the list o
 ### Changed
 
 - This repository's test run deletes the temporary files of passed tests (`tmp_path_retention_policy = "failed"`), so the suite fits the runner's scratch limit, and the seed-tool tests use the interpreter that runs them.
-- This repository's tests run in parallel (`pytest-xdist`) and in two tiers: `verify.fast` leaves out the tests marked `slow`, `verify.dod` and CI run everything. The full suite takes about 5 minutes on four CPUs instead of about 33. A deployed verification seed must be rebuilt (issue 155).
-
-### Fixed
-
-- The verify runner's acceptance script no longer reports a pass for `cancel` and `detached_child` when it looks before the leftover process shows its command line (issue 155).
 
 ## [2.3.0] - 2026-12-24
 
