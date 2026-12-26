@@ -97,3 +97,6 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 - review: The Fixes-Finding lines of the fix round commits are outside the git trailer block
 - review: The fix worker did not repeat its security review after fixing its blocking finding, so the orchestrator ran it on the fix round diff: no blocking finding, 8 non-blocking ones listed in the pull request and not fixed
 - final: fix round: 29 fixed, 7 declined
+- final: First suite run on the pull request: both full runs through the runner passed, but tld ops spec validate failed because the CI stand-in image had node without npm; npm is now copied into that image and the guide lists it
+- final: The suite workflow stopped at a failed check before reporting its figures; the shell now records the status and goes on to the report
+- final: A pre-existing race in test_connections_beyond_the_cap_get_503 failed test (3.11); the test now judges the retried request itself

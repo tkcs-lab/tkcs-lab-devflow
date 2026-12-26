@@ -351,10 +351,12 @@ def test_connections_beyond_the_cap_get_503(tmp_path):
             h.close()
         import time
         for _ in range(50):  # the slots come back once the held connections close
-            if call(srv, "GET", "/healthz")[0] == 200:
+            # a slot is released only after its response was read, so judge the retried request itself
+            status = call(srv, "GET", "/healthz")[0]
+            if status == 200:
                 break
             time.sleep(0.05)
-        assert call(srv, "GET", "/healthz")[0] == 200
+        assert status == 200
 
 
 def test_without_a_passphrase_the_owner_ui_is_off(tmp_path):

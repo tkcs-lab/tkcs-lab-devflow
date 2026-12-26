@@ -179,9 +179,9 @@ jobs:
           python3 "$RUNNER_TEMP/sampler.py" "$RUNNER_TEMP/scratch-peak.txt" &
           sampler=$!
           started=$SECONDS
+          status=0
           PYTHONPATH="$PWD/src" python3 "$RUNNER_TEMP/driver.py" check --native-config "$RUNNER_TEMP/native.json" \
-            --project "$RUNNER_TEMP/project" --commit "$PROJECT_COMMIT"
-          status=$?
+            --project "$RUNNER_TEMP/project" --commit "$PROJECT_COMMIT" || status=$?  # the shell runs with -e: a failed check must still be reported
           duration=$((SECONDS - started))
           kill "$sampler" 2>/dev/null || true
           echo "SUITE_STATUS=$status" >> "$GITHUB_ENV"
