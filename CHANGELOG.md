@@ -7,7 +7,7 @@ entry of the released version at the top of the GitHub release, above the list o
 
 ### Changed
 
-- This repository's tests run in parallel (`pytest-xdist`) and in two tiers: `verify.fast` leaves out the tests marked `slow`, `verify.dod` and CI run everything. The full suite takes about 5 minutes on four CPUs instead of about 33. A deployed verification seed must be rebuilt (issue 155).
+- This repository's tests run in parallel (`pytest-xdist`) and in two tiers: `verify.fast` leaves out the tests marked `slow`, `verify.dod` and CI run everything. The full suite takes about 5 minutes on four CPUs instead of about 33. A deployed verification seed must be rebuilt (issue 155): it has to hold `pytest-xdist` and `execnet` (`tools/verify-seed/build`), and `verify_seed_sha256` is set to the new digest.
 
 ### Fixed
 
