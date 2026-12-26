@@ -26,7 +26,6 @@ from typing import Any, BinaryIO, Mapping, Sequence
 
 from . import RUNNER_FAILED, tree, wire
 from .config import PATH_CHARS, ClientConfig
-from .holder import reason_line
 from .request import LIMIT_KEYS
 
 PREFIX = "tld-verify-runner: "
@@ -280,8 +279,62 @@ def _renameat2(old_fd: int, old: str, new_fd: int, new: str) -> None:
         raise OSError(number, os.strerror(number))
 
 
+def _same(first: os.stat_result, second: os.stat_result) -> bool:
+    return (first.st_dev, first.st_ino) == (second.st_dev, second.st_ino)
+
+
+def _created(project_fd: int, partial_fd: int) -> os.stat_result:
+    """The identity of the directory just made by the exclusive `mkdir`, or a runner failure. The opened directory
+    must be a directory of this user with no permission beyond the owner's, empty, and the one the name leads to.
+    A process of the same user can still swap the name in the moment between `mkdir` and `open` (and change the
+    content later): these checks refuse a swap they can see, they cannot exclude one of an equal."""
+    opened = os.fstat(partial_fd)
+    try:
+        named = os.stat(PARTIAL, dir_fd=project_fd, follow_symlinks=False)
+    except OSError as error:
+        _fail(f"worktree: {PARTIAL} was replaced ({errno.errorcode.get(error.errno, error.errno)})")
+    if not _same(opened, named):
+        _fail(f"worktree: {PARTIAL} was replaced")
+    if (not stat.S_ISDIR(opened.st_mode) or opened.st_uid != os.geteuid() or stat.S_IMODE(opened.st_mode) & ~0o700
+            or os.listdir(partial_fd)):
+        _fail(f"worktree: {PARTIAL} is not the directory this run created")
+    return opened
+
+
+def _leads_to(project_fd: int, name: str, identity: os.stat_result) -> bool:
+    try:
+        return _same(os.stat(name, dir_fd=project_fd, follow_symlinks=False), identity)
+    except OSError:
+        return False
+
+
+def _discard_partial(project_fd: int, partial_fd: int, identity: os.stat_result | None) -> None:
+    """Best effort after a failed publication: empty the directory this run created and verified (`identity`), by
+    its descriptor, and remove the name only while it still leads to that same directory. A directory that was not
+    verified as ours (`identity` None, or a descriptor that now names another directory) is never touched. A
+    leftover would block every later preparation; no failure here may hide the first one."""
+    if identity is None:
+        return
+    try:
+        if not _same(os.fstat(partial_fd), identity):
+            return
+        os.fchmod(partial_fd, 0o700)
+        for child in os.listdir(partial_fd):
+            if stat.S_ISDIR(os.stat(child, dir_fd=partial_fd, follow_symlinks=False).st_mode):
+                tree._rmtree(partial_fd, child)
+            else:
+                os.unlink(child, dir_fd=partial_fd)
+        if _leads_to(project_fd, PARTIAL, identity):
+            os.rmdir(PARTIAL, dir_fd=project_fd)
+    except Exception:  # noqa: BLE001 - OSError, tree.TreeError, RecursionError or anything else: best effort
+        pass
+
+
 def publish_venv(project_fd: int, plan: tree.Plan, spool: BinaryIO) -> None:
-    """Write the `.venv` of a result into a new `.venv.partial-verify` and publish it without replacing anything."""
+    """Write the `.venv` of a result into a new `.venv.partial-verify` and publish it without replacing anything.
+
+    The directory is checked to be the one this run created after `open`, again right before `renameat2`, and the
+    published `.venv` afterwards; any difference is a runner failure."""
     inner, root = venv_plan(plan)
     if root is None:
         return
@@ -293,14 +346,25 @@ def publish_venv(project_fd: int, plan: tree.Plan, spool: BinaryIO) -> None:
         partial_fd = os.open(PARTIAL, _DIR_FLAGS, dir_fd=project_fd)
     except OSError as error:
         _fail(f"worktree: {PARTIAL} was replaced ({errno.errorcode.get(error.errno, error.errno)})")
+    identity = None
     try:
-        tree.apply(inner, spool, {"project": partial_fd}, last=NO_MARKER)
-        os.fchmod(partial_fd, root.mode)
-        os.utime(partial_fd, ns=(root.mtime_ns, root.mtime_ns))
         try:
-            _renameat2(project_fd, PARTIAL, project_fd, VENV)
-        except OSError as error:
-            _fail(f"worktree: {VENV} cannot be published ({errno.errorcode.get(error.errno, error.errno)})")
+            identity = _created(project_fd, partial_fd)
+            tree.apply(inner, spool, {"project": partial_fd}, last=NO_MARKER)
+            os.fchmod(partial_fd, root.mode)
+            os.utime(partial_fd, ns=(root.mtime_ns, root.mtime_ns))
+            if not _leads_to(project_fd, PARTIAL, identity):
+                _fail(f"worktree: {PARTIAL} was replaced before publication")
+            try:
+                _renameat2(project_fd, PARTIAL, project_fd, VENV)
+            except OSError as error:
+                _fail(f"worktree: {VENV} cannot be published ({errno.errorcode.get(error.errno, error.errno)})")
+        except BaseException:
+            _discard_partial(project_fd, partial_fd, identity)
+            raise
+        if not _leads_to(project_fd, VENV, identity):
+            # The name now holds another directory: it is not ours to remove, and ours is not at a known name.
+            _fail(f"worktree: the published {VENV} is not the directory this run wrote")
     finally:
         os.close(partial_fd)
 
@@ -403,7 +467,7 @@ def _write(stream: BinaryIO, data: bytes) -> None:
 
 
 def say(reason: str) -> None:
-    line = (b"\n" if _open_line[0] else b"") + PREFIX.encode() + reason_line(reason) + b"\n"
+    line = (b"\n" if _open_line[0] else b"") + PREFIX.encode() + wire.one_line(reason).encode("ascii") + b"\n"
     _open_line[0] = False
     try:
         sys.stderr.buffer.write(line)
@@ -413,7 +477,7 @@ def say(reason: str) -> None:
 
 
 def _relayed(payload: bytes) -> str:
-    return reason_line(payload.decode("utf-8", "replace")).decode("ascii")
+    return wire.one_line(payload)
 
 
 # --- free space ---

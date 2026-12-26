@@ -2,7 +2,7 @@
   "image": "sha256:abababababababababababababababababababababababababababababababab",
   "workload_uid": 1000,
   "workload_gid": 1000,
-  "compose_project": "devflow",
+  "compose_project": "example",
   "compose_service": "controller",
   "worktree_root": "/srv/worktrees",
   "scratch_root": "/tmp",
@@ -26,5 +26,5 @@
   ],
   "python": "/usr/bin/python3",
   "docker": "/usr/bin/docker",
-  "package_dir": "/opt/tld-verify-runner"
+  "package_dir": "/usr/local/lib/tld-verify-runner"
 }

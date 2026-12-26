@@ -15,6 +15,7 @@ on:
   pull_request:
     paths:
       - "deploy/verify-runner/**"
+      - "tests/fixtures/verify-runner/**"
       - ".github/workflows/verify-runner-suite.yml"
   workflow_dispatch:
 
@@ -96,7 +97,13 @@ jobs:
           launcher.update(image=image, workload_uid=os.getuid(), workload_gid=os.getgid(),
                           worktree_root=str(tmp / "worktrees"), scratch_root="/tmp", ro_mounts=[],
                           python="/usr/local/bin/python", docker=shutil.which("docker"),
-                          package_dir=str(repo / "deploy/verify-runner"))
+                          package_dir=str(tmp / "package"))
+          # the package directory as the installer lays it out: the preflight refuses any other item in it
+          (tmp / "package" / "bin").mkdir(parents=True)
+          shutil.copy(repo / "deploy/verify-runner/bin/tld-verify-launcher", tmp / "package/bin/tld-verify-launcher")
+          (tmp / "package" / "tld_verify_runner").mkdir()
+          for module in (repo / "deploy/verify-runner/tld_verify_runner").glob("*.py"):
+              shutil.copy(module, tmp / "package/tld_verify_runner" / module.name)
           (tmp / "launcher.json").write_text(json.dumps(launcher, indent=2))
           client = tmp / "client"
           (client / "bin").mkdir(parents=True)
@@ -168,9 +175,10 @@ jobs:
               for name in names:
                   mount = subprocess.run(["docker", "volume", "inspect", "--format", "{{.Mountpoint}}", name],
                                          capture_output=True, text=True).stdout.strip()
-                  used = subprocess.run(["sudo", "df", "--output=used", "-B1", mount], capture_output=True,
+                  used = subprocess.run(["sudo", "df", "--output=fstype,used", "-B1", mount], capture_output=True,
                                         text=True).stdout.split()
-                  if used[-1:] and used[-1].isdigit():
+                  # before the tmpfs is mounted, df answers for the host's filesystem: that is not scratch use
+                  if used[-2:-1] == ["tmpfs"] and used[-1].isdigit():
                       peak = max(peak, int(used[-1]))
               with open(sys.argv[1], "w") as out:
                   out.write(str(peak))
@@ -178,9 +186,9 @@ jobs:
           python3 "$RUNNER_TEMP/sampler.py" "$RUNNER_TEMP/scratch-peak.txt" &
           sampler=$!
           started=$SECONDS
+          status=0
           PYTHONPATH="$PWD/src" python3 "$RUNNER_TEMP/driver.py" check --native-config "$RUNNER_TEMP/native.json" \
-            --project "$RUNNER_TEMP/project" --commit "$PROJECT_COMMIT"
-          status=$?
+            --project "$RUNNER_TEMP/project" --commit "$PROJECT_COMMIT" || status=$?  # the shell runs with -e: a failed check must still be reported
           duration=$((SECONDS - started))
           kill "$sampler" 2>/dev/null || true
           echo "SUITE_STATUS=$status" >> "$GITHUB_ENV"

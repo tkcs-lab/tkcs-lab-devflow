@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import struct
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 MAX_PAYLOAD = 1 << 20
+MIB = 1024**2
+REASON_BYTES = 200
 
 HEADER = b"H"
 READY = b"K"
@@ -29,6 +31,28 @@ _PREFIX = struct.Struct(">cI")
 
 class ProtocolError(Exception):
     """A malformed, truncated or oversized frame, or an unexpected frame type."""
+
+
+class DuplicateKey(ValueError):
+    """A JSON object with the same key twice."""
+
+
+def no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """`object_pairs_hook` that refuses a repeated key."""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise DuplicateKey("duplicate key")
+        result[key] = value
+    return result
+
+
+def one_line(text: str | bytes, limit: int = REASON_BYTES) -> str:
+    """One printable ASCII line of at most `limit` bytes; anything else becomes a space."""
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", "replace")
+    cleaned = " ".join("".join(char if " " <= char <= "~" else " " for char in text).split())
+    return cleaned[:limit]
 
 
 def send(stream: BinaryIO, type: bytes, payload: bytes = b"") -> None:

@@ -208,6 +208,7 @@ class FakeEngine:
         self.close_hook = None
         self.jobs = []
         self.problems = []
+        self.core = None
 
     def record(self, what):
         self.events.append(what)
@@ -215,6 +216,12 @@ class FakeEngine:
     def preflight(self):
         self.record("preflight")
         return list(self.problems)
+
+    def core_problem(self):
+        self.record("core_problem")
+        if isinstance(self.core, BaseException):
+            raise self.core
+        return self.core
 
     def reconcile(self):
         self.record("reconcile")
@@ -786,6 +793,23 @@ def test_reconcile_runs_before_every_job_and_while_it_fails_nothing_starts(rig):
         < rig.events.index("start_job")
 
 
+@pytest.mark.parametrize("problem", ["core dumps are piped to a handler", "the core dump setting cannot be read",
+                                     OSError("unreadable")], ids=["piped", "unreadable", "exception"])
+def test_the_core_dump_setting_is_checked_again_before_every_job_and_fails_closed(rig, problem):
+    assert types(rig.run())[-1] == wire.CLEANED          # acceptable at the first job
+    rig.engine.core = problem                            # a crash handler service set the value back meanwhile
+    started = rig.events.count("start_job")
+    frames = rig.run()
+    assert frames == [(wire.FAILURE, b"runner: the core dump setting is not acceptable")]
+    assert rig.events.count("start_job") == started and rig.events[-2:] == ["core_problem", "send:F"]
+    assert any("core dump check refused" in line for line in rig.logs)
+    rig.engine.core = None
+    assert types(rig.run())[-1] == wire.CLEANED
+    assert [line.split("outcome=")[1].split()[0] for line in rig.logs if "outcome=" in line] == ["done", "refused",
+                                                                                                "done"]
+    assert rig.events.index("core_problem") < rig.events.index("reconcile") < rig.events.index("start_job")
+
+
 def test_cleanup_cannot_be_confirmed_and_the_launcher_stays_up_refusing(rig):
     rig.engine.close_fails = True
     rig.engine.leftover_failures = 1
@@ -915,7 +939,7 @@ class Docker:
         raise AssertionError(f"unexpected docker call {args[0]}")
 
 
-def controller(cid=CID, oneoff="False", project="devflow", service="controller"):
+def controller(cid=CID, oneoff="False", project="example", service="controller"):
     return {"id": cid, "labels": {"com.docker.compose.project": project, "com.docker.compose.service": service,
                                   "com.docker.compose.oneoff": oneoff}}
 
@@ -1110,6 +1134,59 @@ def test_config_requires_root_ownership_by_default(tmp_path, config_file, capsys
                                 engine_factory=lambda config: pytest.fail("no engine without a configuration"))
     assert code == 1
     assert "not owned by root" in capsys.readouterr().err
+
+
+def test_the_file_owner_rule_still_applies_when_the_parents_are_fine(tmp_path, monkeypatch):
+    path = support.write_config(tmp_path / "launcher.json", support.launcher_config())
+    if os.getuid() == 0:
+        os.chown(path, 1, 1)
+    monkeypatch.setattr(config_module, "_parents_problem", lambda path, owners: None)
+    with pytest.raises(config_module.ConfigError, match="the configuration file is not owned by root"):
+        config_module.load(path)
+
+
+def _config_below(directory):
+    directory.mkdir(parents=True, exist_ok=True)
+    return support.write_config(directory / "launcher.json", support.launcher_config())
+
+
+def test_a_config_below_a_symlinked_directory_is_refused(tmp_path):
+    path = _config_below(tmp_path / "real" / "etc")
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    with pytest.raises(config_module.ConfigError, match="a link or not a directory"):
+        config_module.load(tmp_path / "link" / "etc" / "launcher.json", require_root=False)
+    assert config_module.load(path, require_root=False).slice == "tldverify.slice"
+
+
+@pytest.mark.parametrize("mode", [0o775, 0o757, 0o777])
+def test_a_config_below_a_directory_that_others_can_write_is_refused(tmp_path, mode):
+    path = _config_below(tmp_path / "etc")
+    (tmp_path / "etc").chmod(mode)
+    with pytest.raises(config_module.ConfigError, match="group- or world-writable"):
+        config_module.load(path, require_root=False)
+
+
+def test_a_sticky_parent_that_others_can_write_is_accepted(tmp_path):
+    (tmp_path / "shared").mkdir()
+    (tmp_path / "shared").chmod(0o1777)
+    path = _config_below(tmp_path / "shared" / "etc")
+    assert config_module.load(path, require_root=False).slice == "tldverify.slice"
+
+
+def test_a_config_below_a_directory_of_another_user_is_refused(tmp_path, monkeypatch):
+    path = _config_below(tmp_path / "etc")
+    target, real = str(tmp_path / "etc"), os.lstat
+
+    def lstat(name, *args, **kwargs):
+        info = real(name, *args, **kwargs)
+        if str(name) == target:
+            fields = list(info)
+            fields[4] = 4242
+            return os.stat_result(fields)
+        return info
+    monkeypatch.setattr(config_module.os, "lstat", lstat)
+    with pytest.raises(config_module.ConfigError, match="parent directory of the configuration file is not owned"):
+        config_module.load(path, require_root=False)
 
 
 def test_main_serves_on_a_socket_file_after_reconcile(tmp_path, config_file):

@@ -15,14 +15,12 @@ from . import wire
 from .tree import Caps, TreeError, delta, unpack
 
 STAGE = Path("/stage")
-REASON_BYTES = 200
 _STAGE_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
 def reason_line(text: str) -> bytes:
-    """One printable ASCII line of at most 200 bytes."""
-    line = "".join(char if " " <= char <= "~" else "?" for char in text)
-    return line[:REASON_BYTES].encode("ascii")
+    """One printable ASCII line of at most 200 bytes, as bytes for a frame."""
+    return wire.one_line(text).encode("ascii")
 
 
 class _Counting:

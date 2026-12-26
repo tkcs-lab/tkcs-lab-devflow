@@ -930,7 +930,7 @@ def test_holder_refusal_reason_is_one_printable_line_of_at_most_200_bytes(tmp_pa
 
 
 def test_reason_line_cuts_and_replaces():
-    assert holder.reason_line("a\nb\x00c\u00e9" + "z" * 300) == (b"a?b?c?" + b"z" * 194)
+    assert holder.reason_line("a\nb\x00c\u00e9" + "z" * 300) == b"a b c zzz" + b"z" * 191
 
 
 @pytest.mark.parametrize("args", [[], ["abc"], ["0"], ["012"], ["\u00b2"], ["1", "2"], ["-5"]])

@@ -14,6 +14,6 @@
 1 tests/core/test_native_boundary.py: unprivileged user namespaces are not available here
 8 tests/core/test_reflektor_real.py: needs network and node: set TLD_REFLEKTOR_REAL=1
 54 tests/core/test_release_workflow.py: jq is not installed
-1 tests/core/test_verify_runner_deploy.py: systemd-analyze is not installed
+2 tests/core/test_verify_runner_deploy.py: systemd-analyze is not installed
 20 tests/core/test_verify_runner_docker.py: VERIFY_RUNNER_IMAGE is not set
 21 tests/core/test_verify_runner_limits.py: VERIFY_RUNNER_IMAGE is not set

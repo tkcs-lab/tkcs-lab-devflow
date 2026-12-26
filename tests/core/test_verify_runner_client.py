@@ -971,6 +971,7 @@ def test_publication_races(world, launch, capfdbinary, monkeypatch):
         assert called == [(client.PARTIAL, client.VENV)], number
         assert status == RUNNER_FAILED and len(reasons(out)) == 1 and not (project / ".venv").exists(), number
         assert not any(client.VENV in (src, dst) or client.PARTIAL in (src, dst) for src, dst in renames), number
+        assert not os.path.lexists(project / client.PARTIAL), number   # a failed publication leaves no partial
 
     # 3. an empty .venv created just before publication survives and the run fails
     subprocess.run(["rm", "-rf", str(world.worktrees / "run1"), str(world.scratch / "tld-worktree-seed-k3j4")], check=True)
@@ -987,6 +988,151 @@ def test_publication_races(world, launch, capfdbinary, monkeypatch):
     monkeypatch.undo()
     assert fired3 == [1] and status == RUNNER_FAILED and len(reasons(out)) == 1
     assert (project / ".venv").is_dir() and os.listdir(project / ".venv") == []
+    assert not os.path.lexists(project / client.PARTIAL)
+
+
+def _impostor(path, mode=0o700, content=True):
+    """Put another directory at `path` (made by the same user, as the worker could)."""
+    path.mkdir(mode)
+    path.chmod(mode)
+    if content:
+        write(path / "planted", "impostor")
+
+
+def _replace_after_mkdir(project, mode, content):
+    """An `os.open` hook: the partial directory is replaced by another one right before the client opens it."""
+    real_open, fired = os.open, []
+
+    def hook(path, flags, *args, **kwargs):
+        if path == client.PARTIAL and kwargs.get("dir_fd") is not None and not fired:
+            fired.append(1)
+            os.rmdir(project / client.PARTIAL)
+            _impostor(project / client.PARTIAL, mode, content)
+        return real_open(path, flags, *args, **kwargs)
+    return hook, fired
+
+
+@pytest.mark.parametrize("mode,content", [(0o755, False), (0o700, True), (0o1700, False)],
+                         ids=["wider-mode", "not-empty", "sticky"])
+def test_a_partial_directory_replaced_between_mkdir_and_open_is_refused_and_left_alone(world, launch, capfdbinary,
+                                                                                        monkeypatch, mode, content):
+    project, home = world.worktree()
+    launch(lambda p, h: venv(p))
+    hook, fired = _replace_after_mkdir(project, mode, content)
+    monkeypatch.setattr(os, "open", hook)
+    status, out = invoke(world, capfdbinary, project, home, prepare_argv(project, home))
+    monkeypatch.undo()
+    assert fired == [1] and status == RUNNER_FAILED and reasons(out) == [f"worktree: {client.PARTIAL} is not the "
+                                                                         "directory this run created"]
+    partial = project / client.PARTIAL
+    assert stat.S_IMODE(partial.stat().st_mode) == mode & 0o7777       # never touched: not verified as ours
+    assert (partial / "planted").exists() == content and not (project / ".venv").exists()
+
+
+def test_a_partial_directory_swapped_after_open_is_refused_by_identity(world, launch, capfdbinary, monkeypatch):
+    """The name leads elsewhere once the directory is open: the opened directory is not the one at the name."""
+    project, home = world.worktree()
+    launch(lambda p, h: venv(p))
+    real_fstat, fired = os.fstat, []
+
+    def fstat_hook(fd):
+        info = real_fstat(fd)
+        if not fired and stat.S_ISDIR(info.st_mode) and os.path.lexists(project / client.PARTIAL):
+            fired.append(1)
+            os.rename(project / client.PARTIAL, project / "moved")
+            _impostor(project / client.PARTIAL, 0o700, content=False)
+        return info
+    monkeypatch.setattr(client.os, "fstat", fstat_hook)
+    status, out = invoke(world, capfdbinary, project, home, prepare_argv(project, home))
+    monkeypatch.undo()
+    assert fired == [1] and status == RUNNER_FAILED and reasons(out) == [f"worktree: {client.PARTIAL} was replaced"]
+    assert (project / client.PARTIAL).is_dir() and not (project / ".venv").exists()
+
+
+def test_a_partial_directory_replaced_before_publication_is_not_published_or_removed(world, launch, capfdbinary,
+                                                                                     monkeypatch):
+    project, home = world.worktree()
+    launch(lambda p, h: venv(p))
+    real_apply, fired = client.tree.apply, []
+
+    def apply_hook(*args, **kwargs):
+        result = real_apply(*args, **kwargs)
+        fired.append(1)
+        os.rename(project / client.PARTIAL, project / "ours")
+        _impostor(project / client.PARTIAL)
+        return result
+    monkeypatch.setattr(client.tree, "apply", apply_hook)
+    status, out = invoke(world, capfdbinary, project, home, prepare_argv(project, home))
+    monkeypatch.undo()
+    assert fired == [1] and status == RUNNER_FAILED
+    assert reasons(out) == [f"worktree: {client.PARTIAL} was replaced before publication"]
+    assert not (project / ".venv").exists()
+    assert (project / client.PARTIAL / "planted").read_text() == "impostor"     # the impostor is left alone
+    assert os.listdir(project / "ours") == []                                  # ours is emptied by descriptor
+
+
+def test_a_venv_swapped_right_after_publication_is_a_runner_failure_and_left_alone(world, launch, capfdbinary,
+                                                                                  monkeypatch):
+    project, home = world.worktree()
+    launch(lambda p, h: venv(p))
+    real_rename, fired = client._renameat2, []
+
+    def publish_then_swap(old_fd, old, new_fd, new):
+        real_rename(old_fd, old, new_fd, new)
+        fired.append(1)
+        os.rename(project / client.VENV, project / "ours")
+        _impostor(project / client.VENV)
+    monkeypatch.setattr(client, "_renameat2", publish_then_swap)
+    status, out = invoke(world, capfdbinary, project, home, prepare_argv(project, home))
+    monkeypatch.undo()
+    assert fired == [1] and status == RUNNER_FAILED
+    assert reasons(out) == [f"worktree: the published {client.VENV} is not the directory this run wrote"]
+    assert (project / client.VENV / "planted").read_text() == "impostor"
+    assert (project / "ours" / "bin" / "tool").exists()                        # what was published stays as it was
+
+
+@pytest.mark.parametrize("error", [lambda: client.tree.TreeError("deep"), lambda: RecursionError("deep"),
+                                   lambda: OSError(5, "io")], ids=["tree-error", "recursion", "os-error"])
+def test_cleanup_after_a_failed_publication_survives_any_error_and_keeps_the_first_reason(world, launch, capfdbinary,
+                                                                                        monkeypatch, error):
+    import errno
+    project, home = world.worktree()
+    launch(lambda p, h: venv(p))
+    calls = []
+
+    def broken_rmtree(*args):
+        calls.append(args)
+        raise error()
+
+    def refuse(old_fd, old, new_fd, new):
+        raise OSError(errno.EINVAL, os.strerror(errno.EINVAL))
+    monkeypatch.setattr(client.tree, "_rmtree", broken_rmtree)
+    monkeypatch.setattr(client, "_renameat2", refuse)
+    status, out = invoke(world, capfdbinary, project, home, prepare_argv(project, home))
+    monkeypatch.undo()
+    assert calls and status == RUNNER_FAILED
+    assert reasons(out) == [f"worktree: {client.VENV} cannot be published (EINVAL)"]
+    assert not (project / ".venv").exists()
+
+
+def test_discard_partial_never_touches_a_directory_that_was_not_verified(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    _impostor(project / client.PARTIAL)
+    project_fd = os.open(project, os.O_RDONLY | os.O_DIRECTORY)
+    partial_fd = os.open(project / client.PARTIAL, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        client._discard_partial(project_fd, partial_fd, None)
+        assert (project / client.PARTIAL / "planted").exists()
+        other = tmp_path / "other"
+        other.mkdir()
+        client._discard_partial(project_fd, partial_fd, os.stat(other))     # the descriptor names another directory
+        assert (project / client.PARTIAL / "planted").exists()
+        client._discard_partial(project_fd, partial_fd, os.fstat(partial_fd))
+        assert not (project / client.PARTIAL).exists()
+    finally:
+        os.close(partial_fd)
+        os.close(project_fd)
 
 
 def test_the_real_renameat2_publishes_without_replacing(tmp_path):

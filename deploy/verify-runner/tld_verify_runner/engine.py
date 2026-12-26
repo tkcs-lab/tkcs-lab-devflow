@@ -10,6 +10,7 @@ import json
 import os
 import re
 import socket
+import stat
 import subprocess
 import tempfile
 import threading
@@ -20,13 +21,13 @@ from typing import Any
 
 from .config import LauncherConfig
 from .request import Refused, Request
+from .wire import MIB
 
 LABEL = "tld.verify-runner"
 JOB_LABEL = "tld.verify-runner.job"
 CALL_TIMEOUT = 30
 # `docker start -a -i` returns before the container runs: the holder gets this long (attempts x seconds) to appear.
 START_ATTEMPTS, START_STEP = 200, 0.05
-MIB = 1024**2
 MIN_ENGINE = 26
 SO_PEERPIDFD = 77
 _FULL_ID = re.compile(r"[0-9a-f]{64}")
@@ -36,7 +37,10 @@ _VOLUME = re.compile(r"tvr-[0-9a-f]{12}")
 _ZERO_TIME = "0001-01-01T00:00:00Z"
 _HOLDER_CODE = ('import sys; sys.path.insert(0, "/opt/tvr"); '
                 'from tld_verify_runner.holder import main; sys.exit(main())')
+_IMPORT_CODE = 'import sys; sys.path.insert(0, "/opt/tvr"); import tld_verify_runner.holder'
 _PERIOD = 100000
+PACKAGE = "tld_verify_runner"
+_MODULE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\.py")
 
 
 class EngineError(Exception):
@@ -69,8 +73,10 @@ def _peerpidfd_available() -> bool:
 class Engine:
     def __init__(self, config: LauncherConfig, run: Callable[..., Any] = subprocess.run,
                  popen: Callable[..., Any] = subprocess.Popen, *, cgroup_root: Path = Path("/sys/fs/cgroup"),
-                 proc: Path = Path("/proc"), sleep: Callable[[float], None] = time.sleep) -> None:
+                 proc: Path = Path("/proc"), sleep: Callable[[float], None] = time.sleep,
+                 package_owner: int = 0) -> None:
         self.config = config
+        self._package_owner = package_owner
         self._sleep = sleep
         self._run = run
         self._popen = popen
@@ -185,10 +191,71 @@ class Engine:
                     problems.append(f"an ro_mounts target overlaps {what}")
         return problems
 
+    def _package_problems(self) -> list[str]:
+        """The holder code runs inside the containers, with `package_dir` first on its `sys.path`: the directory, its
+        parents and everything in it must be plain items of root (or of the expected owner) that nobody else can
+        write, laid out as the installer lays it out. `package_dir` holds only `bin/` (only the launcher) and
+        `tld_verify_runner/`, which holds only regular `.py` files: no subdirectory, bytecode, extension module or
+        other name that Python could import ahead of a module. A parent that others can write is fine only with
+        the sticky bit. The line names no path."""
+        base = Path(self.config.package_dir)
+        package = base / PACKAGE
+        unsafe = ["the package directory, its parents or its files are not plain items of root that only root can "
+                  "write"]
+        unreadable = ["the package directory or one of its files cannot be inspected"]
+        layout = ["the package directory holds an item that the installer does not put there"]
+        try:
+            for item in reversed(base.parents):
+                if not self._plain(item, directory=True, parent=True):
+                    return unsafe
+            for path in (base, package):
+                if not self._plain(path, directory=True, parent=False):
+                    return unsafe
+            top = sorted(os.listdir(base))
+            names = sorted(os.listdir(package))
+            launchers = sorted(os.listdir(base / "bin")) if "bin" in top else []
+        except OSError:
+            return unreadable
+        if not set(top) <= {"bin", PACKAGE} or not set(launchers) <= {"tld-verify-launcher"}:
+            return layout
+        if any(_MODULE.fullmatch(name) is None for name in names):
+            return layout
+        if not names:
+            return ["the package directory holds no module"]
+        checks = [(package / name, False) for name in names]
+        if "bin" in top:
+            checks += [(base / "bin", True)] + [(base / "bin" / name, False) for name in launchers]
+        try:
+            for path, directory in checks:
+                if not self._plain(path, directory=directory, parent=False):
+                    return unsafe
+        except OSError:
+            return unreadable
+        return []
+
+    def _plain(self, path: Path, *, directory: bool, parent: bool) -> bool:
+        """A directory or regular file (never a link) of root or the expected owner that group and others cannot
+        write; a parent directory may be writable by others only with the sticky bit. OSError when it is missing."""
+        info = path.lstat()
+        kind_ok = stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)
+        writable = bool(info.st_mode & 0o022) and not (parent and info.st_mode & stat.S_ISVTX)
+        return kind_ok and info.st_uid in {0, self._package_owner} and not writable
+
+    def core_problem(self) -> str | None:
+        """The core dump rule of the preflight, read again before every job: None when dumps are not piped to a
+        handler (or the administrator accepts it), else the problem line. An unreadable setting is a problem."""
+        try:
+            pattern = (self._proc / "sys/kernel/core_pattern").read_text(errors="replace").strip()
+        except OSError:
+            return "the core dump setting cannot be read"
+        if pattern[:1] in ("|", "@") and not self.config.accept_piped_core:
+            return "core dumps are piped to a handler"
+        return None
+
     def preflight(self) -> list[str]:
         """Every problem found, as one line each; an empty list means the host and the image are usable."""
-        config = self.config
         problems = self._configuration_problems()
+        problems.extend(self._package_problems())
         info: dict[str, Any] = {}
         try:
             result = self._call(["info", "--format", "{{json .}}"])
@@ -215,19 +282,17 @@ class Engine:
             if info.get("MemoryLimit") is not True or info.get("SwapLimit") is not True:
                 problems.append("memory and swap limits are not supported")
         problems.extend(self._systemctl_slice())
-        try:
-            pattern = (self._proc / "sys/kernel/core_pattern").read_text(errors="replace").strip()
-        except OSError:
-            pattern = ""
-            problems.append("the core dump setting cannot be read")
-        if pattern[:1] in ("|", "@") and not config.accept_piped_core:
-            problems.append("core dumps are piped to a handler")
+        core = self.core_problem()
+        if core is not None:
+            problems.append(core)
         if not _peerpidfd_available():
             problems.append("SO_PEERPIDFD is not available (Linux 6.5 or later is required)")
-        problems.extend(self._image_problems())
+        # The probe executes code from the image and the package directory: it runs only when every check above
+        # passed, so a rejected package, slice or host setting never reaches a container.
+        problems.extend(self._image_problems(probe=not problems))
         return problems
 
-    def _image_problems(self) -> list[str]:
+    def _image_problems(self, *, probe: bool) -> list[str]:
         config = self.config
         try:
             result = self._call(["image", "inspect", "--format", "{{json .Config}}", config.image])
@@ -236,24 +301,49 @@ class Engine:
             image = json.loads(result.stdout)
         except (EngineError, ValueError):
             return ["the image cannot be inspected"]
-        problems = []
         if isinstance(image, dict) and image.get("Volumes"):
             # No probe: removing its container would leave an anonymous volume that reconcile cannot find.
             return ["the image declares a volume"]
-        job = os.urandom(6).hex()
-        name = f"tvr-{job}-run"
-        args = ["create", "--name", name, "--label", f"{LABEL}=1", "--label", f"{JOB_LABEL}={job}", "--pull", "never",
-                "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only",
-                "--user", f"{config.workload_uid}:{config.workload_gid}"]
+        if not probe:
+            return []
+        return self._probe()
+
+    def probe_args(self, job: str) -> list[str]:
+        """The probe container: the flags of a command container within the configured unit, below the slice."""
+        config = self.config
+        memory = str(config.unit.memory_bytes)
+        args = ["create", "--name", f"tvr-{job}-run", *self._labels(job), "--cgroup-parent", config.slice,
+                "--pull", "never", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                "--read-only", "--user", f"{config.workload_uid}:{config.workload_gid}", "--ipc", "private",
+                "--cgroupns", "private", "--pids-limit", str(config.unit.processes), "--cpus", str(config.unit.cpus),
+                "--memory", memory, "--memory-swap", memory, "--log-driver", "none", "--no-healthcheck",
+                "--ulimit", "core=1", "--ulimit", "nofile=1024:1024"]
         for mount in config.ro_mounts:
             args += ["--mount", f"type=bind,source={mount.source},target={mount.target},readonly"]
-        args += ["--entrypoint", "/usr/bin/env", config.image, "timeout", "10", config.python, "-I", "-c", "pass"]
+        args += ["--mount", f"type=bind,source={config.package_dir},target=/opt/tvr,readonly"]
+        args += ["--entrypoint", "/usr/bin/env", config.image, "timeout", "10", config.python, "-I", "-c",
+                 _IMPORT_CODE]
+        return args
+
+    def _probe(self) -> list[str]:
+        job = os.urandom(6).hex()
+        name = f"tvr-{job}-run"
+        problems = []
         cid = None
         try:
-            cid = self._create(args)
-            result = self._call(["start", "-a", cid])
+            cid = self._create(self.probe_args(job))
+            try:
+                # Only the status counts: the output is discarded, so the probe cannot fill the launcher's memory.
+                result = self._run([self.config.docker, "start", "-a", cid], stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=CALL_TIMEOUT,
+                                   env=self._env, check=False)
+            except subprocess.TimeoutExpired:
+                raise EngineError("a docker call timed out") from None
+            except (OSError, ValueError):
+                raise EngineError("a docker call could not be started") from None
             if result.returncode != 0:
-                problems.append("a probe container cannot run env, timeout and python with the ro_mounts")
+                problems.append("a probe container cannot run env, timeout and python, mount the package and the "
+                                "ro_mounts and import the holder")
         except EngineError:
             problems.append("a probe container cannot be created or run")
         finally:
@@ -399,6 +489,7 @@ class Engine:
                 "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only",
                 "--user", f"{config.workload_uid}:{config.workload_gid}", "--pids-limit", "64", "--cpus", "1",
                 "--memory", str(limits.scratch_bytes + 256 * MIB), "--log-driver", "none", "--no-healthcheck",
+                "--ipc", "private", "--cgroupns", "private", "--ulimit", "core=1", "--ulimit", "nofile=1024:1024",
                 "--mount", f"type=volume,source=tvr-{job_id},target=/stage",
                 "--mount", f"type=bind,source={config.package_dir},target=/opt/tvr,readonly",
                 "--entrypoint", "timeout", config.image, "-s", "KILL", str(limits.seconds + 60), config.python,

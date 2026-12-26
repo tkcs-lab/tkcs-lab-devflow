@@ -48,18 +48,27 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 - review: Left open from the security review: image environment values are checked only in the command environment, and the never-sent canary of the worktree call is checked only on the caller side
 - review: The pinned image digests of the test Dockerfile were pulled once and not checked separately against the official repositories
 - review: Some commits of the CI fix have no Plan-Phase line or keep it in a separate paragraph; the merge commit carries the trailer
+- final: CI showed every job refused on a real cgroup v2 host: the holder was not running yet at the unit check. check_unit now waits up to 10 seconds for it and stays fail-closed
+- final: The launcher writes a second log line for a refused unit check (launcher: unit check refused: fixed reason), where plan 3.6 says one line per job
 
 ## p6b-docker-limits
 
 - worker: The suite workflow calls verify_seed.main through a small driver that records output, runs on a clone whose pytest commands have -rs added, and starts the launcher through the test-only wrapper with the peer check replaced
 - worker: The suite workflow could not run before the pull request; a local rehearsal passed 10505 tests with 200 skipped, which the expected-skips list is derived from; the anonymous base-profile fetch of the seed build is untested in CI
 - review: Left open from the security review: one test does not assert the exact refusal text
+- final: Scope was extended to three older test files: test_verify_runner_client.py (socket directory under /tmp), test_verify_runner_deploy.py (the systemd-analyze filter now keeps only lines naming our units, with a case proving a bad directive is reported) and test_verify_runner_launcher.py (a test-side race fixed); no production code changed
+- scope: out of scope, accepted: tests/core/test_verify_runner_client.py
+- scope: out of scope, accepted: tests/core/test_verify_runner_deploy.py
+- scope: out of scope, accepted: tests/core/test_verify_runner_launcher.py
 
 ## p7-deploy
 
 - review: Left open for the final fix round: package_dir in launcher.example.json is the client path, but the installer puts the host package under /usr/local/lib, and preflight does not probe package_dir
 - review: Left open from the security review: uninstall runs reconcile as root, ignores an enabled but stopped socket, an upgrade keeps old .py files, an existing tld-verify account is not checked, the service unit could be sandboxed further
 - review: test_cancel_while_the_job_starts failed three cases once under parallel load in the worker run and passed alone
+- final: fix-2 set package_dir in the example to the installed path; it also changed the expected mount source in test_verify_runner_engine.py and the example in tests/verify_runner_support.py, added a deploy test, and added a guide note that an existing launcher.json keeps the old value
+- review: The fix-2 worker ran its security review outside the implement_phase point, so the orchestrator ran it again (pass); the Plan-Phase line of the worker commit is outside the git trailer block; the merge commit carries the trailer
+- final: test_tag_step_tags_the_digest_with_the_version_and_latest failed again in the parallel run after fix-2 and passed alone
 
 ## p8-acceptance
 
@@ -74,11 +83,22 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 ## p10-retire
 
 - review: The phase commits have no Plan-Phase line; the merge commit carries the trailer
+- final: test_tag_step_tags_the_digest_with_the_version_and_latest failed once in the parallel post-merge run and passed alone; the change does not touch it
 
 ## Final review
 
-- pending
+- final: the shipped launcher.example.json names the client path as package_dir; a fix worker corrects it
+- final: the CI fix of the unit check and its extra launcher log line were missing from this file; added
+- final: the p6b edits of three test files outside its touches were missing from this file; added
 
 ## Finishing
 
-- pending
+- scope: p6b-docker-limits changed three test files outside its touches; accepted, merged as is
+- review: The Fixes-Finding lines of the fix round commits are outside the git trailer block
+- review: The fix worker did not repeat its security review after fixing its blocking finding, so the orchestrator ran it on the fix round diff: no blocking finding, 8 non-blocking ones listed in the pull request and not fixed
+- final: fix round: 29 fixed, 7 declined
+- final: First suite run on the pull request: both full runs through the runner passed, but tld ops spec validate failed because the CI stand-in image had node without npm; npm is now copied into that image and the guide lists it
+- final: The suite workflow stopped at a failed check before reporting its figures; the shell now records the status and goes on to the report
+- final: A pre-existing race in test_connections_beyond_the_cap_get_503 failed test (3.11); the test now judges the retried request itself
+- final: The second suite run on the pull request passed both suite runs; expected-skips.txt listed one systemd-analyze skip where there are two, the second test having been added by p6b after the list was made; the count is corrected
+- final: A passing suite run reported an impossible scratch peak: the sampler counted the host filesystem when it looked at a volume before its tmpfs was mounted; it now counts tmpfs only
