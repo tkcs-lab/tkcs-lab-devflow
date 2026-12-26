@@ -33,4 +33,8 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## Finishing
 
-- pending
+- final: fix round: 13 fixed, 5 declined
+- worker: The fix for F12 makes the runner-suite judge skip its two-tier totals check when pytest prints no deselected count, which the plan did not allow for.
+- final: A second fix worker (fix-2) fixed a race in one launcher socket test that failed a full parallel run; the test is not in the plan.
+- final: Two earlier full parallel runs each had one failure whose test name was not logged; they are assumed to be the same race, which is not proven, and the three runs on the final tree passed.
+- final: Scope drift: none recorded; the scope check of p3-tiers was skipped when the run resumed, and its files were checked by hand against its touches.
