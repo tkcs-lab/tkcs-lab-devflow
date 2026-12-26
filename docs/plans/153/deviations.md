@@ -100,3 +100,4 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 - final: First suite run on the pull request: both full runs through the runner passed, but tld ops spec validate failed because the CI stand-in image had node without npm; npm is now copied into that image and the guide lists it
 - final: The suite workflow stopped at a failed check before reporting its figures; the shell now records the status and goes on to the report
 - final: A pre-existing race in test_connections_beyond_the_cap_get_503 failed test (3.11); the test now judges the retried request itself
+- final: The second suite run on the pull request passed both suite runs; expected-skips.txt listed one systemd-analyze skip where there are two, the second test having been added by p6b after the list was made; the count is corrected
