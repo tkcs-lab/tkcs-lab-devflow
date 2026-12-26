@@ -114,6 +114,19 @@ def leftovers() -> list[str]:
     return found
 
 
+def install_package(directory: Path) -> Path:
+    """A package directory laid out as the installer lays it out (`bin/tld-verify-launcher` and the `.py` files of
+    `tld_verify_runner`, nothing else), so the preflight's layout check applies unchanged."""
+    source = ROOT / "deploy" / "verify-runner"
+    (directory / "bin").mkdir(parents=True)
+    shutil.copyfile(source / "bin" / "tld-verify-launcher", directory / "bin" / "tld-verify-launcher")
+    (directory / "bin" / "tld-verify-launcher").chmod(0o755)
+    (directory / "tld_verify_runner").mkdir()
+    for module in sorted((source / "tld_verify_runner").glob("*.py")):
+        shutil.copyfile(module, directory / "tld_verify_runner" / module.name)
+    return directory
+
+
 def seed_helpers():
     """`make_seed` and `tiny_wheel` of the seed tool tests: the same stub seed, built from the real scripts."""
     path = ROOT / "tests" / "core" / "test_verify_seed_tools.py"
@@ -200,7 +213,7 @@ class Host:
         data = base.launcher_config(
             image=self.image_id, workload_uid=uid, workload_gid=gid, worktree_root=str(self.trees),
             scratch_root=str(self.scratch), slice=SLICE, python="/usr/local/bin/python", docker=shutil.which("docker"),
-            package_dir=str(ROOT / "deploy" / "verify-runner"),
+            package_dir=str(install_package(root / "package")),
             ro_mounts=[{"source": str(self.tools), "target": TOOLS_TARGET},
                        {"source": str(self.package), "target": PACKAGE_TARGET}])
         self.config = config_module.load(base.write_config(root / "launcher.json", data), require_root=False)

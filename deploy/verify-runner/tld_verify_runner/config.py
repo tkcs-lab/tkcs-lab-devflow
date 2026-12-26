@@ -73,7 +73,29 @@ def safe_path(value: object) -> bool:
             and posixpath.isabs(value) and posixpath.normpath(value) == value and "//" not in value and ".." not in value.split("/"))
 
 
+def _parents_problem(path: Path, owners: set[int]) -> str | None:
+    """The rule of the package directory for the parents of the launcher configuration: each one a directory (never
+    a link) of an allowed owner that group and others cannot write, unless it carries the sticky bit."""
+    for parent in reversed(Path(os.path.abspath(path)).parents):
+        try:
+            info = os.lstat(parent)
+        except OSError as error:
+            return f"a parent directory of the configuration file cannot be inspected: {error.strerror}"
+        if not stat.S_ISDIR(info.st_mode):
+            return "a parent directory of the configuration file is a link or not a directory"
+        if info.st_uid not in owners:
+            return "a parent directory of the configuration file is not owned by root"
+        if info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX:
+            return "a parent directory of the configuration file is group- or world-writable"
+    return None
+
+
 def _read(path: Path, *, launcher: bool, require_root: bool = True) -> dict:
+    if launcher:
+        # Tests (`require_root=False`) may keep the file and its directories under their own user.
+        problem = _parents_problem(path, {0} if require_root else {0, os.getuid()})
+        if problem is not None:
+            raise ConfigError(problem)
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
     except OSError as error:

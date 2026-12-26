@@ -405,6 +405,15 @@ class Launcher:
     def _run(self, request: Request, job_id: str, link: _Link, watch: _Watch) -> str:
         engine = self._engine
         watch.set_mode(WATCH)
+        # The core dump setting can change after the preflight (a crash handler service sets it back): it is read
+        # again for every job, and a job starts only while it is still acceptable.
+        try:
+            core = engine.core_problem()
+        except Exception:  # noqa: BLE001 - any doubt about the setting refuses the job
+            core = "the core dump setting cannot be read"
+        if core is not None:
+            self._log(f"launcher: core dump check refused: {core}")
+            raise _Stop("refused", "runner: the core dump setting is not acceptable")
         try:
             engine.reconcile()
         except CleanupFailed:

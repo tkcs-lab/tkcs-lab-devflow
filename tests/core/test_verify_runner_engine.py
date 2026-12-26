@@ -839,7 +839,27 @@ def _package_without_modules(d, t):
         item.unlink()
 
 
+def _package_item(relative, directory=False):
+    def change(d, t):
+        path = t / "pkg" / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if directory:
+            path.mkdir()
+        else:
+            path.write_text("")
+    return change
+
+
 PROBLEMS.update({
+    # S1: anything Python could import ahead of a module of the package, or that the installer never puts there
+    "package-has-a-subdirectory": (_package_item("tld_verify_runner/sub", directory=True), {}),
+    "package-has-a-bytecode-cache": (_package_item("tld_verify_runner/__pycache__/wire.cpython-313.pyc"), {}),
+    "package-has-a-bytecode-file": (_package_item("tld_verify_runner/wire.pyc"), {}),
+    "package-has-an-extension-module": (_package_item("tld_verify_runner/wire.cpython-313-x86_64-linux-gnu.so"), {}),
+    "package-has-a-hidden-file": (_package_item("tld_verify_runner/.wire.py"), {}),
+    "package-dir-has-a-module": (_package_item("json.py"), {}),
+    "package-dir-has-a-directory": (_package_item("tld_verify_runner.d", directory=True), {}),
+    "package-bin-has-another-file": (_package_item("bin/other"), {}),
     "package-has-no-module": (_package_without_modules, {}),
     "package-group-writable": (_package_group_writable, {}),
     "package-subdir-world-writable": (_package_subdir_world_writable, {}),
@@ -857,6 +877,73 @@ def test_each_preflight_rule_reports_exactly_one_problem(docker, host, tmp_path,
     problems = preflight(docker, tmp_path, **config)
     assert len(problems) == 1, problems
     assert docker.containers == {}
+
+
+def _probe_calls(docker):
+    return [call for call in docker.calls if call[0] != "systemctl" and call[1] in ("create", "start", "run")]
+
+
+REJECTED_BEFORE_PROBE = sorted(name for name in PROBLEMS if name.startswith(("package-", "slice-", "core-", "ro-mount",
+                                                                             "worktree-", "scratch-", "seccomp",
+                                                                             "userns", "cgroup", "no-", "engine-")))
+
+
+@pytest.mark.parametrize("name", REJECTED_BEFORE_PROBE)
+def test_a_rejected_configuration_never_initiates_a_probe_container(docker, host, tmp_path, name):
+    """Regression (S2): the probe runs code from the package directory and the image, so a rejected package (or any
+    other failed check) must stop the preflight before Docker is asked to create or run anything."""
+    change, config = PROBLEMS[name]
+    change(docker, tmp_path)
+    problems = preflight(docker, tmp_path, **config)
+    assert problems
+    assert _probe_calls(docker) == [] and docker.containers == {}
+
+
+def test_a_package_layout_problem_alone_still_initiates_no_probe(docker, host, tmp_path):
+    (tmp_path / "pkg" / "tld_verify_runner" / "__pycache__").mkdir()
+    assert preflight(docker, tmp_path) == ["the package directory holds an item that the installer does not put "
+                                           "there"]
+    assert _probe_calls(docker) == []
+
+
+def test_an_installed_layout_with_the_launcher_passes(docker, host, tmp_path):
+    (tmp_path / "pkg" / "bin").mkdir()
+    (tmp_path / "pkg" / "bin" / "tld-verify-launcher").write_text("")
+    assert preflight(docker, tmp_path) == []
+    assert [call[1] for call in _probe_calls(docker)] == ["create", "start"]
+
+
+def test_the_probe_runs_within_the_unit_below_the_slice_and_discards_its_output(docker, host, tmp_path):
+    preflight(docker, tmp_path)
+    create = next(c for c in docker.calls if c[1] == "create")
+    words = create[:create.index("--entrypoint")]
+
+    def value(flag):
+        return words[words.index(flag) + 1]
+    assert value("--cgroup-parent") == "tldverify.slice"
+    assert value("--memory") == value("--memory-swap") == str(2 * support.GIB)
+    assert value("--pids-limit") == "64" and value("--cpus") == "1"
+    assert value("--log-driver") == "none" and "--no-healthcheck" in words
+    assert value("--ipc") == "private" and value("--cgroupns") == "private"
+    assert value("--network") == "none" and value("--cap-drop") == "ALL" and "--read-only" in words
+    assert [words[i + 1] for i, word in enumerate(words) if word == "--ulimit"] == ["core=1", "nofile=1024:1024"]
+    start = next(i for i, c in enumerate(docker.calls) if c[1] == "start")
+    kwargs = docker.run_kwargs[start]
+    assert kwargs["stdout"] is subprocess.DEVNULL and kwargs["stderr"] is subprocess.DEVNULL
+    assert "capture_output" not in kwargs and kwargs["timeout"] == engine_module.CALL_TIMEOUT
+
+
+def test_the_core_rule_is_the_preflight_rule(docker, host, tmp_path):
+    def engine(**config):
+        return Engine(make_config(**config), docker.run, docker.popen, proc=tmp_path / "proc")
+    pattern = tmp_path / "proc/sys/kernel/core_pattern"
+    assert engine().core_problem() is None
+    for piped in ("|/usr/lib/handler %P\n", "@/run/crash\n"):
+        pattern.write_text(piped)
+        assert engine().core_problem() == "core dumps are piped to a handler"
+        assert engine(accept_piped_core=True).core_problem() is None
+    pattern.unlink()
+    assert engine(accept_piped_core=True).core_problem() == "the core dump setting cannot be read"
 
 
 def test_a_package_item_of_another_owner_is_a_problem(docker, host, tmp_path, monkeypatch):

@@ -2,7 +2,8 @@
 Description=tld verify launcher
 Requires=tld-verify-launcher.socket
 After=tld-verify-launcher.socket docker.service
-StartLimitIntervalSec=0
+StartLimitIntervalSec=120
+StartLimitBurst=5
 
 [Service]
 Type=simple
