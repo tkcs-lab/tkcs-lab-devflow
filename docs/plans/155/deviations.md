@@ -19,7 +19,8 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p4-commands
 
-- pending
+- review: Non-blocking: the tests for the two pass floors of the runner-suite judge also break the totals check, so removing a floor would leave them green.
+- review: Non-blocking: the judge reads only the last summary line of a section, and its totals check relies on the deselected count, which pytest prints only without xdist workers, as on the one-CPU runner.
 
 ## p5-retire
 
