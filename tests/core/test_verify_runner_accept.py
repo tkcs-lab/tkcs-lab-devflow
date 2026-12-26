@@ -237,3 +237,28 @@ def test_verify_runner_accept_probe_shows_its_child_before_it_reports(tmp_path, 
             process.wait()
             process.stdout.close()
             process.stderr.close()
+
+
+@pytest.mark.parametrize("probe", ["HOLD_PROBE", "DETACH_PROBE"])
+def test_verify_runner_accept_probe_fails_when_its_child_never_shows_its_command_line(tmp_path, probe):
+    """The timeout branch: a probe whose child cannot be found by its token must exit with a message, not report."""
+    accept = _accept_module()
+    token = "tvr" + secrets.token_hex(12)
+    token_file = tmp_path / "token"
+    token_file.write_text(token)
+    script = getattr(accept, probe)
+    assert "token.encode() not in" in script and "monotonic() + 10" in script
+    script = script.replace("token.encode() not in", "b'absent-' + token.encode() not in").replace("monotonic() + 10", "monotonic() + 0.3")
+    process = subprocess.Popen(accept.py(script, token_file), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        assert process.wait(timeout=30) != 0   # not communicate(): the held child keeps the pipes open
+        accept.kill_group(process)
+        accept.kill_token(token)
+        assert b"does not show its command line" in process.stderr.read()
+    finally:
+        accept.kill_group(process)
+        accept.kill_token(token)
+        process.wait()
+        process.stdout.close()
+        process.stderr.close()
