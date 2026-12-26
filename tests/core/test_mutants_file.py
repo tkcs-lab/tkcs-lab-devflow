@@ -1,5 +1,6 @@
 """The hand-written mutants of the mutation check (tests/mutation/) still apply to the code: each `old` text is in
 its file exactly once, and its tests exist. The check itself runs weekly (.github/workflows/mutation.yml)."""
+import os
 import subprocess
 import sys
 
@@ -63,8 +64,10 @@ def test_only_the_known_tests_of_mutated_files_are_slow():
     """The mutation check skips slow tests (`-m 'not slow'`): marking a test of a mutated file weakens it."""
     tests, _ = run_mutants.load()
     files = sorted({t for names in tests.values() for t in names})
+    # the child only collects: under CI's coverage run, measuring it takes this test past the time budget
+    env = {key: value for key, value in os.environ.items() if not key.startswith("COVERAGE_PROCESS_")}
     out = subprocess.run([sys.executable, "-m", "pytest", *files, "--collect-only", "-q", "-m", "slow",
-                          "-p", "no:cacheprovider"], cwd=ROOT, capture_output=True, text=True).stdout
+                          "-p", "no:cacheprovider"], cwd=ROOT, env=env, capture_output=True, text=True).stdout
     slow = {line.split("[")[0] for line in out.splitlines() if "::" in line}
     assert slow == SLOW_IN_MUTATED_FILES, (
         "the mutation check skips slow tests, so a slow test in a file of tests/mutation/mutants.yaml weakens it: "

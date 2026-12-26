@@ -38,3 +38,4 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 - final: A second fix worker (fix-2) fixed a race in one launcher socket test that failed a full parallel run; the test is not in the plan.
 - final: Two earlier full parallel runs each had one failure whose test name was not logged; they are assumed to be the same race, which is not proven, and the three runs on the final tree passed.
 - final: Scope drift: none recorded; the scope check of p3-tiers was skipped when the run resumed, and its files were checked by hand against its touches.
+- final: CI failed the new time budget on two unmarked tests under coverage; the orchestrator split one random test into four parts with the same inputs and ran a collect-only child without coverage.
