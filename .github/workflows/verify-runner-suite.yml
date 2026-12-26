@@ -97,7 +97,13 @@ jobs:
           launcher.update(image=image, workload_uid=os.getuid(), workload_gid=os.getgid(),
                           worktree_root=str(tmp / "worktrees"), scratch_root="/tmp", ro_mounts=[],
                           python="/usr/local/bin/python", docker=shutil.which("docker"),
-                          package_dir=str(repo / "deploy/verify-runner"))
+                          package_dir=str(tmp / "package"))
+          # the package directory as the installer lays it out: the preflight refuses any other item in it
+          (tmp / "package" / "bin").mkdir(parents=True)
+          shutil.copy(repo / "deploy/verify-runner/bin/tld-verify-launcher", tmp / "package/bin/tld-verify-launcher")
+          (tmp / "package" / "tld_verify_runner").mkdir()
+          for module in (repo / "deploy/verify-runner/tld_verify_runner").glob("*.py"):
+              shutil.copy(module, tmp / "package/tld_verify_runner" / module.name)
           (tmp / "launcher.json").write_text(json.dumps(launcher, indent=2))
           client = tmp / "client"
           (client / "bin").mkdir(parents=True)
