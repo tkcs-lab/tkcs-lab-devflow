@@ -286,6 +286,15 @@ def test_the_runner_suite_workflow_rejects_a_run_under_its_floor_with_the_floor_
     assert error_lines(result) == [f"::error::{message}"], result.stdout
 
 
+def test_the_runner_suite_workflow_names_the_failed_tests(tmp_path):
+    one, two = pair()
+    two.update(failed=1, passed=two["passed"] - 1)
+    failing = section(**two) + "FAILED tests/core/test_x.py::test_y - AssertionError\n"
+    result = judge(tmp_path, section(**one), failing)
+    assert "suite run 2: FAILED tests/core/test_x.py::test_y - AssertionError" in result.stdout.splitlines()
+    assert result.returncode == 1
+
+
 @pytest.mark.parametrize("count", [1, 3])
 def test_the_runner_suite_workflow_judges_each_tier_and_rejects_a_wrong_number_of_runs(tmp_path, count):
     run1, run2 = pair()

@@ -77,12 +77,12 @@ jobs:
       - name: Prepare the project to check, the runner and the native configuration
         run: |
           set -euo pipefail
-          # a clone whose profile also prints the skipped tests (`-rs`); the commands are otherwise those of this repository
+          # a clone whose profile also prints the failed and the skipped tests (`-rfEs`); the commands are otherwise those of this repository
           git clone -q "$PWD" "$RUNNER_TEMP/project"
           git -C "$RUNNER_TEMP/project" checkout -q --detach "$(git rev-parse HEAD)"
           (cd "$RUNNER_TEMP/project" && "$GITHUB_WORKSPACE/cli/tld" profile base fetch)
-          sed -i 's/pytest tests -q -n auto/pytest tests -q -rs -n auto/' "$RUNNER_TEMP/project/.tld/toolkit.yaml"
-          test "$(grep -c 'pytest tests -q -rs -n auto' "$RUNNER_TEMP/project/.tld/toolkit.yaml")" = 2
+          sed -i 's/pytest tests -q -n auto/pytest tests -q -rfEs -n auto/' "$RUNNER_TEMP/project/.tld/toolkit.yaml"
+          test "$(grep -c 'pytest tests -q -rfEs -n auto' "$RUNNER_TEMP/project/.tld/toolkit.yaml")" = 2
           git -C "$RUNNER_TEMP/project" -c user.name=ci -c user.email=ci@example.invalid commit -q -am "Print the skipped tests"
           echo "PROJECT_COMMIT=$(git -C "$RUNNER_TEMP/project" rev-parse HEAD)" >> "$GITHUB_ENV"
           python3 - <<'PY'
@@ -227,6 +227,9 @@ jobs:
               for count, path, reason in re.findall(r"^SKIPPED \[(\d+)\] ([^:]+):\d+: (.*)$", section, re.M):
                   found[f"{path}: {reason}"] += int(count)
               skips.append(found)
+              # name what failed: the command's output is kept nowhere else (the prefix keeps it from being a workflow command)
+              for line in re.findall(r"^(?:FAILED|ERROR) .*$", section, re.M):
+                  print(f"suite run {len(runs)}: {line[:400]}")
           lines = [f"status {os.environ['SUITE_STATUS']}, {os.environ['SUITE_SECONDS']} s, memory peak of the slice "
                    f"{mib(peak)}, scratch peak {mib(scratch)} (limits 2048 MiB and 512 MiB)"]
           for number, run in enumerate(runs, 1):
