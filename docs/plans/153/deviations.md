@@ -101,3 +101,4 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 - final: The suite workflow stopped at a failed check before reporting its figures; the shell now records the status and goes on to the report
 - final: A pre-existing race in test_connections_beyond_the_cap_get_503 failed test (3.11); the test now judges the retried request itself
 - final: The second suite run on the pull request passed both suite runs; expected-skips.txt listed one systemd-analyze skip where there are two, the second test having been added by p6b after the list was made; the count is corrected
+- final: A passing suite run reported an impossible scratch peak: the sampler counted the host filesystem when it looked at a volume before its tmpfs was mounted; it now counts tmpfs only

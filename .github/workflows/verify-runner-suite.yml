@@ -169,9 +169,10 @@ jobs:
               for name in names:
                   mount = subprocess.run(["docker", "volume", "inspect", "--format", "{{.Mountpoint}}", name],
                                          capture_output=True, text=True).stdout.strip()
-                  used = subprocess.run(["sudo", "df", "--output=used", "-B1", mount], capture_output=True,
+                  used = subprocess.run(["sudo", "df", "--output=fstype,used", "-B1", mount], capture_output=True,
                                         text=True).stdout.split()
-                  if used[-1:] and used[-1].isdigit():
+                  # before the tmpfs is mounted, df answers for the host's filesystem: that is not scratch use
+                  if used[-2:-1] == ["tmpfs"] and used[-1].isdigit():
                       peak = max(peak, int(used[-1]))
               with open(sys.argv[1], "w") as out:
                   out.write(str(peak))
