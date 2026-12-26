@@ -10,9 +10,11 @@ python3 -m venv .venv
 ## Tests
 
 ```
-.venv/bin/python -m pytest tests -q                  # everything, as CI runs it
-.venv/bin/python -m pytest tests -q -m 'not slow'    # skip the long git, server and browser tests while you iterate
+.venv/bin/python -m pytest tests -q -n auto --dist worksteal                  # everything, as CI runs it (about 5 minutes on 4 CPUs)
+.venv/bin/python -m pytest tests -q -n auto --dist worksteal -m 'not slow'    # the fast tier, verify.fast (about 2 minutes)
 ```
+
+`-n auto` starts one worker per CPU the process may use (`tests/workers.py`), none on a single CPU; `PYTEST_XDIST_AUTO_NUM_WORKERS` overrides the number. For one file or `-k`, leave out `-n`; the Docker tests of the verify runner refuse it.
 
 `tests/core/test_no_project_words.py` fails if a file contains a project-specific word; keep the text generic.
 `tests/core/test_contracts.py` checks the playbooks against the code: every `tld` call parses with the real CLI,
@@ -28,7 +30,9 @@ Test rules:
 - A fixture that changes state is function-scoped. `feature_repo` and `main_repo` are shared for speed and are
   read-only: a test that changes their HEAD, config, files or guard state fails at teardown; use `fresh_repo`.
 - A timing assertion keeps a wide margin (seconds, not tenths) and says what bound it protects.
-- Mark a test that takes seconds `@pytest.mark.slow` (markers are strict); CI still runs it.
+- Mark a test that runs a whole controller or installer, or takes over a second, `@pytest.mark.slow` (markers are strict): `verify.fast` leaves it out, `verify.dod` and CI run it. Every run lists the unmarked tests over 1 second; in CI one over 10 seconds fails (`tests/budget.py`). Do not mark a test of a file named in `tests/mutation/mutants.yaml`: make it faster, because the mutation check skips slow tests.
+- Tests run side by side in several processes: no fixed port or path outside `tmp_path`, no dependence on another test, and test names that are the same in every process (seed a random generator).
+- Keep the virtual environment outside directories only root can enter; three install tests run its Python as another user.
 - The browser tests (`tests/board_*_check.js`, node with Playwright and Chromium) and the `jq` tests skip when their
   tool is missing, and fail instead when `TLD_REQUIRE_BROWSER=1`, as in CI. Locally: `npm install --prefix
   /tmp/pw playwright@1.63.0`, `/tmp/pw/node_modules/.bin/playwright install chromium`, `NODE_PATH=/tmp/pw/node_modules`.
@@ -41,7 +45,7 @@ measure every Python child the tests start (`cli/tld`, the hook scripts) through
 variable, so nothing else is needed. Same command locally:
 
 ```
-.venv/bin/python -m pytest tests -q --cov --cov-report=term       # add --cov-report=html for htmlcov/
+.venv/bin/python -m pytest tests -q -n auto --dist worksteal --cov --cov-report=term       # add --cov-report=html for htmlcov/
 ```
 
 Raise the floor when coverage rises; never lower it to make a change pass.

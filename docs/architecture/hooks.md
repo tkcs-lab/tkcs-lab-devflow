@@ -568,6 +568,6 @@ Loading the hooks from plugins that a Claude Project syncs into a cloud session 
 
 ## Tests
 
-`python -m pytest tests -q` covers each hook with a table of allowed and denied inputs (including the bypass forms above), run
+`python -m pytest tests -q -n auto --dist worksteal` covers each hook with a table of allowed and denied inputs (including the bypass forms above), run
 through the same code path as the script (JSON in, exit code and stderr out), plus a subprocess contract test per script. Tokens in the
 `secret-scan` tests are assembled at run time, so the repository never contains a credential-looking string.
