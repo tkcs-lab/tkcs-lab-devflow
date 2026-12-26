@@ -25,6 +25,7 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 ## p5-retire
 
 - worker: The worker commit names no model in its Co-Authored-By line, and its security review ran on the working tree just before the commit.
+- conflict: Release 2.4.0 reached main during the run; merging it put the two new changelog entries under the released version, so the orchestrator moved them back under Unreleased.
 
 ## Final review
 
