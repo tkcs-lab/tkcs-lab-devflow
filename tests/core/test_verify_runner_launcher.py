@@ -1193,6 +1193,22 @@ def test_a_config_below_a_directory_of_another_user_is_refused(tmp_path, monkeyp
         config_module.load(path, require_root=False)
 
 
+def connect_when_listening(path, timeout=10):
+    """Connect to a socket file once the server accepts. The file exists after bind(), before listen(), so wait for
+    a connection instead of for the file; a refused connect never reaches the server's authenticator."""
+    deadline = time.monotonic() + timeout
+    while True:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            sock.connect(path)
+            return sock
+        except (FileNotFoundError, ConnectionRefusedError):
+            sock.close()
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
+
+
 def test_main_serves_on_a_socket_file_after_reconcile(tmp_path, config_file):
     directory = tempfile.mkdtemp(prefix="tvr", dir="/tmp")
     path = os.path.join(directory, "launcher.sock")
@@ -1218,16 +1234,11 @@ def test_main_serves_on_a_socket_file_after_reconcile(tmp_path, config_file):
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()
     try:
-        deadline = time.monotonic() + 10
-        while not os.path.exists(path) and time.monotonic() < deadline:
-            time.sleep(0.02)
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.connect(path)
+        sock = connect_when_listening(path)
         frames = Client(sock).exchange(header())
         assert types(frames)[-1] == wire.CLEANED
         sock.close()
-        stopper = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        stopper.connect(path)
+        stopper = connect_when_listening(path)
         thread.join(20)
         stopper.close()
         assert errors == ["stopped"]
