@@ -79,7 +79,7 @@ A JSON file outside the checkout and the controller state, at most 64 KiB, regul
  "agents": {"implement": "tld-implementer", "review": "tld-code-reviewer"},
  "worktree_root": "/workspace/tld-worktrees", "assets_dir": "/home/coder/.config/opencode",
  "verify_path": "/opt/tkcs-python/bin:/usr/local/bin:/usr/bin:/bin",
- "deadline_seconds": 3600, "stall_seconds": 1800, "verify_seconds": 1800, "output_bytes": 16777216, "max_parallel": 1, "dir_flag": false,
+ "deadline_seconds": 3600, "stall_seconds": 1800, "verify_seconds": 3600, "output_bytes": 16777216, "max_parallel": 1, "dir_flag": false,
  "runner": "/usr/local/libexec/tld-worker-runner"}
 ```
 
