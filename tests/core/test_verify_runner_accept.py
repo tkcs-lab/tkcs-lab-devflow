@@ -227,7 +227,7 @@ def test_verify_runner_accept_probe_shows_its_child_before_it_reports(tmp_path, 
                                    stderr=subprocess.PIPE, start_new_session=True)
         try:
             if probe == "HOLD_PROBE":
-                assert process.stdout.readline() == b"STARTED\n"
+                assert accept.wait_for_line(process, b"STARTED", 30), "the probe did not report STARTED within 30 s"
             else:
                 assert process.wait(timeout=30) == 0, process.stderr.read()
             assert [pid for pid in accept.find_pids(token) if pid != process.pid], f"attempt {attempt}: no child yet"
