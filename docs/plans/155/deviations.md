@@ -24,7 +24,7 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p5-retire
 
-- pending
+- worker: The worker commit names no model in its Co-Authored-By line, and its security review ran on the working tree just before the commit.
 
 ## Final review
 
