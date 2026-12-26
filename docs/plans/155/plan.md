@@ -10,7 +10,7 @@
 
 **Security:** The pull request changes the profile `.tld/toolkit.yaml` and the workflows `.github/workflows/test.yml` and `.github/workflows/verify-runner-suite.yml`. It adds two pinned test dependencies, `pytest-xdist` and `execnet`, both by the pytest project; a deployed verification seed must be rebuilt to hold them. The acceptance script's checks for leftover processes become stricter (3.3).
 
-**Performance:** Measured with a prototype on four CPUs: the whole suite from about 33 minutes to 5 min 19 s, the fast tier 2 min 1 s. On one CPU, as in the verify runner: about 16 and 6 to 7 minutes, where each run took 34 before. CI pays for coverage on top.
+**Performance:** Measured with a prototype on four CPUs: the whole suite from about 33 minutes to 5 min, the fast tier 1 min 41 s. On one CPU, as in the verify runner: about 16 and 6 to 7 minutes, where each run takes 24 to 34 today. CI pays for coverage on top.
 
 **Review focus:** Tests that never shared a machine now run side by side (3.1). The shared-repository check compares files instead of asking git (3.2). Most joined-path tests run without a verification seed (3.3). What the fast tier leaves out, and how the runner suite now judges its two runs (3.4, 3.5).
 
@@ -20,13 +20,14 @@ A change to this repository gets its test verdict in minutes, not in an hour. To
 
 ## Current state
 
-All numbers are for commit `fa6a3d7` (the head of `feature/verify-runner`, on which this branch is built): 10709 tests in 204 files.
+This branch is built on `main` at `e9f2fa5`, which holds the merged verify runner (pull request 156): 10850 tests. The profile of cause 3 and the rows marked * were measured at `fa6a3d7`, shortly before that merge (10709 tests); everything else at `e9f2fa5`.
 
 | Where | Time |
 |---|---|
-| CI, pytest step (4 vCPU, coverage) | 17 to 30 minutes |
-| Verify runner stand-in, 1 CPU (plan 153) | 34 minutes per run, two runs per check |
-| Local, 4 CPUs, one process | about 33 minutes (extrapolated from the first 6%) |
+| CI, pytest step (4 vCPU, coverage), last run on `main` | 28 minutes (3.11), 25 minutes (3.13) |
+| Real verify runner in CI, 1 CPU | 48 minutes per check, which is two runs of about 24 minutes |
+| Verify runner stand-in, 1 CPU (plan 153) | 34 minutes per run |
+| Local, 4 CPUs, one process * | about 33 minutes (extrapolated from the first 6%) |
 
 Four causes:
 
@@ -41,14 +42,14 @@ Prototype results, 4 CPUs, no test left out:
 
 | Step | Full suite | Test-seconds |
 |---|---|---|
-| 4 workers, seeded names | 7 min 16 s | 1602 |
-| plus 3.2 and 3.3 | 4 min 39 s | 985 |
-| the final design of 3.2 to 3.4, full suite | 5 min 19 s | |
-| the same, fast tier (`-m 'not slow'`) | 2 min 1 s | |
-| 4 workers with coverage, before 3.2 | 6 min 49 s, 93.3% covered (serial CI: 93.3%, floor 90) | 1466 |
-| one CPU, before the last corrections of 3.3 and 3.4 (they add tests to the fast tier) | full 16 min 24 s, fast 6 min 21 s | |
+| 4 workers, seeded names * | 7 min 16 s | 1602 |
+| plus 3.2 and 3.3 * | 4 min 39 s | 985 |
+| the final design of 3.2 to 3.4, full suite | 5 min | |
+| the same, fast tier (`-m 'not slow'`) | 1 min 41 s | |
+| 4 workers with coverage, before 3.2 * | 6 min 49 s, 93.3% covered (serial CI: 93.3%, floor 90) | 1466 |
+| one CPU *, before the last corrections of 3.3 and 3.4 (they add tests to the fast tier) | full 16 min 24 s, fast 6 min 21 s | |
 
-The full parallel runs showed no failure caused by running side by side. Three tests failed in each for one reason: the prototype's virtual environment was in a directory only root may enter (`test_install_check` twice, `test_install_opencode_cli` once); with a readable interpreter they pass. The one-CPU full run had one more failure, a race in the acceptance script that 3.3 fixes.
+Three tests failed in each full parallel run for one reason: the prototype's virtual environment was in a directory only root may enter (`test_install_check` twice, `test_install_opencode_cli` once); with a readable interpreter they pass. The one-CPU run and the runs on `e9f2fa5` found three races on a busy machine, one in the acceptance script and two in tests of the verify runner; 3.3 fixes them. Two more full runs on `e9f2fa5` with these fixes (4 min 49 s and 5 min; the first one took 4 min 33 s) showed only the three failures of the virtual environment.
 
 ## Design
 
@@ -133,6 +134,13 @@ while token.encode() not in open('/proc/%d/cmdline' % child.pid, 'rb').read():
     time.sleep(0.01)
 ```
 
+**Two races in tests of the verify runner.** Both appear only on a busy machine; the code under test is right.
+
+- `test_cancel_while_the_job_starts_reaches_close_and_starts_nothing_further` (`test_verify_runner_launcher.py`) expects no frame at all after a cancel. `_Watch.lose` sets `cancel` before it shuts the connection down, so the main thread can still send its one failure frame, which is true and harmless. With a delay forced between the two steps 6 of the 12 cases fail: `volume`, `between` and `started`, each with `abort` or `deadline`. Only those six accept no frame or exactly that one frame; the other six still accept none. With this, all 12 pass with and without the forced delay.
+- `test_verify_runner_accept_cancel_waits_for_the_start_and_the_end` (`test_verify_runner_accept.py`): two of its fake runners print STARTED before they set their signal trap, so the signal can come first. They set the trap first.
+
+With both changes, three runs of all runner tests with 10 workers on 4 CPUs were clean.
+
 ### 3.4 Two tiers and a budget
 
 | Tier | Command | Runs |
@@ -165,7 +173,7 @@ Single tests that get `@pytest.mark.slow`:
 - `tests/core/test_verify_seed.py`: `test_verify_seed_command_timeout_is_still_a_timed_out_check`, `test_verify_seed_preparation_stop_is_never_retried`, `test_verify_seed_preparation_timeout_stops_for_a_human`
 - `tests/core/test_verify_seed_tools.py`: `test_verify_seed_tools_prepare_env_installs_a_wheel_offline_and_writes_pip_conf`, `test_verify_seed_tools_prepare_env_needs_the_wheel_not_only_the_pin`, `test_verify_seed_tools_prepare_env_fails_when_a_wheel_is_missing`, `test_verify_seed_tools_prepare_env_accepts_extras_markers_and_comments`, `test_verify_seed_tools_prepare_env_refuses_an_existing_venv_and_ignores_shadowing_modules`, `test_verify_seed_tools_check_runs_two_commands_each_in_its_own_prepared_tree`
 
-The mutation check runs only unmarked tests, so marking a test of a file named in `tests/mutation/mutants.yaml` would weaken it. `tests/core/test_ops_deps_prepare.py` has that problem today: the whole file is marked, and it is the only file listed for `deps_checks.py` and `deps_prepare.py`, so their 11 mutants are never tried. 84 of its 85 tests take under a second, so its mark goes; without it the prototype kills all 11. A new test then allows two slow tests in such files, both of which wait out a hook's time budget: `test_slow_git_config_still_denies` and `test_hook_budget_denies`. Four others there take one to three seconds and stay unmarked.
+The mutation check runs only unmarked tests, so marking a test of a file named in `tests/mutation/mutants.yaml` would weaken it. `tests/core/test_ops_deps_prepare.py` has that problem today: the whole file is marked, and it is the only file listed for `deps_checks.py` and `deps_prepare.py`, so their 11 mutants are never tried. 84 of its 85 tests take under a second, so its mark goes; without it the prototype kills all 11. A new test then allows two slow tests in such files, both of which wait out a hook's time budget: `test_slow_git_config_still_denies` and `test_hook_budget_denies`. Three others there take one to three seconds and stay unmarked.
 
 `tests/budget.py` keeps the tier fast. It ends every run with the unmarked tests that took over 1 second. In CI (`TLD_TEST_BUDGET=1`) one over 10 seconds fails the run; the gap keeps a busy machine from failing it. In full:
 
@@ -235,12 +243,7 @@ The dod gate reads `verify.dod` from the default branch, so stops get faster onl
 
 ### Before implementation
 
-**mb1-verify-runner-merged** (your review time). This branch starts from `feature/verify-runner`, as asked, and that branch is not in `main`.
-
-1. Finish the run of plan 153: open https://github.com/tkcs-lab/tkcs-lab-devflow/issues/153 and see what is left (final review, finishing).
-2. Merge its pull request into `main` with a merge commit, from https://github.com/tkcs-lab/tkcs-lab-devflow/pulls. A squash would make this branch conflict with its own base.
-
-Done when `git merge-base --is-ancestor fa6a3d7 origin/main` exits 0. If you want the speed first, answer the question with yes anyway: the pull request of this plan then also contains all commits of the verify runner.
+Nothing. The verify runner is in `main`.
 
 ### After implementation
 
@@ -272,11 +275,6 @@ manifest_version: 2
 feature_branch: feature/fast-tests
 tracking_issue: 155
 max_parallel: 2
-manual_before:
-  - id: mb1-verify-runner-merged
-    title: Merge the verify-runner pull request into main, or accept its commits in this one
-    why: this branch starts from feature/verify-runner; unmerged, the pull request shows both changes
-    done_when: "git merge-base --is-ancestor fa6a3d7 origin/main exits 0, or the owner accepts the combined pull request"
 manual_after:
   - id: ma1-rebuild-seed
     title: Rebuild a deployed verification seed and pin its new digest
@@ -287,7 +285,7 @@ final_checks:
   - "three full runs in a row of `.venv/bin/python -m pytest tests -q -n auto --dist worksteal` exit 0, each with the same number of passed tests"
   - "the jobs `test (3.11)` and `test (3.13)` are green on the pull request, with total coverage of at least 92.5%; the time of their pytest step is in the pull request"
   - "the workflow `verify-runner-suite` is green on the pull request (it touches that workflow) and its duration is in the pull request"
-  - "`git diff fa6a3d7...HEAD -- tests` removes no test function and adds no skip"
+  - "`git diff e9f2fa5...HEAD -- tests` removes no test function and adds no skip"
   - "`tld plan deviations check --file docs/plans/155/deviations.md --plan docs/plans/155/plan.md --all` exits 0"
   - "the changelog has entries under [Unreleased] and no new version heading"
   - "`tld ops docs-index check --profile .tld/toolkit.yaml` exits 0"
@@ -332,7 +330,7 @@ phases:
       - "tests/conftest.py starts no git process in `_repo_state`"
   - id: p2-hot-spots
     title: Stop the most expensive tests from waiting
-    depends_on: []
+    depends_on: [p1-parallel]
     complexity: M
     touches:
       - tests/adapters/opencode/test_native_reliability.py
@@ -342,6 +340,7 @@ phases:
       - tests/core/test_verify_runner_accept.py
       - tests/verify_runner_docker_support.py
       - tests/core/test_verify_runner_docker.py
+      - tests/core/test_verify_runner_launcher.py
       - deploy/verify-runner/acceptance/accept.py
     edit:
       - tests/adapters/opencode/test_native_reliability.py
@@ -351,6 +350,7 @@ phases:
       - tests/core/test_verify_runner_accept.py
       - tests/verify_runner_docker_support.py
       - tests/core/test_verify_runner_docker.py
+      - tests/core/test_verify_runner_launcher.py
       - deploy/verify-runner/acceptance/accept.py
     read:
       - deploy/install.sh
@@ -361,9 +361,10 @@ phases:
       - run: .venv/bin/python -m pytest -q -k slow_git_config
       - run: .venv/bin/python -m pytest -q -k verify_runner_accept
       - run: .venv/bin/python -m pytest -q -k test_verify_runner_docker
+      - run: .venv/bin/python -m pytest -q -k test_verify_runner_launcher
     brief: |
       Read first: docs/plans/155/plan.md
-      Read section 3.3. Change how tests wait, never what they assert. The change to deploy/verify-runner/acceptance/accept.py is named under Security in the pull request; say so in the report.
+      Read section 3.3. Change how tests wait, not what they assert; step 9 names the one exception. The change to deploy/verify-runner/acceptance/accept.py is named under Security in the pull request; say so in the report.
       1. test_native_reliability.py: the fixtures `joined` and `verified` pass `seeded=False` to `Joined`. A new fixture `installed` has the old body of `joined`. Two tests use it: `test_offline_worker_worktree_installs_with_no_network_and_no_variable` and `test_a_budget_used_by_earlier_attempts_limits_the_next_attempt_also_after_a_resume`. `enforce` passes `verify_seed` and `verify_seed_sha256` only when `joined.seed` is set; the inline `write_config` of the budget test becomes `enforce(installed, phase_max_requests=50)`. At its end the budget test also asserts that the ledger's `native` object holds `verify_seed_sha256 == verify_seed.digest(installed.seed)` and that `.venv/pip.conf` exists in the worktrees of its three attempts. A test that then fails because it needs the seed takes `installed` instead; name it in the report.
       2. test_native_entry.py: every `serve_forever` thread gets `kwargs={"poll_interval": 0.02}`.
       3. test_install_sh.py: `run_installer` gains the keyword `real_venv: bool = False`. Without it, and when the module constant `BASE_HAS_PIP` is true, `overrides.setdefault("TLD_VENV_ARGS", "--without-pip --system-site-packages")`. `BASE_HAS_PIP` is whether `[sys._base_executable, "-c", "import pip"]` exits 0. `test_cli_install_links_a_working_tld` passes `real_venv=True`.
@@ -371,10 +372,12 @@ phases:
       5. test_verify_runner_accept.py: the module fixture `runs` starts both complete acceptance runs with a `ThreadPoolExecutor(2)`, with the arguments they have today, and returns a namespace with `skipped` and `limits`. `run` returns `runs.skipped`; `test_verify_runner_accept_refuses_the_limit_probes_without_isolation` reads `runs.limits` and keeps its assertions.
       6. Run the whole suite once with `--cov --cov-report=term` and report the total; under 92.5% is status=blocked.
       7. tests/verify_runner_docker_support.py: where it reads VERIFY_RUNNER_IMAGE, a set image together with PYTEST_XDIST_WORKER in the environment fails with `the Docker tests of the verify runner share one slice: run them without -n`. In tests/core/test_verify_runner_docker.py, `pytest_in_a_subprocess` also drops every PYTEST_XDIST_* variable before it applies `env`. New test there, `test_verify_runner_docker_tests_refuse_an_xdist_worker`: `pytest_in_a_subprocess(tmp_path, VERIFY_RUNNER_IMAGE="absent:latest", PYTEST_XDIST_WORKER="gw0")` exits non-zero with `run them without -n` and no `skipped` in its output. Run `test_verify_runner_required_fails_instead_of_skipping_without_docker` once with PYTEST_XDIST_WORKER=gw0 in the outer environment: it still passes.
-      8. deploy/verify-runner/acceptance/accept.py: add the wait of 3.3 to both probes (DETACH_PROBE also imports time). New test in test_verify_runner_accept.py, `test_verify_runner_accept_probe_shows_its_child_before_it_reports`: 20 times, start HOLD_PROBE with `py(...)` and a fresh token file, read the line STARTED, and find the token at once with `find_pids`; kill the group after each. It must fail on the old probe: check that with `taskset -c 0` and put the result in the report.
-      9. Compare the names from `--collect-only -q` of the test files you changed before and after: identical but for the two new tests.
+      8. deploy/verify-runner/acceptance/accept.py: add the wait of 3.3 to both probes (DETACH_PROBE also imports time). New test in test_verify_runner_accept.py, `test_verify_runner_accept_probe_shows_its_child_before_it_reports`, with the parameter `probe` (`HOLD_PROBE`, `DETACH_PROBE`): 20 times, write a fresh token file and start the probe of the module from `_accept_module()` with its `py(...)` and `start_new_session=True`. When the line STARTED is read (hold) or the probe has ended with 0 (detach), `find_pids` finds the token at once in a process other than the probe. In `finally`: `kill_group`, then `kill_token`, for the detached child has its own session. Run it on the old probes with `taskset -c 0` and put the result in the report: the hold case must fail. The detach case passed there in the prototype, because the probe's own exit takes long enough; it shows that the probe still works with the wait, not that the wait is there.
+      9. The two test races of 3.3. test_verify_runner_launcher.py: in `test_cancel_while_the_job_starts_reaches_close_and_starts_nothing_further` the line `assert client.frames() == []` becomes `late = [(wire.FAILURE, b"runner: the job could not be started")]` and `assert client.frames() in (([], late) if point != "returned" and trigger != "eof" else ([],))`, with a comment that the reason may get out before the connection closes. test_verify_runner_accept.py: in the parameters of `test_verify_runner_accept_cancel_waits_for_the_start_and_the_end`, the two scripts with a trap run it before `echo STARTED`. Run all `tests/core/test_verify_runner_*.py` three times with `-n 10 --dist worksteal`: all green.
+      10. Compare the names from `--collect-only -q` of the test files you changed before and after: identical but for the two new tests (three ids) and the parameter names of the two changed scripts.
     acceptance:
-      - "no assertion, parameter or test name was removed (`git diff` of the changed test files)"
+      - "both probes of accept.py hold the wait of 3.3 (`git diff` of the file)"
+      - "no assertion or test was removed, and no assertion changed but the one of step 9 (`git diff` of the changed test files)"
       - "`python -m pytest tests/adapters/opencode/test_native_reliability.py -q --durations=5` shows two tests over 20 seconds, the ones that use `installed`"
   - id: p3-tiers
     title: Mark the slow tests and add the time budget
@@ -433,7 +436,7 @@ phases:
       6. Run `tests/mutation/run_mutants.py --only` with the 11 ids of mutants.yaml whose file is deps_checks.py or deps_prepare.py: none ends as PROBLEM. A mutant that survives is reported, not fixed here.
       7. Report the time and the count of `python -m pytest tests -q -n auto --dist worksteal -m "not slow"`.
     acceptance:
-      - "`python -m pytest tests --collect-only -q -m 'not slow'` deselects between 415 and 440 tests"
+      - "`python -m pytest tests --collect-only -q -m 'not slow'` deselects between 415 and 440 of at least 10850 tests"
       - "the same command without `-m` collects at least as many tests as before the phase"
       - "the fast tier takes under 3 minutes on 4 CPUs"
   - id: p4-commands
@@ -496,14 +499,14 @@ phases:
       Read first: docs/plans/155/plan.md, docs/README.md
       Literal edits only.
       1. CONTRIBUTING.md, "Tests": the two command lines become `.venv/bin/python -m pytest tests -q -n auto --dist worksteal                  # everything, as CI runs it (about 5 minutes on 4 CPUs)` and `.venv/bin/python -m pytest tests -q -n auto --dist worksteal -m 'not slow'    # the fast tier, verify.fast (about 2 minutes)`. Below the block add: `-n auto starts one worker per CPU the process may use (tests/workers.py), none on a single CPU; PYTEST_XDIST_AUTO_NUM_WORKERS overrides the number. For one file or -k, leave out -n; the Docker tests of the verify runner refuse it.`
-      2. The same section, the rule on `@pytest.mark.slow` becomes: "Mark a test that runs a whole controller or installer, or takes over a second, `@pytest.mark.slow` (markers are strict): `verify.fast` leaves it out, `verify.dod` and CI run it. Every run lists the unmarked tests over 1 second; in CI one over 10 seconds fails (`tests/budget.py`). Do not mark a test of a file named in `tests/mutation/mutants.yaml`: make it faster, because the mutation check skips slow tests." Add the rule: "Tests run side by side in several processes: no fixed port or path outside `tmp_path`, no dependence on another test, and test names that are the same in every process (seed a random generator)."
+      2. The same section, the rule on `@pytest.mark.slow` becomes: "Mark a test that runs a whole controller or installer, or takes over a second, `@pytest.mark.slow` (markers are strict): `verify.fast` leaves it out, `verify.dod` and CI run it. Every run lists the unmarked tests over 1 second; in CI one over 10 seconds fails (`tests/budget.py`). Do not mark a test of a file named in `tests/mutation/mutants.yaml`: make it faster, because the mutation check skips slow tests." Add the rule: "Tests run side by side in several processes: no fixed port or path outside `tmp_path`, no dependence on another test, and test names that are the same in every process (seed a random generator)." And: "Keep the virtual environment outside directories only root can enter; three install tests run its Python as another user."
       3. CONTRIBUTING.md, "Coverage": the command becomes `.venv/bin/python -m pytest tests -q -n auto --dist worksteal --cov --cov-report=term`, with its comment kept.
       4. AGENTS.md, "Commands", the Tests line: "- Tests: `python -m pytest tests -q -n auto --dist worksteal -m 'not slow'` while you work (about 2 minutes), without `-m` before you finish (about 5); Python 3.11+, `tests/requirements.txt`. `/dod` runs the full gate."
-      5. docs/guides/verify-runner.md, the `verify_seconds` item: the sentence that starts with "One seeded check holds" becomes "One seeded check holds this repository's fast tier (`verify.fast`) and its full suite (`verify.dod`); on one CPU a prototype took about 7 and 16 minutes." The last paragraph on running the tests locally becomes "Running this repository's tests locally: see [CONTRIBUTING.md](../../CONTRIBUTING.md). Keep the virtual environment outside directories only root can enter."
-         In "What CI shows and what only the target shows", "runs this repository's whole suite through the real runner; it has not run yet and first runs on the pull request that adds it; it starts" becomes "runs this repository's fast tier and then its whole suite through the real runner; it starts".
-         docs/guides/opencode-native-run.md: both "at least 900 for this repository" become "at least 3600 for this repository".
+      5. docs/guides/verify-runner.md, the `verify_seconds` item: the sentence that starts with "One seeded check holds" becomes "One seeded check holds this repository's fast tier (`verify.fast`) and its full suite (`verify.dod`); on one CPU a prototype took about 7 and 16 minutes."
+         In "What CI shows and what only the target shows", "runs this repository's whole suite through the real runner" becomes "runs this repository's fast tier and then its whole suite through the real runner".
+         docs/guides/opencode-native-run.md: "at least 900 for this repository" becomes "at least 3600 for this repository", and "one suite run took about 34 minutes on one CPU" becomes "a full suite run took about 16 minutes on one CPU in a prototype".
       6. docs/architecture/hooks.md, "Tests": `python -m pytest tests -q` becomes `python -m pytest tests -q -n auto --dist worksteal`.
-      7. CHANGELOG.md, under [Unreleased], "### Changed": "- This repository's tests run in parallel (`pytest-xdist`) and in two tiers: `verify.fast` leaves out the tests marked `slow`, `verify.dod` and CI run everything. The full suite takes about 5 minutes on four CPUs instead of about 33. A deployed verification seed must be rebuilt (issue 155)." Under "### Fixed" (add the heading when it is missing): "- The verify runner's acceptance script no longer reports a pass for `cancel` and `detached_child` when it looks before the leftover process shows its command line (issue 155)."
+      7. CHANGELOG.md, under [Unreleased], "### Changed": "- This repository's tests run in parallel (`pytest-xdist`) and in two tiers: `verify.fast` leaves out the tests marked `slow`, `verify.dod` and CI run everything. The full suite takes about 5 minutes on four CPUs instead of about 33. A deployed verification seed must be rebuilt (issue 155)." Add either heading when it is missing, for a release may have emptied the section. Under "### Fixed": "- The verify runner's acceptance script no longer reports a pass for `cancel` and `detached_child` when it looks before the leftover process shows its command line (issue 155)."
       8. No doc is added, moved or deleted, so the docs index needs no row; run its check.
     acceptance:
       - "`grep -rn 'pytest tests -q' CONTRIBUTING.md AGENTS.md docs/architecture/hooks.md` shows no line without `-n auto`"
