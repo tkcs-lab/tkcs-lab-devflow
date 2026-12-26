@@ -14,7 +14,7 @@ python3 -m venv .venv
 .venv/bin/python -m pytest tests -q -n auto --dist worksteal -m 'not slow'    # the fast tier, verify.fast (about 2 minutes)
 ```
 
-`-n auto` starts one worker per usable CPU (CPU affinity and the cgroup v2 quota), at most 8, and none on a single CPU (`tests/workers.py`); `PYTEST_XDIST_AUTO_NUM_WORKERS` overrides the number. For one file or `-k`, leave out `-n`; the Docker tests of the verify runner refuse it.
+`-n auto` starts one worker per usable CPU (CPU affinity and the cgroup v2 quota), at most 8, and none on a single CPU (`tests/workers.py`); `PYTEST_XDIST_AUTO_NUM_WORKERS` overrides the number. For one file or `-k`, leave out `-n`; the Docker tests of the verify runner refuse it. With `VERIFY_RUNNER_IMAGE` set, run them separately, without `-n`: `python -m pytest tests -q -k verify_runner`.
 
 `tests/core/test_no_project_words.py` fails if a file contains a project-specific word; keep the text generic.
 `tests/core/test_contracts.py` checks the playbooks against the code: every `tld` call parses with the real CLI,
