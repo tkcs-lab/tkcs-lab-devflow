@@ -79,7 +79,7 @@ A JSON file outside the checkout and the controller state, at most 64 KiB, regul
  "agents": {"implement": "tld-implementer", "review": "tld-code-reviewer"},
  "worktree_root": "/workspace/tld-worktrees", "assets_dir": "/home/coder/.config/opencode",
  "verify_path": "/opt/tkcs-python/bin:/usr/local/bin:/usr/bin:/bin",
- "deadline_seconds": 3600, "stall_seconds": 1800, "verify_seconds": 1800, "output_bytes": 16777216, "max_parallel": 1, "dir_flag": false,
+ "deadline_seconds": 3600, "stall_seconds": 1800, "verify_seconds": 3600, "output_bytes": 16777216, "max_parallel": 1, "dir_flag": false,
  "runner": "/usr/local/libexec/tld-worker-runner"}
 ```
 
@@ -119,7 +119,7 @@ Answer each gate at the terminal; confirm publication only after reading the dif
 
 ## The verification seed
 
-Verification commands run through the `runner` in a fresh tree copied from the proposal commit, with an environment built from nothing that keeps Git and, with a seed, pip off the network; blocking the network is the runner's job (see the [deployment checklist](#deployment-checklist)). Only `verify.fast` and the first `verify.dod` entry create a `.venv`; the others use one, and every command has its own tree, so a command that calls `.venv/bin/python` fails with 127 in a tree nobody prepared. The optional seed prepares every tree the same way and offline. Configure it with `verify_seed` and `verify_seed_sha256`, and set `verify_seconds` to at least 900 for this repository. Without the two keys, verification is unchanged.
+Verification commands run through the `runner` in a fresh tree copied from the proposal commit, with an environment built from nothing that keeps Git and, with a seed, pip off the network; blocking the network is the runner's job (see the [deployment checklist](#deployment-checklist)). Only `verify.fast` and the first `verify.dod` entry create a `.venv`; the others use one, and every command has its own tree, so a command that calls `.venv/bin/python` fails with 127 in a tree nobody prepared. The optional seed prepares every tree the same way and offline. Configure it with `verify_seed` and `verify_seed_sha256`, and set `verify_seconds` to at least 3600 for this repository. Without the two keys, verification is unchanged.
 
 Layout of the seed directory: `bin/prepare-repo`, `bin/prepare-env`, `wheels/` (every requirement of `tests/requirements.txt`, its dependencies, `pip` and, before Python 3.12, `setuptools`), `cache/` (the OpenSpec package cache) and `base/` (the organization base files the profile extends).
 
@@ -255,7 +255,7 @@ Record each item with its evidence (for example a verification command that trie
 - Server authentication: the server requires `OPENCODE_PASSWORD`, and the controller's environment holds the same value ([server password](#the-server-password)).
 - No cloud reviewer credential readable by the controller or the server.
 - Server environment: `python3`, `git` and `node` with the controller's versions on its `PATH`; no `PIP_*` variable or user `pip.conf` that overrides the venv; its own `HOME`, holding no secret.
-- Deployment order: release tld and reinstall the OpenCode assets; a non-root controller user; provision and accept the runner (blocker above) and set `runner`; build the seed with `--hashes`, make it read-only and pin the digest; `verify_seconds` at least 3600 for this repository with the [verify runner](verify-runner.md) (one suite run took about 34 minutes on one CPU; the runner's own limit `max.seconds` must allow it); `deadline_seconds` at least `phase_max_seconds`; run `record` mode; probe (ma2); approve limits and enable `enforce`.
+- Deployment order: release tld and reinstall the OpenCode assets; a non-root controller user; provision and accept the runner (blocker above) and set `runner`; build the seed with `--hashes`, make it read-only and pin the digest; `verify_seconds` at least 3600 for this repository with the [verify runner](verify-runner.md) (a full suite run took about 16 minutes on one CPU in a prototype; the runner's own limit `max.seconds` must allow it); `deadline_seconds` at least `phase_max_seconds`; run `record` mode; probe (ma2); approve limits and enable `enforce`.
 
 Compatibility: an interrupted run of an older release is not resumed, and an older tld rejects a journal that holds the new events. Rollback: remove the new keys, reinstall the previous release, and finish or abandon open runs first.
 

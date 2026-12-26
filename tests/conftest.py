@@ -2,6 +2,7 @@ import importlib
 import os
 import re
 import shlex
+import stat
 import sys
 from pathlib import Path
 
@@ -18,6 +19,15 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 for _p in (str(SRC), str(ROOT)):  # the tld package, and the evals/ package (the eval harness)
     if _p not in sys.path:
         sys.path.insert(0, _p)
+
+from budget import pytest_runtest_logreport, pytest_sessionfinish, pytest_terminal_summary  # noqa: E402,F401
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_xdist_auto_num_workers(config):
+    """`-n auto`: the CPUs of the cgroup quota, not of the machine; 0 (no workers) on one CPU."""
+    import workers
+    return workers.detect()
 
 
 # One project's words that must not appear in the generic product (tests/core/test_no_project_words.py):
@@ -93,22 +103,63 @@ def ra():
 
 # ---- guardrail hooks -------------------------------------------------------------------------
 def _repo_state(path) -> tuple:
-    """HEAD, the config file, every untracked or changed path and the guards' state under .git/tld: what a
-    read-only test must leave as it was."""
+    """What a read-only test must leave as it was, read from the files without a git process: every path with its
+    mode, and for non-directories its size and mtime, plus HEAD and the config file. Left out: .git/index (compared
+    by `_assert_unchanged`), .git/tld/trusted.json (the guards' cache of the remote profile, refreshed on a timer)
+    and the directory .git/tld itself (the guards create it for that cache); every other file there counts."""
+    root = Path(path)
+    skip = {root / ".git" / "index", root / ".git" / "tld" / "trusted.json", root / ".git" / "tld"}
+    entries = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        for name in dirnames + filenames:
+            p = Path(dirpath, name)
+            if p in skip:
+                continue
+            st = os.lstat(p)
+            if stat.S_ISDIR(st.st_mode):
+                entries.append((str(p.relative_to(root)), st.st_mode, 0, 0, b""))
+            else:
+                # the guards' state files are compared by content too: a rewrite can keep size and mtime
+                data = p.read_bytes() if p.parent == root / ".git" / "tld" and stat.S_ISREG(st.st_mode) else b""
+                entries.append((str(p.relative_to(root)), st.st_mode, st.st_size, st.st_mtime_ns, data))
+    entries.sort()
+    return tuple(entries), (root / ".git" / "HEAD").read_bytes(), (root / ".git" / "config").read_bytes()
+
+
+def _index_bytes(path) -> bytes:
+    try:
+        return (Path(path) / ".git" / "index").read_bytes()
+    except OSError:
+        return b""
+
+
+def _ls_files(path) -> str:
     import subprocess
-    head = subprocess.run(["git", "-C", str(path), "rev-parse", "--symbolic-full-name", "HEAD"],
-                          capture_output=True, text=True).stdout
-    status = subprocess.run(["git", "-C", str(path), "status", "--porcelain", "--ignored", "--untracked-files=all"],
-                            capture_output=True, text=True).stdout
-    # trusted.json is the guards' cache of the remote profile: it is refreshed on a timer, not by a test
-    state = sorted((str(p), p.read_bytes()) for p in (Path(path) / ".git" / "tld").rglob("*")
-                   if p.is_file() and p.name != "trusted.json")
-    return head, (Path(path) / ".git" / "config").read_text(), status, state
+    return subprocess.run(["git", "-C", str(path), "ls-files", "-s"], capture_output=True, text=True).stdout
 
 
 def _shared_repo(path, branch):
     from hooks_helpers import make_repo
-    return make_repo(path, branch)
+    repo = make_repo(path, branch)
+    return {"path": repo, "state": _repo_state(repo), "index": _index_bytes(repo), "entries": _ls_files(repo)}
+
+
+def _assert_unchanged(shared, name):
+    """Compare the shared repository with the stored values, store the current ones (so only the test that changed
+    something fails), then raise if it changed. The index counts only when its bytes differ and `git ls-files -s`
+    differs too: `git status` may rewrite the index with the same content."""
+    path = shared["path"]
+    state = _repo_state(path)
+    changed = state != shared["state"]
+    index = _index_bytes(path)
+    if index != shared["index"]:
+        entries = _ls_files(path)
+        changed = changed or entries != shared["entries"]
+        shared["entries"] = entries
+    shared["state"], shared["index"] = state, index
+    if changed:
+        hint = "fresh_repo" if name == "feature_repo" else "a function-scoped repo"
+        raise AssertionError(f"a test changed the shared {name}: use {hint}")
 
 
 @pytest.fixture(scope="session")
@@ -125,17 +176,15 @@ def _main_repo(tmp_path_factory):
 def feature_repo(_feature_repo):
     """A git repo with a profile (main branch `main`), a local tag v1.0, checked out on feature/demo.
     Built once per session and shared, so it is read-only: a test that changes it fails (use `fresh_repo`)."""
-    before = _repo_state(_feature_repo)
-    yield _feature_repo
-    assert _repo_state(_feature_repo) == before, "a test changed the shared feature_repo: use fresh_repo"
+    yield _feature_repo["path"]
+    _assert_unchanged(_feature_repo, "feature_repo")
 
 
 @pytest.fixture()
 def main_repo(_main_repo):
     """The same repo state, checked out on `main`; read-only like feature_repo."""
-    before = _repo_state(_main_repo)
-    yield _main_repo
-    assert _repo_state(_main_repo) == before, "a test changed the shared main_repo: use a function-scoped repo"
+    yield _main_repo["path"]
+    _assert_unchanged(_main_repo, "main_repo")
 
 
 @pytest.fixture()

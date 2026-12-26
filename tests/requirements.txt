@@ -1,5 +1,7 @@
 pytest==9.2.0
 pytest-cov==7.1.0
+pytest-xdist==3.9.0
+execnet==2.1.2
 coverage==7.18.0
 PyYAML==6.0.5
 setuptools==84.2.1

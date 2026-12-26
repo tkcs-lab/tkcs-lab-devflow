@@ -1,6 +1,9 @@
 """What this repository's CI promises (CONTRIBUTING.md): the matrix, the coverage gate, the browser tests failing
 instead of skipping, the checks after pytest, the stub evals, and pinned actions with read-only permissions."""
+import os
 import re
+import subprocess
+import sys
 
 import pytest
 import yaml
@@ -125,7 +128,8 @@ def test_the_test_workflow_runs_every_check():
     assert job["strategy"]["matrix"]["python-version"] == ["3.11", "3.13"]
     assert job["env"]["TLD_REQUIRE_BROWSER"] == "1"
     run = "\n".join(steps(doc, "test"))
-    assert "python -m pytest tests -q --cov" in run and "-m 'not slow'" not in run
+    assert "python -m pytest tests -q -n auto --dist worksteal --cov" in run and "-m 'not slow'" not in run
+    assert job["env"]["TLD_TEST_BUDGET"] == "1"
     assert "claude plugin validate ." in run and re.search(r'CLAUDE_CODE_VERSION: "\d+\.\d+\.\d+"', (WORKFLOWS / "test.yml").read_text())
     assert re.search(r'PLAYWRIGHT_VERSION: "\d+\.\d+\.\d+"', (WORKFLOWS / "test.yml").read_text())
     assert "playwright\" install --with-deps chromium" in run or "playwright install --with-deps chromium" in run
@@ -142,6 +146,7 @@ def test_the_coverage_gate_is_configured():
     assert 80 <= cfg["report"]["fail_under"] < 100
     req = (ROOT / "tests" / "requirements.txt").read_text()
     assert re.search(r"^pytest-cov==", req, re.M) and re.search(r"^coverage==", req, re.M)
+    assert re.search(r"^pytest-xdist==", req, re.M) and re.search(r"^execnet==", req, re.M)
 
 
 def test_the_mutation_workflow_is_weekly_and_on_demand():
@@ -149,3 +154,151 @@ def test_the_mutation_workflow_is_weekly_and_on_demand():
     on = doc.get("on", doc.get(True))
     assert "workflow_dispatch" in on and on["schedule"]
     assert any("tests/mutation/run_mutants.py" in r for r in steps(doc, "mutation"))
+
+
+PROFILE_PYTEST = "pytest tests -q -n auto --dist worksteal"
+
+
+def profile_verify():
+    return yaml.safe_load((ROOT / ".tld" / "toolkit.yaml").read_text())["verify"]
+
+
+def test_the_profile_has_a_fast_and_a_full_tier():
+    verify = profile_verify()
+    assert len(verify["fast"]) == 1
+    full = verify["dod"][0]
+    assert verify["fast"][0] == full + " -m 'not slow'"
+    assert full.endswith(PROFILE_PYTEST) and " -m " not in full.split("pytest tests")[1]
+
+
+def test_the_runner_suite_workflow_rewrites_both_commands():
+    text = (WORKFLOWS / "verify-runner-suite.yml").read_text()
+    pattern = re.search(r"sed -i 's/([^/]+)/[^/]+/' ", text).group(1)
+    lines = [line for line in (ROOT / ".tld" / "toolkit.yaml").read_text().splitlines() if re.search(pattern, line)]
+    assert len(lines) == 2
+
+
+def judge_script():
+    steps_ = load("verify-runner-suite.yml")["jobs"]["suite"]["steps"]
+    run = next(s["run"] for s in steps_ if s.get("name") == "Report and judge the run")
+    return re.search(r"<<'PY'\n(.*?)\n\s*PY\n", run, re.S).group(1)
+
+
+def expected_skips():
+    skips = {}
+    for line in (ROOT / "tests/fixtures/verify-runner/expected-skips.txt").read_text().splitlines():
+        if line.strip() and not line.startswith("#"):
+            count, _, rest = line.partition(" ")
+            skips[rest] = skips.get(rest, 0) + int(count)
+    return skips
+
+
+def section(passed, skipped, deselected, skips, failed=0, errors=0):
+    """One command's output: its SKIPPED lines and the summary line pytest -q prints."""
+    out = ["\n=== command ended: passed exit 0"]
+    out += [f"SKIPPED [{n}] {key.partition(': ')[0]}:12: {key.partition(': ')[2]}" for key, n in skips.items()]
+    parts = ([f"{failed} failed"] if failed else []) + [f"{passed} passed"] + ([f"{skipped} skipped"] if skipped else []) \
+        + ([f"{deselected} deselected"] if deselected else []) + ([f"{errors} error"] if errors else [])
+    return "\n".join(out) + f"\n{', '.join(parts)} in 99.00s (0:01:39)\n"
+
+
+def judge(tmp_path, *sections, status="0"):
+    (tmp_path / "suite-output.txt").write_text("".join(sections))
+    env = {**os.environ, "RUNNER_TEMP": str(tmp_path), "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md"),
+           "SUITE_STATUS": status, "SUITE_SECONDS": "1"}
+    return subprocess.run([sys.executable, "-I", "-c", judge_script()], cwd=ROOT, env=env, capture_output=True, text=True)
+
+
+def pair():
+    """A correct pair: run 1 the fast tier (450 tests left out), run 2 the full suite, the listed skips in both."""
+    skips = expected_skips()
+    total = sum(skips.values())
+    run1 = {"passed": 9500, "skipped": total, "deselected": 450, "skips": dict(skips)}
+    run2 = {"passed": 9500 + 450, "skipped": total, "deselected": 0, "skips": dict(skips)}
+    return run1, run2
+
+
+OTHER_COMMAND = "\n=== command ended: passed exit 0\nprofile ok\n"
+
+
+def run_pair(tmp_path, run1=None, run2=None, status="0"):
+    one, two = pair()
+    one.update(run1 or {})
+    two.update(run2 or {})
+    return judge(tmp_path, section(**one), OTHER_COMMAND, section(**two), status=status)
+
+
+def error_lines(result):
+    return [line for line in result.stdout.splitlines() if line.startswith("::error::")]
+
+
+def test_the_runner_suite_workflow_judges_each_tier(tmp_path):
+    ok = run_pair(tmp_path)
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    # the fast tier may skip less than the list
+    skips = expected_skips()
+    key = next(iter(skips))
+    skips[key] -= 1
+    total = sum(skips.values())
+    fast = run_pair(tmp_path, run1={"skips": skips, "skipped": total, "deselected": 451})
+    assert fast.returncode == 0, fast.stdout + fast.stderr
+
+
+def test_the_runner_suite_workflow_accepts_a_fast_tier_without_a_deselected_count(tmp_path):
+    """Under xdist workers pytest prints no deselected count: the totals cannot be compared, the rest still is."""
+    result = run_pair(tmp_path, run1={"deselected": 0})
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def bad_cases():
+    skips = expected_skips()
+    key, total = next(iter(skips)), sum(skips.values())
+    unlisted = {"tests/core/test_nothing.py: not listed": 1}
+    short = {**skips, key: skips[key] - 1}
+    return {
+        "unlisted skip in run 1": {"run1": {"skips": {**skips, **unlisted}, "skipped": total + 1, "deselected": 449}},
+        "listed skip too often in run 1": {"run1": {"skips": {**skips, key: skips[key] + 1}, "skipped": total + 1,
+                                                    "deselected": 449}},
+        "missing skip in run 2": {"run2": {"skips": short, "skipped": total - 1, "passed": 9951}},
+        "skip count differs from the summary": {"run2": {"skipped": total + 1, "passed": 9949}},
+        "run 1 under 9400": {"run1": {"passed": 9399, "deselected": 551}},
+        "run 2 under 9900": {"run1": {"passed": 9449, "deselected": 450}, "run2": {"passed": 9899}},
+        "unequal totals": {"run2": {"passed": 9999}},
+        "unlisted skip in run 2": {"run2": {"skips": {**skips, **unlisted}, "skipped": total + 1, "passed": 9949}},
+        "failed in run 1": {"run1": {"failed": 1}},
+        "error in run 2": {"run2": {"errors": 1}},
+        "suite status 1": {"status": "1"},
+    }
+
+
+@pytest.mark.parametrize("case", sorted(bad_cases()))
+def test_the_runner_suite_workflow_judges_each_tier_and_rejects(tmp_path, case):
+    result = run_pair(tmp_path, **bad_cases()[case])
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert error_lines(result) and "Traceback" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("case, message", [("run 1 under 9400", "run 1: fewer than 9400 tests passed"),
+                                            ("run 2 under 9900", "run 2: fewer than 9900 tests passed")])
+def test_the_runner_suite_workflow_rejects_a_run_under_its_floor_with_the_floor_message(tmp_path, case, message):
+    """The totals stay consistent, so only the floor can fail the run."""
+    result = run_pair(tmp_path, **bad_cases()[case])
+    assert error_lines(result) == [f"::error::{message}"], result.stdout
+
+
+def test_the_runner_suite_workflow_names_the_failed_tests(tmp_path):
+    one, two = pair()
+    two.update(failed=1, passed=two["passed"] - 1)
+    failing = section(**two) + "FAILED tests/core/test_x.py::test_y - AssertionError\n"
+    result = judge(tmp_path, section(**one), failing)
+    assert "suite run 2: FAILED tests/core/test_x.py::test_y - AssertionError" in result.stdout.splitlines()
+    assert result.returncode == 1
+
+
+@pytest.mark.parametrize("count", [1, 3])
+def test_the_runner_suite_workflow_judges_each_tier_and_rejects_a_wrong_number_of_runs(tmp_path, count):
+    run1, run2 = pair()
+    one, two = section(**run1), section(**run2)
+    result = judge(tmp_path, *([one] if count == 1 else [one, two, two]))
+    assert result.returncode == 1 and "found %d" % count in "".join(error_lines(result))
+    assert "Traceback" not in result.stdout + result.stderr

@@ -104,6 +104,7 @@ def test_install_lock_stale_needs_break(tmp_path):
     assert not _lock_file(tmp_path).exists()
 
 
+@pytest.mark.slow
 def test_install_lock_foreign_host_and_unreadable_refuse_even_with_break(tmp_path):
     _put(tmp_path, host="some-other-host", pid=2**22 + 12345)
     with pytest.raises(lock.Locked, match=r"locked by pid \d+ on some-other-host since 2026-01-01T00:00:00Z"):
@@ -182,6 +183,7 @@ def test_install_lock_read(tmp_path):
     assert lock.read(tmp_path) == {"unreadable": True}
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("pid", [2**31, 2**63, 10**30])
 def test_install_lock_pid_beyond_c_int_is_unreadable_not_a_traceback(tmp_path, pid):
     _put(tmp_path, pid=pid)

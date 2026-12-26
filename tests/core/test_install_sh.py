@@ -138,9 +138,15 @@ def make_env(tmp_path: Path, release_dir: Path, **overrides) -> dict[str, str]:
     return env
 
 
+BASE_HAS_PIP = subprocess.run([sys._base_executable, "-c", "import pip"], capture_output=True).returncode == 0
+
+
 def run_installer(tmp_path: Path, args: list[str], release_dir: Path, script: Path | None = None,
-                  version: str = "9.9.9", **overrides) -> subprocess.CompletedProcess:
+                  version: str = "9.9.9", *, real_venv: bool = False, **overrides) -> subprocess.CompletedProcess:
+    """`real_venv`: build the virtual environment with its own fresh pip; otherwise it reuses the base Python's pip."""
     script = script or release_dir / f"v{version}" / "install.sh"
+    if not real_venv and BASE_HAS_PIP:
+        overrides.setdefault("TLD_VENV_ARGS", "--without-pip --system-site-packages")
     env = make_env(tmp_path, release_dir, **overrides)
     (tmp_path / "tmp").mkdir(exist_ok=True)
     (tmp_path / "home").mkdir(exist_ok=True)
@@ -177,7 +183,7 @@ def test_run_installer_env_is_confined(tmp_path, release) -> None:
 
 
 def test_cli_install_links_a_working_tld(tmp_path, release) -> None:
-    r = run_installer(tmp_path, [], release)
+    r = run_installer(tmp_path, [], release, real_venv=True)
     assert r.returncode == 0, r.stderr
     assert tld_version(tmp_path) == "tld 9.9.9"
     assert f"tld 9.9.9 installed: {link(tmp_path)}" in r.stdout
@@ -204,7 +210,7 @@ def test_rerun_with_a_broken_venv_rebuilds_it(tmp_path, release) -> None:
     install(tmp_path, release, "9.9.9")
     entry = tmp_path / "data" / "tld" / "venvs" / "9.9.9" / "bin" / "tld"
     entry.write_text("#!/bin/sh\necho broken\n")
-    r = run_installer(tmp_path, [], release)
+    r = run_installer(tmp_path, [], release, real_venv=True)
     assert r.returncode == 0, r.stderr
     assert "already installed" not in r.stdout
     assert tld_version(tmp_path) == "tld 9.9.9"

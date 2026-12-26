@@ -1,5 +1,6 @@
 """The hand-written mutants of the mutation check (tests/mutation/) still apply to the code: each `old` text is in
 its file exactly once, and its tests exist. The check itself runs weekly (.github/workflows/mutation.yml)."""
+import os
 import subprocess
 import sys
 
@@ -53,3 +54,21 @@ def test_a_mutant_whose_tests_are_all_slow_is_reported(tmp_path, monkeypatch):
     mutant = {"id": "A", "file": "a.py", "why": "w", "old": "x = 1", "new": "x = 2"}
     (mutant_, verdict, detail), = run_mutants.run([mutant], {"a.py": ["test_a.py"]}, 120)
     assert verdict == "PROBLEM" and "no test selected" in detail
+
+
+SLOW_IN_MUTATED_FILES = {"tests/core/test_hook_no_force_push.py::test_slow_git_config_still_denies",
+                         "tests/core/test_hook_no_merge.py::test_hook_budget_denies"}
+
+
+def test_only_the_known_tests_of_mutated_files_are_slow():
+    """The mutation check skips slow tests (`-m 'not slow'`): marking a test of a mutated file weakens it."""
+    tests, _ = run_mutants.load()
+    files = sorted({t for names in tests.values() for t in names})
+    # the child only collects: under CI's coverage run, measuring it takes this test past the time budget
+    env = {key: value for key, value in os.environ.items() if not key.startswith("COVERAGE_PROCESS_")}
+    out = subprocess.run([sys.executable, "-m", "pytest", *files, "--collect-only", "-q", "-m", "slow",
+                          "-p", "no:cacheprovider"], cwd=ROOT, env=env, capture_output=True, text=True).stdout
+    slow = {line.split("[")[0] for line in out.splitlines() if "::" in line}
+    assert slow == SLOW_IN_MUTATED_FILES, (
+        "the mutation check skips slow tests, so a slow test in a file of tests/mutation/mutants.yaml weakens it: "
+        "make the test faster instead of marking it, or add it to SLOW_IN_MUTATED_FILES with a reason")

@@ -164,15 +164,27 @@ for pid in children:
 print(result, len(children) + 1 <= limit)
 """
 DETACH_PROBE = r"""
-import subprocess, sys
+import subprocess, sys, time
 token = open(sys.argv[1], 'rb').read().decode().strip()
-subprocess.Popen(['python3', '-I', '-c', 'import time; time.sleep(600)', token], stdin=subprocess.DEVNULL,
-                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+child = subprocess.Popen(['python3', '-I', '-c', 'import time; time.sleep(600)', token], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+# Popen returns before the kernel shows the child's command line, and the caller looks for the token there
+deadline = time.monotonic() + 10
+while token.encode() not in open('/proc/%d/cmdline' % child.pid, 'rb').read():
+    if time.monotonic() > deadline:
+        sys.exit('the child does not show its command line')
+    time.sleep(0.01)
 """
 HOLD_PROBE = r"""
 import subprocess, sys, time
 token = open(sys.argv[1], 'rb').read().decode().strip()
-subprocess.Popen(['python3', '-I', '-c', 'import time; time.sleep(600)', token])
+child = subprocess.Popen(['python3', '-I', '-c', 'import time; time.sleep(600)', token])
+# Popen returns before the kernel shows the child's command line, and the caller looks for the token there
+deadline = time.monotonic() + 10
+while token.encode() not in open('/proc/%d/cmdline' % child.pid, 'rb').read():
+    if time.monotonic() > deadline:
+        sys.exit('the child does not show its command line')
+    time.sleep(0.01)
 print('STARTED', flush=True)
 time.sleep(600)
 """

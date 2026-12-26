@@ -652,7 +652,7 @@ def test_change_report_block_of_only_forged_lines_prints_the_marker(tmp_path, ca
     assert _only_block(tmp_path, capsys, "HTML page not stored: x", "html page n&#x3164;ot stored")[:2] == (0, MARKER + "\n")
 
 
-def test_change_report_random_blocks_refused_by_section_are_refused_alike(tmp_path, capsys):
+def _random_bodies():
     rng = random.Random(1234)
     pieces = [
         "ghp_aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF3hJ6", "npm_aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF3hJ6",
@@ -660,11 +660,17 @@ def test_change_report_random_blocks_refused_by_section_are_refused_alike(tmp_pa
         "&#x2800;", "&#x2800", "&#10240", "&#x34F;", "&#x180B", "\u3164", "&quot;", "&#39;", '"', "'",
         "word", "see", "token", "pass", " ", "#", "@", "\n", "\n", PHRASE, "HTML page not stored:",
     ]
+    return ["".join(rng.choice(pieces) for _ in range(rng.randint(1, 8))) for _ in range(2000)]
+
+
+# in four parts, so that no part comes near the time budget of a test without the marker `slow` (tests/budget.py);
+# the marker itself would hide the file from the mutation check
+@pytest.mark.parametrize("part", range(4))
+def test_change_report_random_blocks_refused_by_section_are_refused_alike(tmp_path, capsys, part):
     refused = 0
-    for _ in range(2000):
-        body = "".join(rng.choice(pieces) for _ in range(rng.randint(1, 8)))
+    for body in _random_bodies()[part::4]:
         want, got = _section_view(tmp_path, capsys, body)
         if want[0] != 0:
             refused += 1
             assert got == want, body
-    assert refused > 100
+    assert refused > 25  # more than 100 over the four parts

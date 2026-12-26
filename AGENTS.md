@@ -34,7 +34,7 @@ If you add, move or delete a doc, update its row in the same change.
 
 ## Commands
 
-- Tests: `python -m pytest tests -q` (Python 3.11+, PyYAML); `/dod` runs the full gate.
+- Tests: `python -m pytest tests -q -n auto --dist worksteal -m 'not slow'` while you work (about 2 minutes on 4 CPUs), without `-m` before you finish (about 5 minutes); Python 3.11+, `tests/requirements.txt`. `/dod` runs the full gate.
 - Profile: `cli/tld profile validate .tld/toolkit.yaml`
 - Docs index: `cli/tld ops docs-index check --index docs/README.md`
 - Evals after a playbook change: `python3 evals/run.py check-baseline`
