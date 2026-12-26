@@ -248,6 +248,12 @@ class Joined(Native):
 
 @pytest.fixture
 def joined(execution, repo, monkeypatch, tmp_path, request):
+    return Joined(execution, repo, monkeypatch, tmp_path, request, seeded=False)
+
+
+@pytest.fixture
+def installed(execution, repo, monkeypatch, tmp_path, request):
+    """With a verification seed: every fresh tree installs its requirements, which is what these tests check."""
     return Joined(execution, repo, monkeypatch, tmp_path, request)
 
 
@@ -256,7 +262,7 @@ TWO = {"example": [{"run": "test -f hello.txt"}, {"run": "grep -q after hello.tx
 
 @pytest.fixture
 def verified(execution, repo, monkeypatch, tmp_path, request):
-    return Joined(execution, repo, monkeypatch, tmp_path, request, verify=TWO)
+    return Joined(execution, repo, monkeypatch, tmp_path, request, verify=TWO, seeded=False)
 
 
 @pytest.fixture
@@ -281,7 +287,8 @@ def leaking(execution, repo, monkeypatch, tmp_path, request):
 
 
 @pytest.mark.slow
-def test_offline_worker_worktree_installs_with_no_network_and_no_variable(joined):
+def test_offline_worker_worktree_installs_with_no_network_and_no_variable(installed):
+    joined = installed
     joined.probe()
     ledger = joined.declined()
     assert ledger["state"] == "verified"
@@ -638,13 +645,15 @@ STEP = {"type": "step_finish", "sessionID": "SESSION", "part": {"reason": "tool-
 
 def enforce(joined, **limits):
     """The configuration with a `supervision` object; the preflight records it in the ledger's native facts."""
-    joined.write_config(verify_path=joined.path, verify_seed=str(joined.seed),
-                        verify_seed_sha256=verify_seed.digest(joined.seed),
+    seed = ({} if joined.seed is None else
+            {"verify_seed": str(joined.seed), "verify_seed_sha256": verify_seed.digest(joined.seed)})
+    joined.write_config(verify_path=joined.path, **seed,
                         supervision={"mode": "enforce", "probed_opencode_version": VERSION, **limits})
 
 
 @pytest.mark.slow
-def test_a_budget_used_by_earlier_attempts_limits_the_next_attempt_also_after_a_resume(joined):
+def test_a_budget_used_by_earlier_attempts_limits_the_next_attempt_also_after_a_resume(installed):
+    joined = installed
     enforce(joined, phase_max_requests=5)
     # attempt 1 completes with 3 requests and fails the trusted check; attempt 2 is interrupted after its first request
     script(joined, "example-1", edit="bad\n", events=[STEP, STEP])
@@ -658,9 +667,7 @@ def test_a_budget_used_by_earlier_attempts_limits_the_next_attempt_also_after_a_
     assert second["used"]["requests"] == 3  # attempt 2 got what was left
     # other limits are another installation: refused before anything starts
     calls = len(joined.calls())
-    joined.write_config(verify_path=joined.path, verify_seed=str(joined.seed),
-                        verify_seed_sha256=verify_seed.digest(joined.seed),
-                        supervision={"mode": "enforce", "probed_opencode_version": VERSION, "phase_max_requests": 50})
+    enforce(installed, phase_max_requests=50)
     with pytest.raises(Blocked, match="the installation changed since the interrupted run"):
         joined.run(resume=True)
     assert len(joined.calls()) == calls
@@ -671,7 +678,10 @@ def test_a_budget_used_by_earlier_attempts_limits_the_next_attempt_also_after_a_
     assert ledger["state"] == "verified"
     third = json.loads((joined.dir / "supervision" / "example-3.json").read_text())
     assert third["used"]["requests"] == 3 and third["usage"]["requests"] == 5 and third["outcome"] == "completed"
-    assert [a["number"] for a in ledger["phases"]["example"]["attempts"]] == [1, 2, 3]
+    attempts = ledger["phases"]["example"]["attempts"]
+    assert [a["number"] for a in attempts] == [1, 2, 3]
+    assert ledger["native"]["verify_seed_sha256"] == verify_seed.digest(joined.seed)
+    assert all((Path(a["worktree"]) / ".venv" / "pip.conf").is_file() for a in attempts)
 
 
 # -- Scenarios: Recovery succeeds, Recovery fails, Salvage fails a check --------------------------------------

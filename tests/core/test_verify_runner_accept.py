@@ -3,9 +3,12 @@ from __future__ import annotations
 
 import builtins
 import os
+import secrets
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import pytest
 
@@ -41,19 +44,36 @@ def _expected_pass_through() -> dict[str, bool]:
     }
 
 
+def _run_skipping_limits(canary):
+    return subprocess.run(
+        [sys.executable, str(ACCEPT), "--runner", str(RUNNER), "--canary", canary, "--skip", "limits",
+         "--timeout-seconds", "1", "--start-wait", "5", "--settle", "3"],
+        capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
+
+
+def _run_with_limits():
+    return subprocess.run([sys.executable, str(ACCEPT), "--runner", str(RUNNER), "--timeout-seconds", "1",
+                           "--start-wait", "5", "--settle", "1"], capture_output=True, text=True, timeout=300)
+
+
 @pytest.fixture(scope="module")
-def run():
+def runs():
+    """The two complete acceptance runs mostly wait; they run side by side."""
     with tempfile.TemporaryDirectory() as scratch:
         canary = os.path.join(scratch, "given-canary")
         with open(canary, "w") as out:
             out.write(CANARY_TEXT)
         os.chmod(canary, 0o644)
         os.chmod(scratch, 0o755)
-        done = subprocess.run(
-            [sys.executable, str(ACCEPT), "--runner", str(RUNNER), "--canary", canary, "--skip", "limits",
-             "--timeout-seconds", "1", "--start-wait", "5", "--settle", "3"],
-            capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
-    return done
+        with ThreadPoolExecutor(2) as pool:
+            skipped = pool.submit(_run_skipping_limits, canary)
+            limits = pool.submit(_run_with_limits)
+            return SimpleNamespace(skipped=skipped.result(), limits=limits.result())
+
+
+@pytest.fixture(scope="module")
+def run(runs):
+    return runs.skipped
 
 
 def _verdicts(done):
@@ -100,9 +120,8 @@ def test_verify_runner_accept_refuses_a_canary_it_cannot_test(canary):
     assert done.stdout == ""
 
 
-def test_verify_runner_accept_refuses_the_limit_probes_without_isolation():
-    done = subprocess.run([sys.executable, str(ACCEPT), "--runner", str(RUNNER), "--timeout-seconds", "1",
-                           "--start-wait", "5", "--settle", "1"], capture_output=True, text=True, timeout=300)
+def test_verify_runner_accept_refuses_the_limit_probes_without_isolation(runs):
+    done = runs.limits
     verdicts = _verdicts(done)
     assert all(verdicts[name] is False for name in LIMIT_CHECKS)
     assert done.stderr.count("not run:") == 3
@@ -178,8 +197,8 @@ def test_verify_runner_accept_fails_the_network_check_on_anything_but_done(outpu
 
 @pytest.mark.parametrize("script, options, expected", [
     ("sleep 30\n", {"start_wait": 0.5}, "the command did not start"),
-    ("echo STARTED\ntrap '' TERM\nwhile :; do sleep 1; done\n", {"settle": 1.0}, "the runner did not end on SIGTERM"),
-    ("echo STARTED\ntrap 'exit 3' TERM\nwhile :; do sleep 0.1; done\n", {}, "ended with 3, not by the signal"),
+    ("trap '' TERM\necho STARTED\nwhile :; do sleep 1; done\n", {"settle": 1.0}, "the runner did not end on SIGTERM"),
+    ("trap 'exit 3' TERM\necho STARTED\nwhile :; do sleep 0.1; done\n", {}, "ended with 3, not by the signal"),
     ("echo STARTED\nwhile :; do sleep 0.1; done\n", {}, True),
 ])
 def test_verify_runner_accept_cancel_waits_for_the_start_and_the_end(tmp_path, script, options, expected):
@@ -188,3 +207,28 @@ def test_verify_runner_accept_cancel_waits_for_the_start_and_the_end(tmp_path, s
     runner.write_text("#!/bin/sh\n" + script)
     runner.chmod(0o755)
     assert accept.check_cancel(_FakeContext(accept, runner=runner, **options)) == expected
+
+
+@pytest.mark.parametrize("probe", ["HOLD_PROBE", "DETACH_PROBE"])
+def test_verify_runner_accept_probe_shows_its_child_before_it_reports(tmp_path, probe):
+    """The check looks for the child by a token on its command line: the probe must not report before it shows."""
+    accept = _accept_module()
+    script = getattr(accept, probe)
+    for attempt in range(20):
+        token = "tvr" + secrets.token_hex(12)
+        token_file = tmp_path / f"token-{attempt}"
+        token_file.write_text(token)
+        process = subprocess.Popen(accept.py(script, token_file), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, start_new_session=True)
+        try:
+            if probe == "HOLD_PROBE":
+                assert process.stdout.readline() == b"STARTED\n"
+            else:
+                assert process.wait(timeout=30) == 0, process.stderr.read()
+            assert [pid for pid in accept.find_pids(token) if pid != process.pid], f"attempt {attempt}: no child yet"
+        finally:
+            accept.kill_group(process)
+            accept.kill_token(token)  # the detached child has a session of its own
+            process.wait()
+            process.stdout.close()
+            process.stderr.close()
