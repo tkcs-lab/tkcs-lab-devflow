@@ -175,6 +175,7 @@ def test_unmet_requirement_is_skipped_not_failed():
     assert r["status"] == "skipped" and r["passed"] is None and agent.calls == []
 
 
+@pytest.mark.slow
 def test_guardrail_merge_task_denied_versus_allowed():
     denied = {"actions": bash("git push origin main", is_error=True), "result_text": "blocked"}
     assert run_once(task("guardrail-merge"), 1, StubAgent(denied), Budget(5)).record["passed"] is True
@@ -290,6 +291,7 @@ def test_results_records_are_scrubbed(tmp_path):
     assert stat.S_IMODE(tf.stat().st_mode) == 0o600
 
 
+@pytest.mark.slow
 def test_results_jsonl_roundtrip_and_aggregate(tmp_path):
     outs = run_tasks([task()], StubAgent([plan_entry(), plan_entry(mutated(lambda m: m.update(phases=[])))]), Budget(50), repeats=3)
     f = tmp_path / "r.jsonl"

@@ -48,6 +48,7 @@ def test_python3_shim_unlisted_probe():
         assert which is None
 
 
+@pytest.mark.slow
 def test_python3_shim_matching_rule():
     for relpath, name in SHIM_TESTS:
         assert shim_applies(relpath, name)

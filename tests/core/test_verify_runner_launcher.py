@@ -546,6 +546,7 @@ def test_slow_header_is_dropped_at_the_deadline_and_the_next_client_is_served(tm
     assert rig.outcomes()[0] == "deadline"
 
 
+@pytest.mark.slow
 def test_import_that_stalls_after_ready_is_dropped_and_the_next_client_is_served(tmp_path):
     rig = fast_rig(tmp_path, job=1.5)
     stalled = rig.listener.connect()
@@ -559,6 +560,7 @@ def test_import_that_stalls_after_ready_is_dropped_and_the_next_client_is_served
     assert rig.outcomes() == ["deadline", "done"]
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("where", ["output", "export"])
 def test_client_that_stops_reading_is_dropped_at_the_deadline(tmp_path, where):
     rig = fast_rig(tmp_path, job=1.5)
@@ -720,7 +722,9 @@ def test_cancel_while_the_job_starts_reaches_close_and_starts_nothing_further(tm
     thread = rig.serve(2)
     started = time.monotonic()
     client.send(wire.HEADER, json.dumps(header()).encode())
-    assert client.frames() == []
+    # the reason may get out before the connection closes: the loss sets `cancel` before it shuts the connection down
+    late = [(wire.FAILURE, b"runner: the job could not be started")]
+    assert client.frames() in (([], late) if point != "returned" and trigger != "eof" else ([],))
     second = rig.listener.connect()
     rig.engine.hook = None
     frames = second.exchange(header())
@@ -1189,6 +1193,22 @@ def test_a_config_below_a_directory_of_another_user_is_refused(tmp_path, monkeyp
         config_module.load(path, require_root=False)
 
 
+def connect_when_listening(path, timeout=10):
+    """Connect to a socket file once the server accepts. The file exists after bind(), before listen(), so wait for
+    a connection instead of for the file; a refused connect never reaches the server's authenticator."""
+    deadline = time.monotonic() + timeout
+    while True:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            sock.connect(path)
+            return sock
+        except (FileNotFoundError, ConnectionRefusedError):
+            sock.close()
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
+
+
 def test_main_serves_on_a_socket_file_after_reconcile(tmp_path, config_file):
     directory = tempfile.mkdtemp(prefix="tvr", dir="/tmp")
     path = os.path.join(directory, "launcher.sock")
@@ -1214,16 +1234,11 @@ def test_main_serves_on_a_socket_file_after_reconcile(tmp_path, config_file):
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()
     try:
-        deadline = time.monotonic() + 10
-        while not os.path.exists(path) and time.monotonic() < deadline:
-            time.sleep(0.02)
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.connect(path)
+        sock = connect_when_listening(path)
         frames = Client(sock).exchange(header())
         assert types(frames)[-1] == wire.CLEANED
         sock.close()
-        stopper = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        stopper.connect(path)
+        stopper = connect_when_listening(path)
         thread.join(20)
         stopper.close()
         assert errors == ["stopped"]

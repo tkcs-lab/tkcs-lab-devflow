@@ -206,12 +206,14 @@ def test_verify_seed_preparation_failure_stops_without_running_the_command(env):
         env.verify(["true"], seed=seed)
 
 
+@pytest.mark.slow
 def test_verify_seed_preparation_timeout_stops_for_a_human(env):
     seed = make_seed(env.tmp / "s2", **{"prepare-env": "#!/bin/sh\nsleep 30\n"})
     with pytest.raises(NeedsHuman, match=r"prepare-env failed"):
         env.verify(["true"], seed=seed, verify_seconds=1)
 
 
+@pytest.mark.slow
 def test_verify_seed_command_timeout_is_still_a_timed_out_check(env):
     rows = env.verify(["sleep 30"], verify_seconds=1)
     assert rows[0].exit.state == State.TIMED_OUT
@@ -316,6 +318,7 @@ def test_verify_seed_faults_during_verification_stop_for_a_human(env):
         env.verify(["true"], sha=sha)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("failure", ["fails", "times out"])
 def test_verify_seed_preparation_stop_is_never_retried(env, failure):
     from types import SimpleNamespace

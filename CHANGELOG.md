@@ -5,6 +5,14 @@ entry of the released version at the top of the GitHub release, above the list o
 
 ## [Unreleased]
 
+### Changed
+
+- This repository's tests run in parallel (`pytest-xdist`) and in two tiers: `verify.fast` leaves out the tests marked `slow`, `verify.dod` and CI run everything. The full suite takes about 5 minutes on four CPUs instead of about 33. A deployed verification seed must be rebuilt (issue 155): it has to hold `pytest-xdist` and `execnet` (`tools/verify-seed/build`), and `verify_seed_sha256` is set to the new digest. The dod gate reads `verify.dod` from the default branch, so an open branch must merge main first: without `pytest-xdist` in its `tests/requirements.txt`, `-n auto` fails there.
+
+### Fixed
+
+- The verify runner's acceptance script no longer reports a pass for `cancel` and `detached_child` when it looks before the leftover process shows its command line (issue 155).
+
 ## [2.4.0] - 2026-12-26
 
 ### Added

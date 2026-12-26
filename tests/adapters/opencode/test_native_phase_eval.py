@@ -25,6 +25,8 @@ import implement
 from tld.workers.native import NativeController
 from tld.workers.repository import Blocked, NeedsHuman
 
+pytestmark = pytest.mark.slow
+
 RECOVERY = "orphan session recovery"
 
 

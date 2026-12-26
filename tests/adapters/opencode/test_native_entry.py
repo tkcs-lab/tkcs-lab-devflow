@@ -109,7 +109,7 @@ class Quiet(BaseHTTPRequestHandler):
 
 def serve(request):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Quiet)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
     thread.start()
 
     def stop():
@@ -378,6 +378,7 @@ def test_resume_is_exclusive_with_the_other_recovery_flags(monkeypatch, capsys):
 # -- preflight --------------------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_preflight_version_mismatch(nat):
     # the assets are inconsistent: a modified file, then an empty directory
     listed = sorted(assets_state.check(nat.assets).manifest["files"])[0]
@@ -442,9 +443,9 @@ def test_preflight_does_not_follow_redirects(nat):
 
     Quiet.do_GET, original = lambda self: seen.append(self.path) or self.send_error(200), Quiet.do_GET
     try:
-        threading.Thread(target=other.serve_forever, daemon=True).start()
+        threading.Thread(target=other.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
         front = ThreadingHTTPServer(("127.0.0.1", 0), Redirect)
-        threading.Thread(target=front.serve_forever, daemon=True).start()
+        threading.Thread(target=front.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
         nat.write_config(server=f"http://127.0.0.1:{front.server_address[1]}")
         native_preflight.check(nat.config(), nat.project)
         assert seen == []
@@ -487,6 +488,7 @@ def test_interrupt_helper_works_when_sigint_is_inherited_as_ignored(tmp_path):
         time.sleep(30)
 
 
+@pytest.mark.slow
 def test_resume_refuses_a_different_scope_file(nat, tmp_path):
     nat.mode("sleep")
     interrupt_when_ready(nat.tmp / "ready")
@@ -501,6 +503,7 @@ def test_resume_refuses_a_different_scope_file(nat, tmp_path):
         nat.run(resume=True, scopes=scopes)
 
 
+@pytest.mark.slow
 def test_resume_refuses_scopes_that_differ_from_the_interrupted_run(cross_execution, nat):
     """A scope-file (manual route) approval: the scopes differ from the ones the run was interrupted with."""
     execution = cross_execution
@@ -652,6 +655,7 @@ def test_native_fresh_run_refuses_existing_ledger_and_branch(nat):
 # -- real controller, fake opencode ---------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_native_run_end_to_end_with_fake_opencode(nat):
     ledger = nat.declined()
     assert ledger["runtime"] == "native" and ledger["state"] == "verified" and ledger["interrupted"] is False
@@ -694,6 +698,7 @@ def test_native_run_failed_attempt_keeps_evidence(nat):
         assert mine[-1]["outcome"] == "failed" and mine[2]["session"] == SESSION
 
 
+@pytest.mark.slow
 def test_native_parallelism_capped_by_config(nat):
     nat.declined(parallelism=2)  # two independent phases, `max_parallel` 1: one after the other, no capacity error
     assert [call["parallelism"] for call in nat.factory_calls] == [1]
@@ -708,6 +713,7 @@ def test_native_parallelism_capped_by_config(nat):
             live.discard(row["task"])
 
 
+@pytest.mark.slow
 def test_ctrl_c_with_native_controller_journals_cancelled(nat):
     nat.mode("sleep")
     interrupt_when_ready(nat.tmp / "ready")
@@ -732,6 +738,7 @@ def test_ctrl_c_with_native_controller_journals_cancelled(nat):
     assert ledger["phases"]["example"]["attempts"][1]["label"] == "example-2"
 
 
+@pytest.mark.slow
 def test_resume_records_orphan_from_journal(nat):
     nat.mode("first_sleep")
     interrupt_when_ready(nat.tmp / "ready")

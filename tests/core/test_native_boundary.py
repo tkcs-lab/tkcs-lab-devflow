@@ -425,6 +425,7 @@ def test_the_captured_unsuccessful_exports_never_confirm(name):
     assert opencode_run.settled(data, session, cwd) is (name != "p2killed-export-1.json")
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("plan", [{"drop_last": True}, {"time": {"idle": 1}}, {"info": {"outcome": "failed"}}])
 def test_a_completed_turn_without_terminal_success_evidence_is_no_proposal(env, plan):
     with env.make(executable=client(env, edit="after\n", **plan)) as controller:
@@ -449,6 +450,7 @@ class BlockedStderr:
         self.release.wait()
 
 
+@pytest.mark.slow
 def test_a_blocked_notification_consumer_never_holds_up_cancel_or_shutdown(env, monkeypatch):
     stderr = BlockedStderr()
     monkeypatch.setattr(sys, "stderr", stderr)

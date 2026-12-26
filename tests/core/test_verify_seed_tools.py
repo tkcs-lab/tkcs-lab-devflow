@@ -104,6 +104,7 @@ def test_verify_seed_tools_scripts_are_posix_sh_executables_with_set_eu():
         assert "bash" not in text and "nohup" not in text and "&\n" not in text.replace("&&\n", "")
 
 
+@pytest.mark.slow
 def test_verify_seed_tools_prepare_env_installs_a_wheel_offline_and_writes_pip_conf(tmp):
     seed = make_seed(tmp)
     tree = make_tree(tmp / "tree")
@@ -125,6 +126,7 @@ def test_verify_seed_tools_prepare_env_installs_a_wheel_offline_and_writes_pip_c
     assert failed.returncode != 0
 
 
+@pytest.mark.slow
 def test_verify_seed_tools_prepare_env_needs_the_wheel_not_only_the_pin(tmp):
     seed = make_seed(tmp)
     tree = make_tree(tmp / "tree", requirements="tinypkg==1.0\n")
@@ -147,6 +149,7 @@ def test_verify_seed_tools_prepare_env_fails_when_venv_is_not_ignored(tmp):
     assert not (tree / ".venv").exists()
 
 
+@pytest.mark.slow
 def test_verify_seed_tools_prepare_env_fails_when_a_wheel_is_missing(tmp):
     seed = make_seed(tmp)
     (seed / "wheels" / "tinypkg-1.0-py3-none-any.whl").unlink()
@@ -191,12 +194,14 @@ def test_verify_seed_tools_prepare_env_never_lets_pip_read_a_hidden_or_local_req
     assert done.returncode != 0 and "plain name and version" in done.stderr and not (tree / ".venv").exists()
 
 
+@pytest.mark.slow
 def test_verify_seed_tools_prepare_env_accepts_extras_markers_and_comments(tmp):
     seed = make_seed(tmp)
     tree = make_tree(tmp / "tree", requirements="# pins\ntinypkg[x]>=1.0,<2 ; python_version >= '3'  # note\n")
     run([str(seed / "bin" / "prepare-env")], tree, hostile_env(tmp, TLD_VERIFY_SEED=str(seed)))
 
 
+@pytest.mark.slow
 def test_verify_seed_tools_prepare_env_refuses_an_existing_venv_and_ignores_shadowing_modules(tmp):
     seed = make_seed(tmp)
     tree = make_tree(tmp / "tree")
@@ -386,6 +391,7 @@ def test_verify_seed_tools_build_with_a_trusted_hash_manifest_checks_every_wheel
 # -- the check command --------------------------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_verify_seed_tools_check_runs_two_commands_each_in_its_own_prepared_tree(tmp):
     seed = make_seed(tmp)
     project = tmp / "project"

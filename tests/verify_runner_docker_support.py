@@ -179,6 +179,8 @@ class Host:
         self.image = os.environ.get(IMAGE_VARIABLE)
         if not self.image:
             unavailable(f"{IMAGE_VARIABLE} is not set")
+        if "PYTEST_XDIST_WORKER" in os.environ:
+            pytest.fail("the Docker tests of the verify runner share one slice: run them without -n")
         self._undo = None
         self.base = None
         self.thread = None

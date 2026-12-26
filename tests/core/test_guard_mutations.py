@@ -16,8 +16,11 @@ from tld.guard._wrappers import script_command, strip_wrapper
 from tld.dod.gate import state_dir
 
 
+_RNG = random.Random(155)  # seeded: every pytest-xdist worker must collect the same test names
+
+
 def _rand(n, alphabet=string.ascii_letters + string.digits):
-    return "".join(random.choices(alphabet, k=n))
+    return "".join(_RNG.choices(alphabet, k=n))
 
 
 # ---- no-merge: DELETE / POST to the contents API on the main branch ------------------------------

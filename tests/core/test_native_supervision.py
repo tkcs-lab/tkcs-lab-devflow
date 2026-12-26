@@ -377,6 +377,7 @@ def test_the_budget_of_earlier_attempts_is_added_to_this_turn(env):
     assert result.outcome == "completed" and result.commit  # 1 earlier + 2 = 3, not above the budget
 
 
+@pytest.mark.slow
 def test_a_stopped_turn_that_is_not_shown_finished_is_unsettled_and_stops_for_a_human(env, settle):
     (env.tmp / "unsettled").write_text("1")
     env.script(SLOW, edit=False)
@@ -691,6 +692,7 @@ def test_a_settled_capability_violation_keeps_its_outcome(env, settle):
         "capability_violation"]
 
 
+@pytest.mark.slow
 def test_a_capability_violation_that_is_not_shown_finished_becomes_unsettled_and_still_stops(env, settle):
     (env.tmp / "unsettled").write_text("1")
     env.script(late=[FORBIDDEN], oneshot=True)

@@ -23,9 +23,9 @@ git:
 
 verify:
   fast:
-    - "python3 -m venv --upgrade-deps .venv && .venv/bin/python -m pip install -q -r tests/requirements.txt && .venv/bin/python -m pytest tests -q"
+    - "python3 -m venv --upgrade-deps .venv && .venv/bin/python -m pip install -q -r tests/requirements.txt && .venv/bin/python -m pytest tests -q -n auto --dist worksteal -m 'not slow'"
   dod:
-    - "python3 -m venv --upgrade-deps .venv && .venv/bin/python -m pip install -q -r tests/requirements.txt && .venv/bin/python -m pytest tests -q"
+    - "python3 -m venv --upgrade-deps .venv && .venv/bin/python -m pip install -q -r tests/requirements.txt && .venv/bin/python -m pytest tests -q -n auto --dist worksteal"
     - ".venv/bin/python cli/tld profile validate src/tld/templates/toolkit.yaml --no-file-checks"
     - ".venv/bin/python cli/tld profile validate .tld/toolkit.yaml"
     - ".venv/bin/python cli/tld ops repo-admin validate-policy src/tld/templates/admin-policy.yaml"

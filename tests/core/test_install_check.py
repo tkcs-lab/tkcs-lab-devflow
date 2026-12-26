@@ -101,6 +101,7 @@ def test_install_check_interrupted_apply_is_visible(tmp_path, monkeypatch):
         assert state.check(t).problems == []
 
 
+@pytest.mark.slow
 def test_install_check_never_healthy_while_locked_or_pending(target):
     install(target)
     (target / assets.LOCK).write_text(json.dumps({"pid": 1, "host": "h", "since": "2026-01-01T00:00:00Z"}))

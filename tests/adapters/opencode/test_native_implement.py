@@ -32,6 +32,8 @@ from tld.workers.local import MAX_PROMPT_BYTES, Controller, Job, Kind, Lifecycle
 from tld.workers.process import Exit, State
 from tld.workers.repository import Blocked, Change, File, NeedsHuman, Repository, materialize
 
+pytestmark = pytest.mark.slow
+
 REF = f"refs/heads/{BRANCH}"
 FINDING = {"phase": "example", "path": "hello.txt", "detail": "line 1: fix the example", "blocking": True}
 LEGACY_ABSENT = {"runtime", "native", "orphan_sessions", "resumes", "worktrees", "session", "worktree", "outcome",

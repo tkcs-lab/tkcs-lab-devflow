@@ -2,6 +2,8 @@
 import hashlib
 import json
 
+import pytest
+
 from test_native_reliability import joined, script  # noqa: F401
 from test_native_entry import SESSION, VERSION  # noqa: F401
 from test_implement import execution  # noqa: F401
@@ -9,6 +11,8 @@ from test_plan import repo  # noqa: F401
 from test_worker import runner_fixture  # noqa: F401
 
 from tld.ops import native_report
+
+pytestmark = pytest.mark.slow
 
 
 def tree(root):

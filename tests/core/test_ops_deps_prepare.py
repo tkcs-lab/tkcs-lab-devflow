@@ -12,7 +12,6 @@ from hooks_helpers import git, make_repo_with_origin
 from tld.guard import trust
 from tld.ops import deps_checks, deps_prepare
 
-pytestmark = pytest.mark.slow
 
 SHA_A, SHA_B = "a" * 40, "b" * 40
 BOT = ("dependabot[bot]", "49699333+dependabot[bot]@users.noreply.github.com")
