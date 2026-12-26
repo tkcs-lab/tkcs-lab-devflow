@@ -115,9 +115,11 @@ def _repo_state(path) -> tuple:
                 continue
             st = os.lstat(p)
             if stat.S_ISDIR(st.st_mode):
-                entries.append((str(p.relative_to(root)), st.st_mode, 0, 0))
+                entries.append((str(p.relative_to(root)), st.st_mode, 0, 0, b""))
             else:
-                entries.append((str(p.relative_to(root)), st.st_mode, st.st_size, st.st_mtime_ns))
+                # the guards' state files are compared by content too: a rewrite can keep size and mtime
+                data = p.read_bytes() if p.parent == root / ".git" / "tld" and stat.S_ISREG(st.st_mode) else b""
+                entries.append((str(p.relative_to(root)), st.st_mode, st.st_size, st.st_mtime_ns, data))
     entries.sort()
     return tuple(entries), (root / ".git" / "HEAD").read_bytes(), (root / ".git" / "config").read_bytes()
 
