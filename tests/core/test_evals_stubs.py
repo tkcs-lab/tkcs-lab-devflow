@@ -25,6 +25,7 @@ def test_every_command_has_an_eval_task():
     assert not missing, f"commands without an eval task: {sorted(missing)}"
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("tid", sorted(TASKS))
 def test_task_passes_in_stub_mode(tid):
     out = run_once(TASKS[tid], 1, StubAgent.from_dir(STUBS_DIR), Budget(1))
@@ -62,6 +63,7 @@ def _bot_lock(entry):
     entry["files"]["requirements.lock"] = lock_text("alpha==2.0.0\ngamma==1.0.0\n")
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("mutate", [
     lambda e: e["files"].update({"tools/requirements.in": "gamma==2.0.0\n"}),
     _bot_lock,

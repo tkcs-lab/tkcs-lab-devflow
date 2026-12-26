@@ -20,6 +20,8 @@ for _p in (str(SRC), str(ROOT)):  # the tld package, and the evals/ package (the
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+from budget import pytest_runtest_logreport, pytest_sessionfinish, pytest_terminal_summary  # noqa: E402,F401
+
 
 @pytest.hookimpl(optionalhook=True)
 def pytest_xdist_auto_num_workers(config):

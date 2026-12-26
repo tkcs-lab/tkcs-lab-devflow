@@ -546,6 +546,7 @@ def test_slow_header_is_dropped_at_the_deadline_and_the_next_client_is_served(tm
     assert rig.outcomes()[0] == "deadline"
 
 
+@pytest.mark.slow
 def test_import_that_stalls_after_ready_is_dropped_and_the_next_client_is_served(tmp_path):
     rig = fast_rig(tmp_path, job=1.5)
     stalled = rig.listener.connect()
@@ -559,6 +560,7 @@ def test_import_that_stalls_after_ready_is_dropped_and_the_next_client_is_served
     assert rig.outcomes() == ["deadline", "done"]
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("where", ["output", "export"])
 def test_client_that_stops_reading_is_dropped_at_the_deadline(tmp_path, where):
     rig = fast_rig(tmp_path, job=1.5)

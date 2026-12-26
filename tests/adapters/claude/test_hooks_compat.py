@@ -155,6 +155,7 @@ def normalise(text):
     return " ".join(text.split())
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("command_name", sorted(COMPAT))
 def test_documented_operations_pass_every_hook(feature_repo, command_name):
     doc = normalise((PLAYBOOKS / f"{command_name}.md").read_text())
