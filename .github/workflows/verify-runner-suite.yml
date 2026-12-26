@@ -1,0 +1,259 @@
+name: verify-runner-suite
+
+# Plan 153, phase p6b. The whole test suite of this repository, unsplit, through the real verify runner (client,
+# launcher, holder, command container, the shipped slice) at the limits of the example configuration: 1 CPU, 2 GiB,
+# 64 processes, 512 MiB of scratch. One seeded check holds the suite twice (`verify.fast` and `verify.dod`), so the job
+# takes well over an hour. It runs on pull requests that touch the runner and on request; a workflow can be dispatched
+# only once it is on the default branch, so it first runs on the pull request that adds it.
+#
+# The launcher is the real one (`deploy/verify-runner`), started through the test-only wrapper that the Docker tests use:
+# the host process of this job is not the controller container, so the peer check is replaced and the configuration may
+# belong to the job's user. Nothing else is changed: limits, validation, cleanup and the container flags are the
+# runner's own, and no limit or assertion is raised or removed to make the suite pass.
+
+on:
+  pull_request:
+    paths:
+      - "deploy/verify-runner/**"
+      - "tests/fixtures/verify-runner/**"
+      - ".github/workflows/verify-runner-suite.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  suite:
+    # never a self-hosted runner: the job installs a systemd slice and reconfigures Docker
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    concurrency:
+      group: verify-runner-suite-${{ github.ref }}
+      cancel-in-progress: true
+    env:
+      VERIFY_IMAGE: verify-runner-test:suite
+      GIT_TERMINAL_PROMPT: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install the test requirements
+        run: python -m pip install -r tests/requirements.txt
+      - name: Use the systemd cgroup driver and do not pipe core dumps (the preflight of the runner requires both)
+        run: |
+          set -euo pipefail
+          if [ "$(docker info --format '{{.CgroupDriver}}')" != systemd ]; then
+            if [ -s /etc/docker/daemon.json ]; then
+              sudo jq '. + {"exec-opts": ["native.cgroupdriver=systemd"]}' /etc/docker/daemon.json | sudo tee /etc/docker/daemon.json.new
+            else
+              echo '{"exec-opts": ["native.cgroupdriver=systemd"]}' | sudo tee /etc/docker/daemon.json.new
+            fi
+            sudo mv /etc/docker/daemon.json.new /etc/docker/daemon.json
+            sudo systemctl restart docker
+          fi
+          sudo sysctl -w kernel.core_pattern=core
+          test "$(docker info --format '{{.CgroupDriver}}')" = systemd
+          docker info --format 'cgroup {{.CgroupVersion}} driver {{.CgroupDriver}} engine {{.ServerVersion}}'
+      - name: Build the verifier image
+        run: docker build --tag "$VERIFY_IMAGE" --file tests/fixtures/verify-runner/Dockerfile tests/fixtures/verify-runner
+      - name: Install the shipped slice
+        run: |
+          set -euo pipefail
+          sudo install -m 0644 deploy/verify-runner/systemd/tldverify.slice /etc/systemd/system/tldverify.slice
+          sudo systemctl daemon-reload
+          sudo systemctl start tldverify.slice
+          for name in cpu.max memory.max memory.swap.max pids.max; do
+            echo "$name $(cat /sys/fs/cgroup/tldverify.slice/$name)"
+          done
+      - name: Build the verification seed (the only step that needs the network)
+        run: |
+          set -euo pipefail
+          TLD="$PWD/cli/tld" tools/verify-seed/build "$RUNNER_TEMP/seed" | tee "$RUNNER_TEMP/seed-build.txt"
+          echo "SEED_SHA256=$(tail -n 1 "$RUNNER_TEMP/seed-build.txt")" >> "$GITHUB_ENV"
+      - name: Prepare the project to check, the runner and the native configuration
+        run: |
+          set -euo pipefail
+          # a clone whose profile also prints the skipped tests (`-rs`); the commands are otherwise those of this repository
+          git clone -q "$PWD" "$RUNNER_TEMP/project"
+          git -C "$RUNNER_TEMP/project" checkout -q --detach "$(git rev-parse HEAD)"
+          (cd "$RUNNER_TEMP/project" && "$GITHUB_WORKSPACE/cli/tld" profile base fetch)
+          sed -i 's/pytest tests -q"/pytest tests -q -rs"/' "$RUNNER_TEMP/project/.tld/toolkit.yaml"
+          test "$(grep -c 'pytest tests -q -rs"' "$RUNNER_TEMP/project/.tld/toolkit.yaml")" = 2
+          git -C "$RUNNER_TEMP/project" -c user.name=ci -c user.email=ci@example.invalid commit -q -am "Print the skipped tests"
+          echo "PROJECT_COMMIT=$(git -C "$RUNNER_TEMP/project" rev-parse HEAD)" >> "$GITHUB_ENV"
+          python3 - <<'PY'
+          import json, os, shutil, subprocess
+          from pathlib import Path
+
+          tmp, repo = Path(os.environ["RUNNER_TEMP"]), Path.cwd()
+          image = subprocess.check_output(["docker", "image", "inspect", "--format", "{{.Id}}",
+                                           os.environ["VERIFY_IMAGE"]], text=True).strip()
+          for name in ("worktrees", "assets", "run"):
+              (tmp / name).mkdir()
+          launcher = json.loads((repo / "deploy/verify-runner/config/launcher.example.json").read_text())
+          launcher.update(image=image, workload_uid=os.getuid(), workload_gid=os.getgid(),
+                          worktree_root=str(tmp / "worktrees"), scratch_root="/tmp", ro_mounts=[],
+                          python="/usr/local/bin/python", docker=shutil.which("docker"),
+                          package_dir=str(tmp / "package"))
+          # the package directory as the installer lays it out: the preflight refuses any other item in it
+          (tmp / "package" / "bin").mkdir(parents=True)
+          shutil.copy(repo / "deploy/verify-runner/bin/tld-verify-launcher", tmp / "package/bin/tld-verify-launcher")
+          (tmp / "package" / "tld_verify_runner").mkdir()
+          for module in (repo / "deploy/verify-runner/tld_verify_runner").glob("*.py"):
+              shutil.copy(module, tmp / "package/tld_verify_runner" / module.name)
+          (tmp / "launcher.json").write_text(json.dumps(launcher, indent=2))
+          client = tmp / "client"
+          (client / "bin").mkdir(parents=True)
+          shutil.copytree(repo / "deploy/verify-runner/tld_verify_runner", client / "tld_verify_runner",
+                          ignore=shutil.ignore_patterns("__pycache__"))
+          source = (repo / "deploy/verify-runner/bin/tld-verify-runner").read_text().splitlines(keepends=True)
+          runner = client / "bin" / "tld-verify-runner"
+          runner.write_text(f"#!{shutil.which('python3')} -I\n" + "".join(source[1:]))
+          runner.chmod(0o755)
+          (client / "client.json").write_text(json.dumps({
+              "socket": str(tmp / "launcher.sock"), "worktree_root": str(tmp / "worktrees"), "scratch_root": "/tmp",
+              "interpreters": ["/usr/local/bin/python", "/usr/local/bin/python3", "/usr/local/bin/python3.13"]}))
+          native = {
+              "version": 1, "server": "http://127.0.0.1:1", "executable": "/bin/true", "opencode_version": "2.6.4",
+              "models": {"fast": "m/x", "standard": "m/x", "strong": "m/x"}, "local_models": ["m/x"],
+              "agents": {"implement": "i", "review": "r"}, "worktree_root": str(tmp / "worktrees"),
+              "assets_dir": str(tmp / "assets"), "verify_path": "/usr/local/bin:/usr/bin:/bin",
+              "deadline_seconds": 7200, "stall_seconds": 7200, "verify_seconds": 7200, "output_bytes": 16777216,
+              "max_parallel": 1, "runner": str(runner), "verify_seed": str(tmp / "seed"),
+              "verify_seed_sha256": os.environ["SEED_SHA256"]}
+          (tmp / "native.json").write_text(json.dumps(native, indent=2))
+          PY
+      - name: Start the launcher
+        run: |
+          set -euo pipefail
+          VERIFY_RUNNER_WRAPPER_AUTH=none nohup python3 tests/verify_runner_launcher_wrapper.py --config "$RUNNER_TEMP/launcher.json" \
+            --socket "$RUNNER_TEMP/launcher.sock" --runtime-dir "$RUNNER_TEMP/run" > "$RUNNER_TEMP/launcher.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/launcher.pid"
+          for _ in $(seq 1 60); do
+            [ -S "$RUNNER_TEMP/launcher.sock" ] && break
+            kill -0 "$(cat "$RUNNER_TEMP/launcher.pid")" || { cat "$RUNNER_TEMP/launcher.log"; exit 1; }
+            sleep 1
+          done
+          test -S "$RUNNER_TEMP/launcher.sock"
+      - name: Run the whole suite unsplit through the runner (verify.fast and verify.dod)
+        run: |
+          set -uo pipefail
+          export SUITE_OUTPUT="$RUNNER_TEMP/suite-output.txt"
+          : > "$SUITE_OUTPUT"
+          cat > "$RUNNER_TEMP/driver.py" <<'PY'
+          # `python -m tld.workers.verify_seed check`, with the output of every command also written to a file
+          import os, sys
+          from tld.workers import verify_seed
+          from tld.workers.native import NativeController
+
+          original = NativeController._check
+
+
+          def recording(self, tree, home, argv, run):
+              outcome = original(self, tree, home, argv, run)
+              with open(os.environ["SUITE_OUTPUT"], "ab") as out:
+                  out.write(f"\n=== command ended: {outcome.state.value} exit {outcome.code}\n".encode())
+                  out.write((outcome.stdout or b"") + (outcome.stderr or b""))
+              return outcome
+
+
+          NativeController._check = recording
+          sys.exit(verify_seed.main(sys.argv[1:]))
+          PY
+          cat > "$RUNNER_TEMP/sampler.py" <<'PY'
+          # the largest scratch volume in use (bytes of its tmpfs), sampled every 5 seconds
+          import subprocess, sys, time
+
+          peak = 0
+          while True:
+              time.sleep(5)
+              names = subprocess.run(["docker", "volume", "ls", "-q", "--filter", "name=tvr-"],
+                                     capture_output=True, text=True).stdout.split()
+              for name in names:
+                  mount = subprocess.run(["docker", "volume", "inspect", "--format", "{{.Mountpoint}}", name],
+                                         capture_output=True, text=True).stdout.strip()
+                  used = subprocess.run(["sudo", "df", "--output=fstype,used", "-B1", mount], capture_output=True,
+                                        text=True).stdout.split()
+                  # before the tmpfs is mounted, df answers for the host's filesystem: that is not scratch use
+                  if used[-2:-1] == ["tmpfs"] and used[-1].isdigit():
+                      peak = max(peak, int(used[-1]))
+              with open(sys.argv[1], "w") as out:
+                  out.write(str(peak))
+          PY
+          python3 "$RUNNER_TEMP/sampler.py" "$RUNNER_TEMP/scratch-peak.txt" &
+          sampler=$!
+          started=$SECONDS
+          status=0
+          PYTHONPATH="$PWD/src" python3 "$RUNNER_TEMP/driver.py" check --native-config "$RUNNER_TEMP/native.json" \
+            --project "$RUNNER_TEMP/project" --commit "$PROJECT_COMMIT" || status=$?  # the shell runs with -e: a failed check must still be reported
+          duration=$((SECONDS - started))
+          kill "$sampler" 2>/dev/null || true
+          echo "SUITE_STATUS=$status" >> "$GITHUB_ENV"
+          echo "SUITE_SECONDS=$duration" >> "$GITHUB_ENV"
+          exit 0
+      - name: Report and judge the run
+        run: |
+          set -uo pipefail
+          python3 - <<'PY'
+          import os, re, sys
+          from collections import Counter
+          from pathlib import Path
+
+          tmp = Path(os.environ["RUNNER_TEMP"])
+          text = (tmp / "suite-output.txt").read_text(errors="replace")
+          memory = Path("/sys/fs/cgroup/tldverify.slice/memory.peak")
+          peak = int(memory.read_text()) if memory.exists() else None
+          scratch = int((tmp / "scratch-peak.txt").read_text() or 0) if (tmp / "scratch-peak.txt").exists() else None
+          mib = lambda value: "unknown" if value is None else f"{value / 1048576:.0f} MiB"   # noqa: E731
+          runs = [dict((word, int(count)) for count, word in re.findall(r"(\d+) (passed|skipped|failed|errors?)", line))
+                  for line in re.findall(r"^=*\s*(\d+ (?:passed|failed|skipped|error)[^\n]* in [0-9.]+s[^\n]*)$", text, re.M)]
+          expected = Counter()
+          for line in Path("tests/fixtures/verify-runner/expected-skips.txt").read_text().splitlines():
+              if line.strip() and not line.startswith("#"):
+                  count, _, rest = line.partition(" ")
+                  expected[rest] += int(count)
+          skips = []
+          for section in text.split("\n=== command ended:")[1:]:
+              found = Counter()
+              for count, path, reason in re.findall(r"^SKIPPED \[(\d+)\] ([^:]+):\d+: (.*)$", section, re.M):
+                  found[f"{path}: {reason}"] += int(count)
+              if found:
+                  skips.append(found)
+          lines = [f"status {os.environ['SUITE_STATUS']}, {os.environ['SUITE_SECONDS']} s, memory peak of the slice "
+                   f"{mib(peak)}, scratch peak {mib(scratch)} (limits 2048 MiB and 512 MiB)"]
+          for number, run in enumerate(runs, 1):
+              lines.append(f"suite run {number}: passed {run.get('passed', 0)}, skipped {run.get('skipped', 0)}, "
+                           f"failed {run.get('failed', 0)}, errors {run.get('error', 0) + run.get('errors', 0)}")
+          print("\n".join(lines))
+          Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text("\n".join(f"- {line}" for line in lines) + "\n")
+          problems = []
+          if os.environ["SUITE_STATUS"] != "0":
+              problems.append("the check did not pass")
+          if len(runs) != 2:
+              problems.append(f"expected the summary of two suite runs, found {len(runs)}")
+          for number, run in enumerate(runs, 1):
+              if run.get("passed", 0) < 9900:
+                  problems.append(f"run {number}: fewer than 9900 tests passed")
+              if run.get("failed", 0) or run.get("error", 0) or run.get("errors", 0):
+                  problems.append(f"run {number}: tests failed")
+          if len(skips) != len(runs) or any(found != expected for found in skips):
+              problems.append("the set of skipped tests differs from tests/fixtures/verify-runner/expected-skips.txt")
+              for found in skips:
+                  for key in sorted(set(found) | set(expected)):
+                      if found[key] != expected[key]:
+                          print(f"skips: {key}: found {found[key]}, expected {expected[key]}")
+          for problem in problems:
+              print(f"::error::{problem}")
+          sys.exit(1 if problems else 0)
+          PY
+      - name: Stop the launcher and show what it logged
+        if: always()
+        run: |
+          kill "$(cat "$RUNNER_TEMP/launcher.pid")" 2>/dev/null || true
+          sleep 1
+          cat "$RUNNER_TEMP/launcher.log" 2>/dev/null || true
+          docker ps -a --filter name=tvr- || true
+          docker volume ls --filter name=tvr- || true

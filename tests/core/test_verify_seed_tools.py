@@ -14,7 +14,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOLS = ROOT / "tools" / "verify-seed"
-PYTHON3 = shutil.which("python3")
+PYTHON3 = sys.executable
 
 
 def run(argv, cwd, env=None, check=True):

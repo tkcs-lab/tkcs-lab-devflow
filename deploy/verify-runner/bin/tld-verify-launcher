@@ -1,0 +1,14 @@
+#!/usr/bin/python3 -I
+"""Host launcher of the verify runner: see tld_verify_runner/launcher.py and plan 153, section 3.6."""
+import sys
+from pathlib import Path
+
+# The package directory must hold only `.py` files (preflight refuses bytecode there): no run, not even one as root,
+# writes a cache into it.
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from tld_verify_runner.launcher import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

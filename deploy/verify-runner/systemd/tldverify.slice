@@ -1,0 +1,8 @@
+[Unit]
+Description=Resource limits for the tld verify runner (holder and command together)
+
+[Slice]
+MemoryMax=2G
+MemorySwapMax=0
+TasksMax=64
+CPUQuota=100%

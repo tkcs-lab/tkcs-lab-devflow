@@ -40,6 +40,7 @@ tld = ["schema/*.json", "templates/*", "board/web/*"]
 
 [tool.pytest.ini_options]
 addopts = "--strict-markers"
+tmp_path_retention_policy = "failed"
 markers = [
     "slow: a long git, server or subprocess test (seconds each); CI runs them all, `-m 'not slow'` skips them locally",
 ]

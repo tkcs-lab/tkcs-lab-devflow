@@ -1,0 +1,19 @@
+# The tests that are skipped when the whole suite runs in the verifier image through the runner (workflow
+# verify-runner-suite.yml; plan 153, p6b). One line per `<count> <test file>: <reason>`; line numbers are left out.
+# The workflow fails when the skipped tests of either suite run differ from this list. Regenerate it only from a run
+# whose every difference has been understood; never to make a failing run pass.
+2 tests/adapters/opencode/test_foundation.py: set OPENCODE_TEST_BINARY to the OpenCode 1.19.6 binary
+1 tests/adapters/opencode/test_plan.py: set OPENCODE_TEST_BINARY to the OpenCode 1.19.6 binary
+1 tests/adapters/opencode/test_quick_pinned.py: set OPENCODE_TEST_BINARY to the OpenCode 1.19.6 binary
+2 tests/adapters/opencode/test_worker.py: set OPENCODE_TEST_BINARY to the OpenCode 1.19.6 binary
+9 tests/conftest.py: playwright cannot be required
+70 tests/core/test_git_ops_workflow.py: jq is not installed
+2 tests/core/test_install_check.py: only root can drop to an unprivileged uid; other runs use the plain test
+1 tests/core/test_install_opencode_cli.py: only root can drop to an unprivileged uid; other runs use the plain test
+7 tests/core/test_land_workflow.py: jq is not installed
+1 tests/core/test_native_boundary.py: unprivileged user namespaces are not available here
+8 tests/core/test_reflektor_real.py: needs network and node: set TLD_REFLEKTOR_REAL=1
+54 tests/core/test_release_workflow.py: jq is not installed
+2 tests/core/test_verify_runner_deploy.py: systemd-analyze is not installed
+20 tests/core/test_verify_runner_docker.py: VERIFY_RUNNER_IMAGE is not set
+21 tests/core/test_verify_runner_limits.py: VERIFY_RUNNER_IMAGE is not set
