@@ -244,6 +244,12 @@ def test_the_runner_suite_workflow_judges_each_tier(tmp_path):
     assert fast.returncode == 0, fast.stdout + fast.stderr
 
 
+def test_the_runner_suite_workflow_accepts_a_fast_tier_without_a_deselected_count(tmp_path):
+    """Under xdist workers pytest prints no deselected count: the totals cannot be compared, the rest still is."""
+    result = run_pair(tmp_path, run1={"deselected": 0})
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def bad_cases():
     skips = expected_skips()
     key, total = next(iter(skips)), sum(skips.values())
