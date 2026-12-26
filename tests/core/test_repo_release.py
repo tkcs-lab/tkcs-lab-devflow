@@ -231,7 +231,8 @@ def run_tag_step(doc, tmp_path, digest):
     bin_dir.mkdir()
     calls = tmp_path / "calls"
     stub = bin_dir / "docker"
-    stub.write_text(f'#!/bin/sh\necho "$*" >> {calls}\n')
+    # like docker, read the password: a stub that exits first kills the `echo` with SIGPIPE, and pipefail fails the step
+    stub.write_text(f'#!/bin/sh\ncase "$*" in *--password-stdin*) cat >/dev/null ;; esac\necho "$*" >> {calls}\n')
     stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
     calls.write_text("")
     env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "GITHUB_TOKEN": "x", "ACTOR": "a", "IMAGE": "ghcr.io/o/tld-board",

@@ -77,13 +77,14 @@ jobs:
       - name: Prepare the project to check, the runner and the native configuration
         run: |
           set -euo pipefail
-          # a clone whose profile also prints the failed and the skipped tests (`-rfEs`); the commands are otherwise those of this repository
+          # a clone whose pytest also prints the failed and the skipped tests (`-rfEs`, through `addopts`); the profile stays as it
+          # is, because tests of this repository read it
           git clone -q "$PWD" "$RUNNER_TEMP/project"
           git -C "$RUNNER_TEMP/project" checkout -q --detach "$(git rev-parse HEAD)"
           (cd "$RUNNER_TEMP/project" && "$GITHUB_WORKSPACE/cli/tld" profile base fetch)
-          sed -i 's/pytest tests -q -n auto/pytest tests -q -rfEs -n auto/' "$RUNNER_TEMP/project/.tld/toolkit.yaml"
-          test "$(grep -c 'pytest tests -q -rfEs -n auto' "$RUNNER_TEMP/project/.tld/toolkit.yaml")" = 2
-          git -C "$RUNNER_TEMP/project" -c user.name=ci -c user.email=ci@example.invalid commit -q -am "Print the skipped tests"
+          sed -i 's/^addopts = "--strict-markers"$/addopts = "--strict-markers -rfEs"/' "$RUNNER_TEMP/project/pyproject.toml"
+          test "$(grep -c '^addopts = "--strict-markers -rfEs"$' "$RUNNER_TEMP/project/pyproject.toml")" = 1
+          git -C "$RUNNER_TEMP/project" -c user.name=ci -c user.email=ci@example.invalid commit -q -am "Print the failed and skipped tests"
           echo "PROJECT_COMMIT=$(git -C "$RUNNER_TEMP/project" rev-parse HEAD)" >> "$GITHUB_ENV"
           python3 - <<'PY'
           import json, os, shutil, subprocess

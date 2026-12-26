@@ -171,11 +171,14 @@ def test_the_profile_has_a_fast_and_a_full_tier():
     assert full.endswith(PROFILE_PYTEST) and " -m " not in full.split("pytest tests")[1]
 
 
-def test_the_runner_suite_workflow_rewrites_both_commands():
+def test_the_runner_suite_workflow_adds_the_report_flags_without_editing_the_profile():
+    """Tests read the profile, so an edited copy of it fails them inside the sandbox; `addopts` reaches both commands."""
     text = (WORKFLOWS / "verify-runner-suite.yml").read_text()
-    pattern = re.search(r"sed -i 's/([^/]+)/[^/]+/' ", text).group(1)
-    lines = [line for line in (ROOT / ".tld" / "toolkit.yaml").read_text().splitlines() if re.search(pattern, line)]
-    assert len(lines) == 2
+    pattern, replacement = re.search(r"sed -i 's/\^([^/]+)\$/([^/]+)/' ", text).groups()
+    # inside the sandbox this test reads the edited file, so the line may already be the replacement
+    lines = (ROOT / "pyproject.toml").read_text().splitlines()
+    assert len([line for line in lines if line in (pattern, replacement)]) == 1
+    assert '/project/.tld/toolkit.yaml"' not in text
 
 
 def judge_script():

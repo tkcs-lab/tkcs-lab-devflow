@@ -36,7 +36,9 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 - final: fix round: 13 fixed, 5 declined
 - worker: The fix for F12 makes the runner-suite judge skip its two-tier totals check when pytest prints no deselected count, which the plan did not allow for.
 - final: A second fix worker (fix-2) fixed a race in one launcher socket test that failed a full parallel run; the test is not in the plan.
-- final: Two earlier full parallel runs each had one failure whose test name was not logged; they are assumed to be the same race, which is not proven, and the three runs on the final tree passed.
+- final: Two earlier full parallel runs each had one failure whose test name was not logged; the launcher socket race or the SIGPIPE race below may explain them, which is not proven.
 - final: Scope drift: none recorded; the scope check of p3-tiers was skipped when the run resumed, and its files were checked by hand against its touches.
 - final: CI failed the new time budget on two unmarked tests under coverage; the orchestrator split one random test into four parts with the same inputs and ran a collect-only child without coverage.
 - final: The runner-suite workflow failed with no test names, so the orchestrator made it print the failed tests.
+- final: The runner-suite job failed two tests in its sandbox because it edited the profile those tests read; it now sets the report flags in addopts of its project copy, and the profile stays unchanged there.
+- final: A release-workflow test from main failed now and then in parallel runs, because its docker stub did not read the password and the step died of SIGPIPE; the orchestrator fixed the stub.
