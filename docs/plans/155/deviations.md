@@ -11,7 +11,7 @@ Every deviation from the plan is listed under its phase. "None." means the phase
 
 ## p2-hot-spots
 
-- pending
+- review: Non-blocking: the new probe test reads the hold probe STARTED line without a time limit, so a probe that hit its deadline could stall the test for minutes before it fails; it cannot pass falsely.
 
 ## p3-tiers
 
