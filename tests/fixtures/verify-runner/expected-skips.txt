@@ -1,7 +1,7 @@
 # The tests that are skipped when the whole suite runs in the verifier image through the runner (workflow
 # verify-runner-suite.yml; plan 153, p6b). One line per `<count> <test file>: <reason>`; line numbers are left out.
-# The workflow fails when the skipped tests of either suite run differ from this list. Regenerate it only from a run
-# whose every difference has been understood; never to make a failing run pass.
+# The workflow fails when the skips of the full suite differ from this list, or when the fast tier skips a test that is not
+# in it. Regenerate it only from a run whose every difference has been understood; never to make a failing run pass.
 2 tests/adapters/opencode/test_foundation.py: set OPENCODE_TEST_BINARY to the OpenCode 1.19.6 binary
 1 tests/adapters/opencode/test_plan.py: set OPENCODE_TEST_BINARY to the OpenCode 1.19.6 binary
 1 tests/adapters/opencode/test_quick_pinned.py: set OPENCODE_TEST_BINARY to the OpenCode 1.19.6 binary
