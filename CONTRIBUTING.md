@@ -14,7 +14,7 @@ python3 -m venv .venv
 .venv/bin/python -m pytest tests -q -n auto --dist worksteal -m 'not slow'    # the fast tier, verify.fast (about 2 minutes)
 ```
 
-`-n auto` starts one worker per CPU the process may use (`tests/workers.py`), none on a single CPU; `PYTEST_XDIST_AUTO_NUM_WORKERS` overrides the number. For one file or `-k`, leave out `-n`; the Docker tests of the verify runner refuse it.
+`-n auto` starts one worker per usable CPU (CPU affinity and the cgroup v2 quota), at most 8, and none on a single CPU (`tests/workers.py`); `PYTEST_XDIST_AUTO_NUM_WORKERS` overrides the number. For one file or `-k`, leave out `-n`; the Docker tests of the verify runner refuse it. With `VERIFY_RUNNER_IMAGE` set, run them separately, without `-n`: `python -m pytest tests -q -k verify_runner`.
 
 `tests/core/test_no_project_words.py` fails if a file contains a project-specific word; keep the text generic.
 `tests/core/test_contracts.py` checks the playbooks against the code: every `tld` call parses with the real CLI,
@@ -30,7 +30,7 @@ Test rules:
 - A fixture that changes state is function-scoped. `feature_repo` and `main_repo` are shared for speed and are
   read-only: a test that changes their HEAD, config, files or guard state fails at teardown; use `fresh_repo`.
 - A timing assertion keeps a wide margin (seconds, not tenths) and says what bound it protects.
-- Mark a test that runs a whole controller or installer, or takes over a second, `@pytest.mark.slow` (markers are strict): `verify.fast` leaves it out, `verify.dod` and CI run it. Every run lists the unmarked tests over 1 second; in CI one over 10 seconds fails (`tests/budget.py`). Do not mark a test of a file named in `tests/mutation/mutants.yaml`: make it faster, because the mutation check skips slow tests.
+- Mark a test that runs a whole controller, installer or acceptance script, waits on purpose, or takes over a second, `@pytest.mark.slow` (markers are strict): `verify.fast` leaves it out, `verify.dod` and CI run it. Every run lists the 20 slowest unmarked tests over 1 second; in CI one over 10 seconds fails (`tests/budget.py`). Do not mark a test of a file named in `tests/mutation/mutants.yaml`: make it faster, because the mutation check skips slow tests; `tests/core/test_mutants_file.py` enforces this and allows two exceptions (`SLOW_IN_MUTATED_FILES`).
 - Tests run side by side in several processes: no fixed port or path outside `tmp_path`, no dependence on another test, and test names that are the same in every process (seed a random generator).
 - Keep the virtual environment outside directories only root can enter; three install tests run its Python as another user.
 - The browser tests (`tests/board_*_check.js`, node with Playwright and Chromium) and the `jq` tests skip when their

@@ -42,7 +42,7 @@ tld = ["schema/*.json", "templates/*", "board/web/*"]
 addopts = "--strict-markers"
 tmp_path_retention_policy = "failed"
 markers = [
-    "slow: runs a whole controller, installer or acceptance script, or waits on purpose; verify.dod and CI run it, verify.fast (-m 'not slow') does not",
+    "slow: runs a whole controller, installer or acceptance script, waits on purpose, or takes over a second; verify.dod and CI run it, verify.fast (-m 'not slow') does not",
 ]
 
 [tool.coverage.run]

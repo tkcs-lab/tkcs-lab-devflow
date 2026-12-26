@@ -210,7 +210,7 @@ def test_rerun_with_a_broken_venv_rebuilds_it(tmp_path, release) -> None:
     install(tmp_path, release, "9.9.9")
     entry = tmp_path / "data" / "tld" / "venvs" / "9.9.9" / "bin" / "tld"
     entry.write_text("#!/bin/sh\necho broken\n")
-    r = run_installer(tmp_path, [], release)
+    r = run_installer(tmp_path, [], release, real_venv=True)
     assert r.returncode == 0, r.stderr
     assert "already installed" not in r.stdout
     assert tld_version(tmp_path) == "tld 9.9.9"

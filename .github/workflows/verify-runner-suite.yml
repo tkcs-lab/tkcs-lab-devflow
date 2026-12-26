@@ -261,7 +261,8 @@ jobs:
                       for key in differs:
                           print(f"skips: run {number}: {key}: found {found[key]}, expected {expected[key]}")
               total = lambda run, *words: sum(run.get(word, 0) for word in words)   # noqa: E731
-              if total(runs[0], "passed", "skipped", "deselected") != total(runs[1], "passed", "skipped"):
+              # pytest prints no deselected count when xdist workers deselect, so the totals are checked only when it is there
+              if "deselected" in runs[0] and total(runs[0], "passed", "skipped", "deselected") != total(runs[1], "passed", "skipped"):
                   problems.append("the fast tier and the full suite do not add up: passed + skipped + deselected of run 1 "
                                   "differs from passed + skipped of run 2")
           for problem in problems:
