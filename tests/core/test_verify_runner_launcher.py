@@ -720,7 +720,9 @@ def test_cancel_while_the_job_starts_reaches_close_and_starts_nothing_further(tm
     thread = rig.serve(2)
     started = time.monotonic()
     client.send(wire.HEADER, json.dumps(header()).encode())
-    assert client.frames() == []
+    # the reason may get out before the connection closes: the loss sets `cancel` before it shuts the connection down
+    late = [(wire.FAILURE, b"runner: the job could not be started")]
+    assert client.frames() in (([], late) if point != "returned" and trigger != "eof" else ([],))
     second = rig.listener.connect()
     rig.engine.hook = None
     frames = second.exchange(header())

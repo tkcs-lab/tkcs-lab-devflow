@@ -90,8 +90,9 @@ def inside(host):
 
 
 def pytest_in_a_subprocess(tmp_path, **env):
-    """One Docker test of this file in a clean interpreter; no VERIFY_RUNNER variable is inherited."""
-    clean = {key: value for key, value in os.environ.items() if not key.startswith("VERIFY_RUNNER_")}
+    """One Docker test of this file in a clean interpreter; no VERIFY_RUNNER or PYTEST_XDIST variable is inherited."""
+    clean = {key: value for key, value in os.environ.items()
+             if not key.startswith(("VERIFY_RUNNER_", "PYTEST_XDIST_"))}
     clean.update(env)
     node = f"{THIS_FILE}::test_the_versions_of_python_git_and_node_equal_the_images"
     return subprocess.run([sys.executable, "-m", "pytest", node, "-q", "-rs", "-p", "no:cacheprovider",
@@ -109,6 +110,13 @@ def test_verify_runner_required_fails_instead_of_skipping_without_an_image(tmp_p
     done = pytest_in_a_subprocess(tmp_path, VERIFY_RUNNER_REQUIRED="1")
     assert done.returncode != 0, done.stdout + done.stderr
     assert "VERIFY_RUNNER_REQUIRED=1 but VERIFY_RUNNER_IMAGE is not set" in done.stdout
+    assert "skipped" not in done.stdout
+
+
+def test_verify_runner_docker_tests_refuse_an_xdist_worker(tmp_path):
+    done = pytest_in_a_subprocess(tmp_path, VERIFY_RUNNER_IMAGE="absent:latest", PYTEST_XDIST_WORKER="gw0")
+    assert done.returncode != 0, done.stdout + done.stderr
+    assert "run them without -n" in done.stdout
     assert "skipped" not in done.stdout
 
 

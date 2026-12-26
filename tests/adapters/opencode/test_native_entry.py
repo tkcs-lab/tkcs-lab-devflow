@@ -109,7 +109,7 @@ class Quiet(BaseHTTPRequestHandler):
 
 def serve(request):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Quiet)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
     thread.start()
 
     def stop():
@@ -442,9 +442,9 @@ def test_preflight_does_not_follow_redirects(nat):
 
     Quiet.do_GET, original = lambda self: seen.append(self.path) or self.send_error(200), Quiet.do_GET
     try:
-        threading.Thread(target=other.serve_forever, daemon=True).start()
+        threading.Thread(target=other.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
         front = ThreadingHTTPServer(("127.0.0.1", 0), Redirect)
-        threading.Thread(target=front.serve_forever, daemon=True).start()
+        threading.Thread(target=front.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
         nat.write_config(server=f"http://127.0.0.1:{front.server_address[1]}")
         native_preflight.check(nat.config(), nat.project)
         assert seen == []
