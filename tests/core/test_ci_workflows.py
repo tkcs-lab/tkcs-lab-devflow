@@ -261,8 +261,8 @@ def bad_cases():
                                                     "deselected": 449}},
         "missing skip in run 2": {"run2": {"skips": short, "skipped": total - 1, "passed": 9951}},
         "skip count differs from the summary": {"run2": {"skipped": total + 1, "passed": 9949}},
-        "run 1 under 9400": {"run1": {"passed": 9399, "deselected": 451}},
-        "run 2 under 9900": {"run1": {"passed": 9449, "deselected": 0}, "run2": {"passed": 9899}},
+        "run 1 under 9400": {"run1": {"passed": 9399, "deselected": 551}},
+        "run 2 under 9900": {"run1": {"passed": 9449, "deselected": 450}, "run2": {"passed": 9899}},
         "unequal totals": {"run2": {"passed": 9999}},
         "unlisted skip in run 2": {"run2": {"skips": {**skips, **unlisted}, "skipped": total + 1, "passed": 9949}},
         "failed in run 1": {"run1": {"failed": 1}},
@@ -276,6 +276,14 @@ def test_the_runner_suite_workflow_judges_each_tier_and_rejects(tmp_path, case):
     result = run_pair(tmp_path, **bad_cases()[case])
     assert result.returncode == 1, result.stdout + result.stderr
     assert error_lines(result) and "Traceback" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("case, message", [("run 1 under 9400", "run 1: fewer than 9400 tests passed"),
+                                            ("run 2 under 9900", "run 2: fewer than 9900 tests passed")])
+def test_the_runner_suite_workflow_rejects_a_run_under_its_floor_with_the_floor_message(tmp_path, case, message):
+    """The totals stay consistent, so only the floor can fail the run."""
+    result = run_pair(tmp_path, **bad_cases()[case])
+    assert error_lines(result) == [f"::error::{message}"], result.stdout
 
 
 @pytest.mark.parametrize("count", [1, 3])
