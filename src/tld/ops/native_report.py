@@ -259,7 +259,8 @@ def render(report):
     for row in report["attempts"]:
         usage = row["usage"] or {}
         cells = [str(usage[key]) if usage else "-" for key in USAGE_KEYS]
-        lines.append(f"{row['phase']:<28} {row['attempt']:>7}  {row['class']:<22} {row['infrastructure'] or row['outcome'] or '-':<20} "
+        shown = row["infrastructure"] or row["outcome"] or "-"
+        lines.append(f"{row['phase']:<28} {row['attempt']:>7}  {row['class']:<22} {shown:<20} "
                      f"{cells[0]:>8} {cells[1]:>8} {cells[2]:>8}")
     lines.append("")
     lines.append("usage per phase (every attempt, own usage):")

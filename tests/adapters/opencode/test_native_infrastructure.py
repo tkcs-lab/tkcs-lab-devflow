@@ -3,6 +3,7 @@
 A runner script written by the test counts its calls, fails where a shell condition holds and otherwise runs the
 pass-through runner; `implement.run` drives the real `NativeController`, real Git and the fake `opencode`.
 """
+import contextlib
 import dataclasses
 import json
 import shlex
@@ -18,6 +19,7 @@ from test_implement import execution  # noqa: F401
 from test_plan import git, repo  # noqa: F401
 from test_worker import runner_fixture  # noqa: F401
 
+from tld.implementation import git as local_git
 from tld.implementation.controller import Implementation
 from tld.ops import native_report
 from tld.workers import verify_seed
@@ -245,3 +247,31 @@ def test_a_resume_is_refused_when_the_controller_died_right_after_recording_the_
     ledger["state"] = "implementing"
     joined.ledger_file.write_text(json.dumps(ledger))
     refused(joined, "recorded a stop for a human")
+
+
+def test_an_interrupt_on_the_way_out_keeps_the_stop_and_refuses_a_resume(joined, monkeypatch):
+    original = local_git.integration_tree
+
+    @contextlib.contextmanager
+    def interrupted(*args, **kwargs):
+        with original(*args, **kwargs) as tree:
+            try:
+                yield tree
+            except InfrastructureStop:
+                raise KeyboardInterrupt  # Ctrl-C while the integration tree is removed
+
+    monkeypatch.setattr(local_git, "integration_tree", interrupted)
+    runner(joined, "true")
+    with pytest.raises(KeyboardInterrupt):
+        joined.run()
+    ledger = joined.ledger()
+    assert (ledger["interrupted"], ledger["infrastructure"]) == (False, "runner")
+    refused(joined, "this run stopped for a human decision")
+
+
+@pytest.mark.parametrize("name", ["stop", "infrastructure"])
+def test_a_phase_named_like_a_recorded_stop_does_not_look_stopped(joined, name):
+    stub = object.__new__(Implementation)
+    stub._journal_path = lambda: joined.tmp / "no-journal"
+    assert not stub._stopped({"phases": {name: {"state": "pending", "attempts": []}}})
+

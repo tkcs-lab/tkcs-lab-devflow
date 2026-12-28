@@ -425,7 +425,8 @@ def test_a_failing_cleanup_does_not_hide_an_infrastructure_stop(env, monkeypatch
     (TOKEN.encode()[:12] + b"\x00" + TOKEN.encode()[12:], ": " + NativeController.WITHHELD),
     (b"", ""),
     (b"x" * 20000, ""),
-], ids=["last-line", "trailing-blank", "token-last", "token-earlier", "token-split", "empty", "too-long"])
+    (b"why\n\x00", ""),
+], ids=["last-line", "trailing-blank", "token-last", "token-earlier", "token-split", "empty", "too-long", "control-only"])
 def test_runner_reason_never_shows_a_credential(stderr, expected):
     done = Exit(State.FAILED, 197, b"", stderr, process.UNSUCCESSFUL)
     assert NativeController._runner_reason(done) == expected

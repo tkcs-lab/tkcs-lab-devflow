@@ -898,7 +898,8 @@ class NativeController(Controller):
         lines = [line for line in done.stderr.decode("utf-8", "replace").split("\n") if line.strip()]
         if not lines:
             return ""
-        return ": " + NativeController.output_tail(replace(done, stderr=lines[-1].encode()))
+        last = NativeController.output_tail(replace(done, stderr=lines[-1].encode()))
+        return "" if last == done.reason else f": {last}"  # a line of control characters only shows nothing
 
     @staticmethod
     def _script(tree, script):

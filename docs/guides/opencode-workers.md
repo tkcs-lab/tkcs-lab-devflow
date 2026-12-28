@@ -28,8 +28,9 @@ the model locally with upstream fallback disabled.
    repository and the checked runtime. Call `controller.implement(job, toolkit / "roles", edit_scopes=...)`
    for the worker, applicable implementation-phase roles and trusted fast checks. Supply an explicit
    subset of the phase's paths for each required edit role. A resulting phase commit is a local proposal.
-   `controller.implement`, `verify` and `offline_command` raise `InfrastructureStop` instead of returning a
-   timed-out exit.
+   A verification call that gives no result of its command (status 197, a runner that cannot be executed or is
+   killed, or the time limit) raises `InfrastructureStop` from `controller.implement`, `verify`,
+   `verify_commands` and `offline_command`. A timed-out worker or role turn still returns a timed-out result.
    Retain the role messages, reports and verification evidence alongside the commit.
 3. For asynchronous work, use `controller.start(job)`. Inspect the handle's `events` or wait for
    `result()`, and call `cancel()` to stop pending or active work. The controller rejects dispatch above

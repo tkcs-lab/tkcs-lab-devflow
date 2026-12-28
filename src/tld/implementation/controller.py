@@ -19,6 +19,7 @@ from tld.roles import dispatch
 from tld.workers import native_config
 from tld.workers.local import (FEEDBACK_ALLOWANCE, Job, Kind, MAX_PROMPT_BYTES, MAX_SCOPE, PROMPT_MARGIN, State,
                                encode_prompt)
+from tld.workers import process
 from tld.workers.repository import Blocked, Change, File, InfrastructureStop, NeedsHuman
 
 MAX_PARALLEL = 8
@@ -304,8 +305,13 @@ class Implementation:
             fields = {"state": "blocked", "reason": _safe(str(error))}
             if self.native is not None:
                 fields["interrupted"] = isinstance(error, KeyboardInterrupt)
-            if isinstance(error, InfrastructureStop):
-                fields["infrastructure"] = error.cause
+            stop = error  # an interrupt or a cleanup error on the way out must not lose a stop: it is its context
+            while stop is not None and not isinstance(stop, InfrastructureStop):
+                stop = stop.__context__
+            if stop is not None:
+                fields["infrastructure"] = stop.cause
+                if self.native is not None:
+                    fields["interrupted"] = False
             self.ledger.save(**fields)
             raise
         finally:
@@ -479,7 +485,8 @@ class Implementation:
             if isinstance(value, dict):
                 return bool(value.get("stop") or value.get("infrastructure")) or any(walk(item) for item in value.values())
             return isinstance(value, list) and any(walk(item) for item in value)
-        if walk(data.get("phases", {})) or walk(data.get("final", [])):
+        # the phase rows, never the mapping itself: its keys are phase ids, and `stop` or `infrastructure` is a valid one
+        if walk(list(data.get("phases", {}).values())) or walk(data.get("final", [])):
             return True
         return any(row["event"] == "turn.end" and row.get("outcome") in ("rejected_capability", "capability_violation")
                    or row["event"] == "supervision" and row.get("phase") == "rule" and row.get("outcome") == "capability"
@@ -602,7 +609,7 @@ class Implementation:
                 if exit.state == State.COMPLETED:
                     code = 0  # it ended as the plan expects: never a failure on the base
                 elif (exit.state == State.FAILED and isinstance(exit.code, int) and exit.code > 0
-                      and exit.reason == "sandbox command exited unsuccessfully"):
+                      and exit.reason == process.UNSUCCESSFUL):
                     code = exit.code
                 else:
                     code = "unknown"
