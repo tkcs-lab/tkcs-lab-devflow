@@ -12,6 +12,7 @@ entry of the released version at the top of the GitHub release, above the list o
 
 ### Fixed
 
+- A native run whose plan has a phase with the id `stop` can be resumed; before, `--resume` refused it.
 - The verify runner's acceptance script no longer reports a pass for `cancel` and `detached_child` when it looks before the leftover process shows its command line (issue 155).
 
 ## [2.4.0] - 2026-12-26
