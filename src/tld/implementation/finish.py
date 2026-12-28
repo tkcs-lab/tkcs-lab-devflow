@@ -6,12 +6,11 @@ import re
 from argparse import Namespace
 from datetime import datetime, timezone
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from tld.guard.quick import canonical_path
 from tld.ops import docs_index, spec, sysml
 from tld.plan import local, manifest
-from tld.workers.local import Job, Kind, State
+from tld.workers.local import Job, Kind, State, scratch_directory
 from tld.workers.repository import Blocked, check_inputs, checked_changes, materialize, read_snapshot
 
 
@@ -28,7 +27,7 @@ def retire(workers, commit, phase, data, record, tool):
     repo = workers.repo
     before = repo.files(repo.catalog(commit), None)
     date = datetime.fromtimestamp(record["approved_at"], timezone.utc).date()
-    with TemporaryDirectory(prefix="tld-retire-") as directory:
+    with scratch_directory("tld-retire-") as directory:
         tree = Path(directory) / "tree"
         materialize(tree, before)
         if ident := data.get("spec_change"):
@@ -51,7 +50,7 @@ def structural_checks(workers, base, head, data, candidate, tool):
     docs = repo.profile["docs"]
     checks = []
     baseline = repo.catalog(base)
-    with TemporaryDirectory(prefix="tld-final-") as directory:
+    with scratch_directory("tld-final-") as directory:
         tree = Path(directory) / "tree"
         files = repo.files(repo.catalog(head), None)
         materialize(tree, files)

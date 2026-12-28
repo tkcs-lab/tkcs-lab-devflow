@@ -487,3 +487,37 @@ def test_verify_seed_check_withholds_a_credential_in_the_stderr_of_a_failed_comm
     seen = capsys.readouterr()
     assert seen.out.startswith("FAILED fast:") and "hunter2" not in seen.out + seen.err
     assert "output withheld: it may hold a credential" in seen.err
+
+
+def test_verify_seed_check_reports_a_runner_failure(tmp, capsys):
+    from tld.workers import verify_seed
+
+    seed = make_seed(tmp)
+    project = tmp / "project"
+    project.mkdir()
+    run(["git", "init", "-q", "-b", "main"], project)
+    run(["git", "config", "user.name", "Fixture"], project)
+    run(["git", "config", "user.email", "fixture@example.invalid"], project)
+    (project / ".tld").mkdir()
+    (project / ".tld" / "toolkit.yaml").write_text(json.dumps({
+        "docs": {"must_read": []}, "git": {"main_branch": "main", "branch_pattern": "<type>/<kebab-case>"},
+        "verify": {"fast": ["true"], "dod": ["true"]}, "stacks": []}))
+    run(["git", "add", "-A"], project)
+    run(["git", "commit", "-qm", "base"], project)
+    commit = git(project, "rev-parse", "HEAD")
+    runner = tmp / "failing-runner"
+    runner.write_text("#!/bin/sh\nexit 197\n")
+    runner.chmod(0o700)
+    config = {"version": 1, "server": "http://127.0.0.1:1", "executable": "/bin/true", "opencode_version": "2.6.4",
+              "models": dict.fromkeys(("fast", "standard", "strong"), "m/x"), "local_models": ["m/x"],
+              "agents": {"implement": "i", "review": "r"}, "worktree_root": str(tmp / "trees"),
+              "assets_dir": str(tmp / "assets"), "verify_path": "/usr/bin:/bin", "deadline_seconds": 120,
+              "stall_seconds": 120, "verify_seconds": 240, "verify_seed": str(seed),
+              "verify_seed_sha256": verify_seed.digest(seed), "runner": str(runner)}
+    (tmp / "native.json").write_text(json.dumps(config))
+    code = verify_seed.main(["check", "--native-config", str(tmp / "native.json"), "--project", str(project),
+                             "--commit", commit])
+    seen = capsys.readouterr()
+    assert code == 1
+    assert "verify_seed: " in seen.err and "status 197" in seen.err
+    assert not [line for line in seen.out.splitlines() if line.startswith("ok")]

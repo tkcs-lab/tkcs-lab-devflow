@@ -20,7 +20,7 @@ from tld.implementation.ledger import Ledger
 from tld.implementation.publication import PullRequest, ci_state, publish
 from tld.plan import local
 from tld.workers.process import Invocation
-from tld.workers.repository import Blocked, Change, File, Repository
+from tld.workers.repository import Blocked, Change, File, InfrastructureStop, Repository
 from test_plan import git
 
 
@@ -282,11 +282,10 @@ def test_lock_and_unresolved_pr_create_fail_closed(tmp_path):
         assert not remote.actions
 
 
-def test_retirement_archives_sysml_and_validates_specs_in_the_offline_runner(execution, tmp_path):
-    from pathlib import Path
+def retirement_setup(execution, tmp_path):
+    """An approved spec and model change in the project, and a fake OpenSpec tool that archives it."""
     from tld.implementation import finish
     from tld.sysml import change
-    from tld.workers.local import Controller
 
     args, _, _ = execution
     project = args.project
@@ -331,6 +330,14 @@ else:
     assert finish.openspec_tool(package, "2.1.0") == ("node", str(package / "bin/openspec.js"))
     data = {"spec_change": "local-plan", "sysml_change": "local-plan"}
     phase = SimpleNamespace(touches=["sysml/**", "openspec/**", "docs/architecture.md", "docs/architecture.svg"])
+    return args, project, repo, base, files, data, phase, argv
+
+
+def test_retirement_archives_sysml_and_validates_specs_in_the_offline_runner(execution, tmp_path):
+    from tld.implementation import finish
+    from tld.workers.local import Controller
+
+    args, project, repo, base, files, data, phase, argv = retirement_setup(execution, tmp_path)
     with Controller(repo, Inference(), args.sandbox, parallelism=1) as workers:
         delta = finish.retire(workers, base, phase, data, {"approved_at": 1_786_000_000}, argv)
         assert any(row.path == "sysml/model/core.sysml" and b"New part" in row.after.data for row in delta)
@@ -384,3 +391,22 @@ def test_github_transport_binds_pr_and_required_checks(execution, monkeypatch):
     row["user"]["login"] = "different-author"
     with pytest.raises(Blocked, match="different repository or branch"):
         github.checks(1, head)
+
+
+def test_a_runner_failure_in_retirement_and_final_validation_is_an_infrastructure_stop(execution, tmp_path):
+    from tld.implementation import finish
+    from tld.workers.local import Controller
+
+    args, _, repo, base, files, data, phase, argv = retirement_setup(execution, tmp_path)
+    record = {"approved_at": 1_786_000_000}
+    with Controller(repo, Inference(), args.sandbox, parallelism=1) as workers:
+        head = repo.stage(base, finish.retire(workers, base, phase, data, record, argv), "retire")
+    runner = tmp_path / "failing-runner"
+    runner.write_text("#!/bin/sh\nexit 197\n")
+    runner.chmod(0o700)
+    with Controller(repo, Inference(), runner, parallelism=1) as workers:
+        for call in (lambda: finish.retire(workers, base, phase, data, record, argv),
+                     lambda: finish.structural_checks(workers, base, head, data, {"files": files}, argv)):
+            with pytest.raises(InfrastructureStop) as stopped:
+                call()
+            assert stopped.value.cause == "runner"

@@ -30,6 +30,14 @@ class NeedsHuman(Blocked):
     """A stop that only a human can resolve: the controller never retries it."""
 
 
+class InfrastructureStop(NeedsHuman):
+    """A verification call gave no result of its command: `cause` is "runner" or "timeout"."""
+
+    def __init__(self, cause, message):
+        super().__init__(message)
+        self.cause = cause
+
+
 @dataclass(frozen=True)
 class File:
     mode: int

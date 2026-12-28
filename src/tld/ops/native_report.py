@@ -6,8 +6,9 @@ Usage: native_report.py --state DIR [--json]
 DIR is the ledger directory of one run (`implement-<id>`), or a directory that holds such directories. Read-only:
 nothing is written under it. Every attempt is classed `delivered` (integrated, and the run state is `verified`,
 `phase_verified`, `publishing` or `pr_open`), `integrated_undelivered`, `contained` (stopped by the controller),
-`interrupted` (`abandoned`, `cancelled`) or `failed` (all else). A contained attempt stays contained when a later
-attempt of the same phase was delivered. Usage per phase comes from `supervision/<label>.json`, and only from a
+`infrastructure` (a verification infrastructure stop ended it; the cause is `runner` or `timeout`), `interrupted`
+(`abandoned`, `cancelled`, or a completed turn that was never judged) or `failed` (all else). A contained attempt stays
+contained when a later attempt of the same phase was delivered. Usage per phase comes from `supervision/<label>.json`, and only from a
 snapshot that is this attempt's final one: version 1, the run id of the ledger directory (`implement-<run>`), the
 attempt's label and, when the ledger names one, its session, and stage `end`. Any other snapshot, missing or stale, is
 `unknown` and never counts. Proposed limits are 1.5 times the maximum over delivered attempts with a known usage only
@@ -38,7 +39,8 @@ DELIVERED_STATES = ("verified", "phase_verified", "publishing", "pr_open")
 CONTAINED = ("no_progress", "limit_exceeded", "capability_violation", "rejected_capability", "rejected_scope",
              "rejected_invariants", "compaction_failed", "unsettled", "timed_out", "stalled", "output_limit")
 INTERRUPTED = ("abandoned", "cancelled")
-CLASSES = ("delivered", "integrated_undelivered", "contained", "interrupted", "failed")
+CLASSES = ("delivered", "integrated_undelivered", "contained", "interrupted", "infrastructure", "failed")
+CAUSES = ("runner", "timeout")
 USAGE_KEYS = ("requests", "seconds", "output_tokens")
 LIMIT_NAMES = {"requests": "phase_max_requests", "seconds": "phase_max_seconds",
                "output_tokens": "phase_max_output_tokens"}
@@ -85,10 +87,14 @@ def _word(value):
     return value if isinstance(value, str) and WORD.fullmatch(value) else ""
 
 
-def classify(attempt_state, outcome, run_state):
+def classify(attempt_state, outcome, run_state, infrastructure=""):
     """The class of one attempt."""
     if attempt_state == "integrated":
         return "delivered" if run_state in DELIVERED_STATES else "integrated_undelivered"
+    if infrastructure:
+        return "infrastructure"
+    if attempt_state == "running" and outcome == "completed":  # never judged: another phase stopped the run
+        return "interrupted"
     if outcome in CONTAINED:
         return "contained"
     if outcome in INTERRUPTED:
@@ -156,12 +162,15 @@ def _ledger_rows(run_fd, ledger, run_id):
                 omitted += 1
                 continue
             outcome = _word(attempt.get("outcome"))
+            cause = _word(attempt.get("infrastructure"))
+            cause = cause if cause in CAUSES else ""
             number = attempt.get("number")
             number = number if isinstance(number, int) and not isinstance(number, bool) and 0 <= number < 10**6 else 0
             label = attempt.get("label") if isinstance(attempt.get("label"), str) else ""
             session = attempt.get("session") if isinstance(attempt.get("session"), str) else None
             rows.append({"phase": _name(phase), "attempt": number, "label": label if LABEL.fullmatch(label) else "",
-                         "outcome": outcome, "class": classify(attempt.get("state"), outcome, run_state),
+                         "outcome": outcome, "class": classify(attempt.get("state"), outcome, run_state, cause),
+                         "infrastructure": cause,
                          "usage": _supervision(run_fd, label, run_id, session, cache)})
     return run_state, rows, omitted
 
@@ -250,7 +259,7 @@ def render(report):
     for row in report["attempts"]:
         usage = row["usage"] or {}
         cells = [str(usage[key]) if usage else "-" for key in USAGE_KEYS]
-        lines.append(f"{row['phase']:<28} {row['attempt']:>7}  {row['class']:<22} {row['outcome'] or '-':<20} "
+        lines.append(f"{row['phase']:<28} {row['attempt']:>7}  {row['class']:<22} {row['infrastructure'] or row['outcome'] or '-':<20} "
                      f"{cells[0]:>8} {cells[1]:>8} {cells[2]:>8}")
     lines.append("")
     lines.append("usage per phase (every attempt, own usage):")

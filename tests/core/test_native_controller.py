@@ -19,7 +19,7 @@ from tld.workers.local import Job, Kind, Role
 from tld.workers.native import NativeController
 from tld.workers.native_config import NativeConfig
 from tld.workers.process import Exit, State
-from tld.workers.repository import Blocked, Repository
+from tld.workers.repository import Blocked, InfrastructureStop, Repository
 
 FIXTURE = ROOT / "tests" / "fixtures" / "opencode-native" / "run-events.jsonl"
 EXPORT = ROOT / "tests" / "fixtures" / "opencode-native" / "session-export.json"
@@ -615,8 +615,9 @@ def test_native_verification_exact_commit_and_exit(env):
     assert rows[3].exit.state == State.FAILED
     assert rows[4].cwd == "pkg" and rows[4].exit.stdout.decode().strip().endswith("/project/pkg")
     assert rows[5].command == "false" and all(row.commit == env.base for row in rows)
-    slow = verify(env, ["sleep 30"], verify_seconds=1)
-    assert slow[0].exit.state == State.TIMED_OUT
+    with pytest.raises(InfrastructureStop) as stopped:
+        verify(env, ["sleep 30"], verify_seconds=1)
+    assert stopped.value.cause == "timeout"
 
 
 def test_native_verification_failure_blocks(env):

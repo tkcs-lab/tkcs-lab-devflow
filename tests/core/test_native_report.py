@@ -226,3 +226,28 @@ def test_attempts_beyond_the_cap_are_counted_as_skipped(tmp_path, monkeypatch):
     root = state_dir(tmp_path, {"p": [attempt("p", n, "completed", "integrated") for n in range(1, 8)]})
     report = native_report.build(root)
     assert len(report["attempts"]) == 3 and report["unreadable_ledgers"] == 4
+
+
+def test_an_infrastructure_stop_has_its_own_class_and_proposes_nothing(tmp_path):
+    def stopped(phase, number, outcome, cause, state="infrastructure"):
+        return {**attempt(phase, number, outcome, state), "infrastructure": cause}
+
+    root = state_dir(tmp_path, {
+        "a": [stopped("a", 1, "completed", "runner")], "b": [stopped("b", 1, "failed", "timeout")],
+        "c": [stopped("c", 1, "failed", "disk full", "failed")], "d": [attempt("d", 1, "completed", "running")],
+        "e": [attempt("e", 1, "failed", "running")], "f": [attempt("f", 1, "completed", "integrated")]})
+    snapshot(root, "f-1", requests=10, seconds=100, tokens=1000)
+    snapshot(root, "a-1", requests=900, seconds=9000, tokens=90000)
+    report = native_report.build(root)
+    assert dict(classes(report)) == {"a-1": "infrastructure", "b-1": "infrastructure", "c-1": "failed",
+                                     "d-1": "interrupted", "e-1": "failed", "f-1": "delivered"}
+    assert {row["label"]: row["infrastructure"] for row in report["attempts"]} == {
+        "a-1": "runner", "b-1": "timeout", "c-1": "", "d-1": "", "e-1": "", "f-1": ""}
+    assert report["counts"]["infrastructure"] == 2 and report["counts"]["failed"] == 2
+    assert report["proposal"]["sample"] == 1
+    assert report["proposal"]["limits"] == {"phase_max_requests": 15, "phase_max_seconds": 150,
+                                            "phase_max_output_tokens": 1500, "inspect_compactions": 1}
+    text = native_report.render(report)
+    assert "infrastructure 2" in text
+    rows = {line.split()[0]: line.split() for line in text.splitlines() if line.startswith(("a ", "b "))}
+    assert rows["a"][2:4] == ["infrastructure", "runner"] and rows["b"][2:4] == ["infrastructure", "timeout"]

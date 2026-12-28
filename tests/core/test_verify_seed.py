@@ -1,21 +1,25 @@
 """Seeded fresh-tree verification (plan 150, section 3.2): tiny shell scripts stand in for the real seed."""
+import errno
 import os
 import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from threading import Timer
 
 import pytest
 
-from tld.workers import native_config, native_preflight, verify_seed
+from tld.workers import native_config, native_preflight, process, verify_seed
+from tld.workers.local import Job, Kind
 from tld.workers.native import NativeController
 from tld.workers.native_config import NativeConfig
-from tld.workers.process import State
-from tld.workers.repository import Blocked, NeedsHuman, Repository
+from tld.workers.process import Exit, State
+from tld.workers.repository import Blocked, InfrastructureStop, NeedsHuman, Repository
 
 RUNNER = Path(__file__).resolve().parents[1] / "fixtures" / "opencode-native" / "runner"
 PREPARE_REPO = "#!/bin/sh\nset -eu\nprintf x >> \"$HOME/seed/touched\"\n: > .prepared-repo\n"
+TOKEN = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
 PREPARE_ENV = ("#!/bin/sh\nset -eu\nmkdir -p .venv/bin\n"
                "printf '#!/bin/sh\\nexit 0\\n' > .venv/bin/python\nchmod 755 .venv/bin/python\n")
 
@@ -214,9 +218,10 @@ def test_verify_seed_preparation_timeout_stops_for_a_human(env):
 
 
 @pytest.mark.slow
-def test_verify_seed_command_timeout_is_still_a_timed_out_check(env):
-    rows = env.verify(["sleep 30"], verify_seconds=1)
-    assert rows[0].exit.state == State.TIMED_OUT
+def test_verify_seed_command_timeout_stops_as_infrastructure(env):
+    with pytest.raises(InfrastructureStop) as stopped:
+        env.verify(["sleep 30"], verify_seconds=1)
+    assert stopped.value.cause == "timeout"
 
 
 def test_verify_seed_failed_command_is_a_failed_check_not_a_stop(env):
@@ -340,5 +345,87 @@ def test_verify_seed_preparation_stop_is_never_retried(env, failure):
         stub._start = lambda *args, **kwargs: starts.append(args) or pytest.fail("a retry started")
         with pytest.raises(NeedsHuman, match="verification environment: prepare-env failed"):
             stub._try_phase(None, phase, attempt, retry=True)
-    assert starts == [] and turns == [] and attempt["state"] == "failed"
-    assert stub.ledger.data["phases"]["p1"]["state"] == "failed"
+    state = "failed" if failure == "fails" else "infrastructure"
+    assert starts == [] and turns == [] and attempt["state"] == state
+    assert stub.ledger.data["phases"]["p1"]["state"] == state
+    assert attempt.get("infrastructure") == (None if failure == "fails" else "timeout")
+
+
+def reserved(tmp_path, condition="true"):
+    """A runner that exits with the reserved status where `condition` holds and passes through otherwise."""
+    runner = tmp_path / "reserved-runner"
+    runner.write_text(f'#!/bin/sh\nif {condition}; then echo broken >&2; exit 197; fi\nexec {RUNNER} "$@"\n')
+    runner.chmod(0o700)
+    return runner
+
+
+def test_verify_seed_reserved_status_in_preparation_stops_without_the_command(env):
+    ran = env.tmp / "ran"
+    runner = reserved(env.tmp, 'case "$*" in *prepare-repo*) true ;; *) false ;; esac')
+    with pytest.raises(InfrastructureStop, match="prepare-repo") as stopped:
+        env.verify([f"touch {ran}"], runner=runner)
+    assert stopped.value.cause == "runner" and not ran.exists()
+
+
+def test_verify_seed_offline_command_reports_a_runner_failure(env, tmp_path):
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    with env.make(runner=reserved(env.tmp)) as controller:
+        with pytest.raises(InfrastructureStop, match="status 197: broken"):
+            controller.offline_command(tree, ["true"])
+
+
+@pytest.mark.parametrize("error", [errno.EBUSY, errno.EACCES])
+@pytest.mark.parametrize("place", ["verify_commands", "worktree"])
+@pytest.mark.parametrize("stopping", [True, False], ids=["stop", "control"])
+def test_a_failing_cleanup_does_not_hide_an_infrastructure_stop(env, monkeypatch, error, place, stopping):
+    name = "stuck-file-of-this-test"
+    plant = f'touch "$3/{name}"'  # $3 is the home of the call, inside the temporary tree
+    runner = env.tmp / "cleanup-runner"
+    runner.write_text(f'#!/bin/sh\n{plant}\n' + ("exit 197\n" if stopping else f'exec {RUNNER} "$@"\n'))
+    runner.chmod(0o700)
+    real = os.unlink
+
+    def stuck(path, *args, **kwargs):
+        if os.path.basename(os.fsdecode(path)) == name:
+            raise OSError(error, os.strerror(error))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(tempfile, "tempdir", str(env.tmp))  # what cannot be removed stays under the test directory
+    with env.make(runner=runner, seed=None if place == "verify_commands" else env.seed) as controller:
+        tree = env.tmp / "worktree"
+        tree.mkdir()
+        monkeypatch.setattr(os, "unlink", stuck)
+        if place == "verify_commands":
+            if stopping:
+                with pytest.raises(InfrastructureStop) as stopped:
+                    controller.verify_commands(env.base, "fast", ["true"])
+                assert stopped.value.cause == "runner"
+            else:
+                with pytest.raises(OSError) as raised:
+                    controller.verify_commands(env.base, "fast", ["true"])
+                assert raised.value.errno == error
+        else:
+            monkeypatch.setattr(controller.workspace, "provision", lambda label, base: tree)
+            monkeypatch.setattr(controller.workspace, "shared_state", lambda cwd: None)
+            monkeypatch.setattr(controller.workspace, "refs", lambda: None)
+            result = controller.execute(Job(Kind.IMPLEMENT, env.base, "task", "standard", frozenset({"a.txt"}),
+                                            label="p1-1"))
+            if stopping:
+                assert result.infrastructure == "runner"
+            else:
+                assert result.infrastructure == "" and "prepare-env cleanup failed" in result.stop
+
+
+@pytest.mark.parametrize(("stderr", "expected"), [
+    (b"noise\nreason", ": reason"),
+    (b"noise\nreason\n\n  \n", ": reason"),
+    (b"cleanup\ntoken " + TOKEN.encode(), ": " + NativeController.WITHHELD),
+    (b"token " + TOKEN.encode() + b"\nharmless", ": " + NativeController.WITHHELD),
+    (TOKEN.encode()[:12] + b"\x00" + TOKEN.encode()[12:], ": " + NativeController.WITHHELD),
+    (b"", ""),
+    (b"x" * 20000, ""),
+], ids=["last-line", "trailing-blank", "token-last", "token-earlier", "token-split", "empty", "too-long"])
+def test_runner_reason_never_shows_a_credential(stderr, expected):
+    done = Exit(State.FAILED, 197, b"", stderr, process.UNSUCCESSFUL)
+    assert NativeController._runner_reason(done) == expected
