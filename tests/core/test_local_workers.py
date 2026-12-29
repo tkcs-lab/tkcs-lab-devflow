@@ -190,7 +190,7 @@ time.sleep(120)
         try:
             if status.read_text().split(") ", 1)[1][0] == "Z":
                 break
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
             break
         time.sleep(0.02)
     else:
