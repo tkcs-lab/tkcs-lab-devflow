@@ -5,6 +5,8 @@ entry of the released version at the top of the GitHub release, above the list o
 
 ## [Unreleased]
 
+## [2.4.1] - 2026-12-29
+
 ### Changed
 
 - A verification call that gives no result of the command now stops the run for a person (issue 154): runner status 197, a runner that cannot be executed or is killed, or no result within the time limit. No retry starts and no baseline or check result is stored. A verification command that runs into the time limit was a failed check before and now stops the run, on both routes. `tld ops native-report` has a new class `infrastructure`, and a completed turn that was never judged is `interrupted` instead of `failed`. A runner of your own must follow the status rules in `docs/guides/opencode-workers.md`.
