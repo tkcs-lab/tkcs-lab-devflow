@@ -485,7 +485,9 @@ def test_interrupt_helper_works_when_sigint_is_inherited_as_ignored(tmp_path):
     ready.write_text("1")
     with pytest.raises(KeyboardInterrupt):
         interrupt_when_ready(ready)  # the file exists, so the signal can arrive before the call returns
-        time.sleep(30)
+        # short sleeps: a signal that arrives just before one long sleep starts is handled only after it ends
+        for _ in range(3000):
+            time.sleep(0.01)
 
 
 @pytest.mark.slow
