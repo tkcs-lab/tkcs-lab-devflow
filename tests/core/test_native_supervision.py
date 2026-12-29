@@ -29,7 +29,8 @@ CHECK = "grep -q after a.txt"
 # The script file `script.json` of one run: `events` (printed after the first recorded event), `late` (printed with
 # the last recorded event, the stop step), `oneshot` (everything in one write), `newline` (end the output with a
 # newline), `edit` (write a.txt), `swap` (a.txt is a symlink to outside; `"wait"`: until the controller digested the
-# link, then the file is put back before `late` is printed).
+# link, then the file is put back before `late` is printed), `await_snapshot` (wait for the start snapshot, which the
+# controller writes after it started this process).
 FAKE = r'''#!PYTHON
 import json, os, sys, time
 HERE = HERE_DIR
@@ -52,6 +53,11 @@ if sys.argv[1] == "session":
 script = json.load(open(os.path.join(HERE, "script.json")))
 label = os.path.basename(os.getcwd())
 snapshot = os.path.join(HERE, "state", "supervision", label + ".json")
+if script.get("await_snapshot"):
+    for _ in range(2000):
+        if os.path.exists(snapshot):
+            break
+        time.sleep(0.01)
 if os.path.exists(snapshot):  # what the controller wrote before this turn printed anything
     open(os.path.join(HERE, "at-start.json"), "w").write(open(snapshot).read())
 lines = open(FIXTURE_FILE).read().splitlines(True)
@@ -427,7 +433,7 @@ def test_the_preflight_records_the_supervision_limits_so_that_other_limits_refus
 
 
 def test_snapshots_exist_at_turn_start_and_end(env):
-    env.script([shell("true")])
+    env.script([shell("true")], await_snapshot=True)
     result = env.run()
     start = json.loads((env.tmp / "at-start.json").read_text())  # copied by the fake before it printed anything
     assert start["stage"] == "start" and start["outcome"] == "" and start["counters"]["requests"] == 0
