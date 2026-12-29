@@ -72,7 +72,8 @@ worktree. Only the final verified feature branch can leave the host. The private
 `implement-APPROVAL_ID/ledger.json` holds worker IDs, diagnostics, commits, verification, approvals, findings
 and attempted remote actions. Use `git show COMMIT` and the ledger to inspect proposals and review results.
 Failed, unintegrated proposal refs stay available locally. A phase has one retry, and the final review has
-one scoped repair round. When recovery is exhausted or a phase run is interrupted, inspect the ledger and
+one scoped repair round. A runner failure or a verification time limit stops the run with no retry, on this route
+too (its default limit is 300 seconds). When recovery is exhausted or a phase run is interrupted, inspect the ledger and
 retained Git refs before obtaining a fresh approval for another run. A ref or worktree that has been
 modified outside the controller requires manual inspection.
 

@@ -170,9 +170,11 @@ TLD_WORKER_LIMITS='{"seconds":600,"log_bytes":1048576,"memory_bytes":2147483648,
 
 ## What a runner failure does to a run
 
-Every failure inside the client ends with status 197 and one line `tld-verify-runner: <reason>` on stderr; `tld` cannot yet tell 197 from a failing command. Exceptions: a client that cannot be executed at all gives 126 or 127; a client ended by SIGTERM or SIGINT dies by that signal; when the export is refused after a command that exited non-zero, the client prints the reason, applies nothing and returns the command's own status. With a seed, a failure in `prepare-repo` or in a worktree preparation stops the run for a person. A failure during the command itself is recorded as a failed check: it can use one implementation attempt, a phase evaluation loses one of its two attempts, a baseline run stores it as a failing baseline, and an `expect_exit` entry never matches it. A command that itself exits with 197 is reported as 1 with the reason `command exit status 197 is reserved`.
+Every failure inside the client ends with status 197 and one line `tld-verify-runner: <reason>` on stderr. `tld` takes it, a client that is killed by a signal or cannot be executed, and a call that does not return within `verify_seconds` for no result of the command: the run stops for a person, no retry starts, no baseline or check result is stored, and the ledger records it as an infrastructure failure (`runner` or `timeout`). When it ended an attempt, that attempt and `tld ops native-report` show it too, never as a failed attempt. The stop shows the reason line, except after a worktree preparation. Repair the runner, then start again with a new approval: such a run is not resumed.
 
-A cancel or timeout returns to the controller before cleanup ends; the launcher starts no next job until the earlier one is confirmed gone, and answers `cleanup unresolved` when it cannot confirm.
+Read the reason line before you start again. 197 also covers a result the client refused (`export refused: ...`, for example a hard link made by the checked work). When the export is refused after a command that exited non-zero, the client instead prints the reason, applies nothing and returns the command's own status, so that stays a failed check. A client whose interpreter is missing gives 127 and still looks like a failed command, so run `verify_seed check` after every deployment. A command that itself exits with 197 is reported as 1 with the reason `command exit status 197 is reserved`.
+
+A cancel or timeout returns to the controller before cleanup ends; the launcher starts no next job until the earlier one is confirmed gone, and answers `cleanup unresolved` when it cannot confirm, which stops the run the same way.
 
 ## Disk
 
@@ -180,9 +182,9 @@ The client spools the export under `scratch_root`, and the trees exist twice whi
 
 ## Limitations and deployment blockers
 
-These stay open. None is fixed by acceptance; each needs the owner's or the administrator's decision. The labels are those of the plan record `docs/plans/153/plan.md`: **ma4** is a mandatory acceptance blocker (the plugin-loading probe below), **O2** and **O3** are owner decisions (status 197 in `tld`, and the piped core handler).
+These stay open. None is fixed by acceptance; each needs the owner's or the administrator's decision. The labels are those of the plan record `docs/plans/153/plan.md`: **ma4** is a mandatory acceptance blocker (the plugin-loading probe below) and **O3** is an owner decision (the piped core handler).
 
-- **No live run before `tld` handles status 197.** A separate `tld` change must treat runner status 197 as needing a person (owner decision O2). Until it is released, run no live native run and record no baseline, because a runner failure can be taken for a failed check.
+- A live run needs a `tld` release that contains the infrastructure stop, the first one after 2.4.0.
 - **Mandatory blocker ma4 (plugin loading).** The `opencode run` and `session export` clients run in the controller, outside the runner, with a worktree as their directory. Probe whether OpenCode loads project plugins from `.opencode/` there (a throwaway worktree with a plugin that writes a marker, one client turn, look for the marker). The runner does not close this gap. No live run starts before the probe is done and shows "not loaded".
 - **The `docker` group.** The launcher user is in the group `docker`, so taking over the launcher is root on the host. The code is small and its input validated; the risk is accepted by the owner.
 - **Cancel and timeout return before cleanup ends.** The [runner contract](opencode-workers.md#administrator-provisioned-runner) says to return only after cleanup; this runner returns to the controller on cancel or timeout while the launcher is still removing the containers and the volume. The launcher starts no next job until the earlier one is confirmed gone and answers `cleanup unresolved` when it cannot confirm; the plan record's risks list this exception.

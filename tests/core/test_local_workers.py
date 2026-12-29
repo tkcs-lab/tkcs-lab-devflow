@@ -7,14 +7,16 @@ import sys
 import time
 from dataclasses import replace
 from pathlib import Path
+from threading import Event
 
 import pytest
 
 from conftest import ROOT
 from tld.workers.local import Blocked, Controller, Job, Kind, Limits, Role, State
 from tld.workers import local as local_module
+from tld.workers import process
 from tld.workers.process import Exit, Invocation
-from tld.workers.repository import Repository
+from tld.workers.repository import InfrastructureStop, Repository
 
 
 def git(project, *args):
@@ -428,3 +430,77 @@ def test_plan_contract_controller_verify_cwd_inside_workspace(local_workers, mon
         with pytest.raises(Blocked, match="verification cwd is missing or unsafe"):
             controller.verify_commands(commit, "fast", ["true", {"run": "true", "cwd": "linkin"}])
         assert len(calls) == (2 if allowed else 1)
+
+
+def ran(code, state=State.FAILED, reason=FAILED_EXIT):
+    return Exit(state, code, reason=reason)
+
+
+@pytest.mark.parametrize(("done", "cause", "text"), [
+    (ran(197), "runner", "status 197"),
+    (ran(-9), "runner", "signal 9"),
+    (ran(None, State.TIMED_OUT, ""), "timeout", "no result within 7 seconds"),
+], ids=["reserved", "signal", "timeout"])
+def test_runner_result_stops_when_the_runner_gave_no_result(done, cause, text):
+    cancel = Event()
+    with pytest.raises(InfrastructureStop, match=text) as stopped:
+        local_module.runner_result(lambda: done, cancel, 7)
+    assert stopped.value.cause == cause
+    cancel.set()
+    assert local_module.runner_result(lambda: done, cancel, 7).state == State.CANCELLED
+
+
+@pytest.mark.parametrize("done", [
+    ran(0, State.COMPLETED, ""), ran(None, State.CANCELLED, ""),
+    *(ran(code) for code in (1, 125, 126, 127, 137, 196, 198, 255)),
+    ran(-15, reason=process.OUTPUT_LIMIT), ran(197, reason=process.OUTPUT_LIMIT),
+], ids=lambda done: f"{done.state.value}-{done.code}")
+def test_runner_result_passes_every_other_exit_through(done):
+    assert local_module.runner_result(lambda: done, Event(), 7) is done
+
+
+def script_runner(path, body):
+    path.write_text(f"#!/bin/sh\n{body}\n")
+    path.chmod(0o700)
+    return path
+
+
+def test_a_runner_that_cannot_be_executed_stops_on_the_legacy_route(local_workers, tmp_path):
+    repo, _, job = local_workers
+    missing = tmp_path / "no-interpreter"
+    missing.write_text("#!/nonexistent/sh\n")
+    missing.chmod(0o700)
+    with pytest.raises(InfrastructureStop, match="cannot be executed") as stopped:
+        verify_row(repo, missing, job, ["true"])
+    assert stopped.value.cause == "runner"
+    removed = script_runner(tmp_path / "removed", "exit 0")
+    with Controller(repo, FakeRuntime(""), removed, parallelism=1) as controller:
+        removed.unlink()
+        with pytest.raises(InfrastructureStop, match="cannot be executed"):
+            controller.verify_commands(job.base, "fast", ["true"])
+
+
+def test_an_infrastructure_stop_names_a_safe_command_only(local_workers, tmp_path):
+    repo, _, job = local_workers
+    runner = script_runner(tmp_path / "failing", "exit 197")
+    with pytest.raises(InfrastructureStop) as stopped:
+        verify_row(repo, runner, job, ["db_password=hunter2passX9 true"])
+    assert str(stopped.value).endswith("(phase-verify)") and "hunter2" not in str(stopped.value)
+    command = ": " + "a" * 298
+    with pytest.raises(InfrastructureStop) as stopped:
+        verify_row(repo, runner, job, [command])
+    assert str(stopped.value).endswith(f"(phase-verify: {command[:200]})")
+
+
+def test_the_reserved_status_never_matches_expect_exit_and_stops_every_legacy_command(local_workers, tmp_path):
+    repo, _, job = local_workers
+    calls = tmp_path / "calls"
+    runner = script_runner(tmp_path / "failing", f"echo call >> {calls}\nexit 197")
+    with pytest.raises(InfrastructureStop):
+        verify_row(repo, runner, job, [{"run": "exit 3", "expect_exit": 3}, "true"])
+    assert calls.read_text().splitlines() == ["call"]
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    with Controller(repo, FakeRuntime(""), runner, parallelism=1) as controller:
+        with pytest.raises(InfrastructureStop):
+            controller.offline_command(tree, ["true"])

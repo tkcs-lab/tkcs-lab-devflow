@@ -8,7 +8,7 @@ import stat
 import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
@@ -21,7 +21,7 @@ from tld.plan import local as plan
 from tld.roles import dispatch
 from tld.workers import process
 from tld.workers.process import Exit, Invocation, Limits, State
-from tld.workers.repository import Blocked, Change, Repository, check_inputs, checked_changes
+from tld.workers.repository import Blocked, Change, InfrastructureStop, Repository, check_inputs, checked_changes
 from tld.workers.repository import materialize, read_snapshot
 
 LEVELS = ("fast", "standard", "strong")
@@ -68,11 +68,56 @@ def _marker(path):
         return file.read(9).decode("ascii", "replace")
 
 
+RUNNER_FAILED = 197  # reserved in `worker-verify` mode: the runner itself failed (docs/guides/opencode-workers.md)
+MAX_STOP_COMMAND = 200  # characters of a command shown in an infrastructure stop
+
+
+def runner_result(call, cancel, seconds, detail=lambda done: ""):
+    """The exit of one `worker-verify` call, or `InfrastructureStop` when the runner gave no result of the command: it
+    could not be executed, exited with the reserved status, was killed by a signal, or did not return in time. tld's own
+    limit ends a slow runner and a slow command alike, so a timeout is never judged as the command's. A cancelled call
+    stays cancelled. `detail` returns text to append for the reserved status."""
+    try:
+        done = call()
+    except OSError as error:
+        raise InfrastructureStop("runner", "verification runner: it cannot be executed: "
+                                           f"{error.strerror or type(error).__name__}") from error
+    ended = done.state == State.FAILED and done.reason == process.UNSUCCESSFUL
+    failed = ended and (done.code == RUNNER_FAILED or done.code < 0)
+    if not failed and done.state != State.TIMED_OUT:
+        return done
+    if cancel.is_set():
+        return replace(done, state=State.CANCELLED, reason="")
+    if done.state == State.TIMED_OUT:
+        raise InfrastructureStop("timeout", f"verification runner: no result within {seconds} seconds (a slow runner "
+                                            "and a slow command look the same)")
+    if done.code == RUNNER_FAILED:
+        raise InfrastructureStop("runner", f"verification runner: it failed with status {RUNNER_FAILED}{detail(done)}")
+    raise InfrastructureStop("runner", f"verification runner: it was ended by signal {-done.code}")
+
+
+@contextmanager
+def scratch_directory(prefix):
+    """A temporary directory whose failing removal never hides an `InfrastructureStop` raised inside it."""
+    stop = None
+    try:
+        with tempfile.TemporaryDirectory(prefix=prefix) as path:
+            try:
+                yield path
+            except InfrastructureStop as error:
+                stop = error
+                raise
+    except OSError:
+        if stop is None:
+            raise
+        raise stop
+
+
 def _expected_exit(outcome, expect, home):
     """Read a non-zero `expect_exit`: only a real exit of the command itself, proven by its marker, matches."""
     if outcome.state == State.COMPLETED:
         return replace(outcome, state=State.FAILED, reason=f"expected exit {expect}")
-    if (outcome.state == State.FAILED and outcome.reason == "sandbox command exited unsuccessfully"
+    if (outcome.state == State.FAILED and outcome.reason == process.UNSUCCESSFUL
             and outcome.code == expect and _marker(home / "exit-code") == str(expect)):
         return replace(outcome, state=State.COMPLETED, reason="")
     return outcome
@@ -143,6 +188,7 @@ class Result:
     outcome: str = ""
     stop: str = ""
     identity: str = ""  # native only: `verified` or `unverified`; empty on the legacy route
+    infrastructure: str = ""  # native only: the cause of an `InfrastructureStop` that ended the attempt
     settled: bool = True  # native only: the server showed the turn finished (False: it may still be running)
     salvage: tuple[Change, ...] = ()  # native only: the checked changes of a turn that ended `compaction_failed`
 
@@ -372,7 +418,7 @@ class Controller:
                 expect = 0 if isinstance(row, str) else row.get("expect_exit", 0)
                 if type(expect) is not int or not 0 <= expect <= 125:
                     raise Blocked("verification expect_exit must be an integer from 0 to 125")
-                with tempfile.TemporaryDirectory(prefix="tld-verify-") as scratch:
+                with scratch_directory("tld-verify-") as scratch:
                     home, tree = Path(scratch) / "runtime", Path(scratch) / "project"
                     home.mkdir(mode=0o700)
                     materialize(tree, files)
@@ -385,7 +431,11 @@ class Controller:
                                 "verify", str(tree / cwd), command, str(home))
                     else:
                         argv = ("/bin/sh", "-ec", 'cd -- "$1"; exec /bin/sh -ec "$2"', "verify", str(tree / cwd), command)
-                    outcome = self._check(tree, home, argv, run)
+                    try:
+                        outcome = self._check(tree, home, argv, run)
+                    except InfrastructureStop as stop:
+                        where = f"{gate}: {command[:MAX_STOP_COMMAND]}" if plan.safe_text(command) else gate
+                        raise InfrastructureStop(stop.cause, f"{stop} ({where})") from stop
                     if expect:
                         outcome = _expected_exit(outcome, expect, home)
                     if outcome.state == State.COMPLETED:
@@ -406,7 +456,8 @@ class Controller:
         invocation = Invocation(argv, {"HOME": str(home), "PATH": os.defpath, "LANG": "C.UTF-8",
                                        "TMPDIR": str(home), "GIT_ALLOW_PROTOCOL": "",
                                        "OPENSPEC_TELEMETRY": "0", "CI": "1"})
-        return self._sandbox("worker-verify", tree, home, invocation, run.cancel, lambda: None)
+        return runner_result(lambda: self._sandbox("worker-verify", tree, home, invocation, run.cancel, lambda: None),
+                             run.cancel, self.limits.seconds)
 
     def _check(self, tree, home, argv, run):
         """Run one verification command in its own fresh tree; a runtime may prepare the tree first."""
@@ -417,7 +468,7 @@ class Controller:
         with self._lock:
             run = self._register()
         try:
-            with tempfile.TemporaryDirectory(prefix="tld-offline-") as directory:
+            with scratch_directory("tld-offline-") as directory:
                 return self._offline(tree, Path(directory), argv, run)
         finally:
             self._release(run)

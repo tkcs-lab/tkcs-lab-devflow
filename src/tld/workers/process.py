@@ -22,6 +22,7 @@ class State(StrEnum):
 
 
 OUTPUT_LIMIT = "worker output exceeded its byte limit"
+UNSUCCESSFUL = "sandbox command exited unsuccessfully"
 
 
 @dataclass(frozen=True)
@@ -150,5 +151,5 @@ def run(argv, home: Path, env, limits: Limits, cancel: Event, started, *, stall:
             _signal_group(process, signal.SIGKILL)
             code = process.wait()
     if state == State.COMPLETED and code:
-        state, reason = State.FAILED, "sandbox command exited unsuccessfully"
+        state, reason = State.FAILED, UNSUCCESSFUL
     return Exit(state, code, bytes(logs["stdout"]), bytes(logs["stderr"]), reason)

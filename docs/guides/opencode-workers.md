@@ -28,6 +28,9 @@ the model locally with upstream fallback disabled.
    repository and the checked runtime. Call `controller.implement(job, toolkit / "roles", edit_scopes=...)`
    for the worker, applicable implementation-phase roles and trusted fast checks. Supply an explicit
    subset of the phase's paths for each required edit role. A resulting phase commit is a local proposal.
+   A verification call that gives no result of its command (status 197, a runner that cannot be executed or is
+   killed, or the time limit) raises `InfrastructureStop` from `controller.implement`, `verify`,
+   `verify_commands` and `offline_command`. A timed-out worker or role turn still returns a timed-out result.
    Retain the role messages, reports and verification evidence alongside the commit.
 3. For asynchronous work, use `controller.start(job)`. Inspect the handle's `events` or wait for
    `result()`, and call `cancel()` to stop pending or active work. The controller rejects dispatch above
@@ -84,6 +87,11 @@ Meeting the isolation below is a deployment acceptance blocker that tld cannot c
 In `worker-verify` mode, files the command writes under the home directory stay readable by the controller
 at the same path after the runner returns. The controller reads an exit-code marker there for a non-zero
 `expect_exit`; a runner without it makes such entries fail, never pass.
+
+Status 197 is reserved in `worker-verify` mode for a failure of the runner itself, with a one-line reason as the
+last line of stderr. A runner reports a command's own 197 as 1 and a command killed by a signal as 128 plus the
+number. `tld` stops for a person on 197, on a runner that cannot be executed or is killed, and at the time limit.
+126 and 127 are results of the command, so a runner never uses them for its own failure.
 
 Give each invocation a separate process containment unit, filesystem view and writable runtime home.
 Expose only its project and home as writable where allowed. Expose trusted executable dependencies and

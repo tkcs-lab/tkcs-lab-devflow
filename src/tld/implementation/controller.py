@@ -19,7 +19,8 @@ from tld.roles import dispatch
 from tld.workers import native_config
 from tld.workers.local import (FEEDBACK_ALLOWANCE, Job, Kind, MAX_PROMPT_BYTES, MAX_SCOPE, PROMPT_MARGIN, State,
                                encode_prompt)
-from tld.workers.repository import Blocked, Change, File, NeedsHuman
+from tld.workers import process
+from tld.workers.repository import Blocked, Change, File, InfrastructureStop, NeedsHuman
 
 MAX_PARALLEL = 8
 ATTEMPTS = 2
@@ -304,6 +305,13 @@ class Implementation:
             fields = {"state": "blocked", "reason": _safe(str(error))}
             if self.native is not None:
                 fields["interrupted"] = isinstance(error, KeyboardInterrupt)
+            stop = error  # an interrupt or a cleanup error on the way out must not lose a stop: it is its context
+            while stop is not None and not isinstance(stop, InfrastructureStop):
+                stop = stop.__context__
+            if stop is not None:
+                fields["infrastructure"] = stop.cause
+                if self.native is not None:
+                    fields["interrupted"] = False
             self.ledger.save(**fields)
             raise
         finally:
@@ -471,12 +479,14 @@ class Implementation:
         return rows
 
     def _stopped(self, data):
-        """A recorded stop for a human, or a journaled `rejected_capability` turn: a resume never discards it."""
+        """A recorded stop for a human or an infrastructure stop, or a journaled `rejected_capability` turn: a resume never
+        discards it."""
         def walk(value):
             if isinstance(value, dict):
-                return bool(value.get("stop")) or any(walk(item) for item in value.values())
+                return bool(value.get("stop") or value.get("infrastructure")) or any(walk(item) for item in value.values())
             return isinstance(value, list) and any(walk(item) for item in value)
-        if walk(data.get("phases", {})) or walk(data.get("final", [])):
+        # the phase rows, never the mapping itself: its keys are phase ids, and `stop` or `infrastructure` is a valid one
+        if walk(list(data.get("phases", {}).values())) or walk(data.get("final", [])):
             return True
         return any(row["event"] == "turn.end" and row.get("outcome") in ("rejected_capability", "capability_violation")
                    or row["event"] == "supervision" and row.get("phase") == "rule" and row.get("outcome") == "capability"
@@ -577,9 +587,9 @@ class Implementation:
 
     def _baseline(self, phase, base):
         """Native only: run the phase `verify` commands once on the phase base and keep each exit code (plan 150,
-        section 3.6). A command that timed out, was not reached or did not exit by itself is `unknown`. The result is
-        stored in the ledger, so a retry, a repair and a resume use it and never run the commands again. A failure of the
-        verification environment stops for a human before any turn."""
+        section 3.6). A command that was not reached or did not exit by itself is `unknown`. The result is stored in the
+        ledger, so a retry, a repair and a resume use it and never run the commands again. A failure of the verification
+        environment or of the runner, a time limit included, stops for a human before any turn."""
         state = self.ledger.data["phases"][phase.id]
         if self.native is None or not phase.verify or "baseline" in state:
             return dict(state.get("baseline", {}).get("exit", {}))
@@ -599,7 +609,7 @@ class Implementation:
                 if exit.state == State.COMPLETED:
                     code = 0  # it ended as the plan expects: never a failure on the base
                 elif (exit.state == State.FAILED and isinstance(exit.code, int) and exit.code > 0
-                      and exit.reason == "sandbox command exited unsuccessfully"):
+                      and exit.reason == process.UNSUCCESSFUL):
                     code = exit.code
                 else:
                     code = "unknown"
@@ -733,6 +743,8 @@ class Implementation:
                      "outcome": result.outcome, "worktree": result.workspace})
         if result.stop:
             attempt["stop"] = result.stop
+        if result.infrastructure:
+            attempt["infrastructure"] = result.infrastructure
         if result.salvage:
             self._salvage(phase, attempt, result)
         attempt["deviations"] = [line.partition(":")[2].strip() for line in result.report.splitlines()
@@ -860,6 +872,9 @@ class Implementation:
             running = [(phase, *self._start(phase, self._phase_task(phase, ""), base)) for phase in wave]
             for phase, attempt, handle in running:
                 self._collect(phase, attempt, handle)
+            for phase, attempt, _ in running:  # a known infrastructure stop raises before any other phase goes on
+                if attempt.get("infrastructure"):
+                    self._try_phase(worktree, phase, attempt, retry=True)
             for phase, attempt, _ in running:
                 self._try_phase(worktree, phase, attempt, retry=True)
                 done.add(phase.id)
@@ -896,6 +911,8 @@ class Implementation:
     def _accept_phase(self, worktree, phase, attempt, *, retirement=True, fix=False):
         head, base = self.ledger.data["head"], attempt["base"]
         if attempt.get("stop"):
+            if attempt.get("infrastructure"):
+                raise InfrastructureStop(attempt["infrastructure"], attempt["stop"])
             raise NeedsHuman(attempt["stop"])
         if "rejection" in attempt:
             raise Blocked(attempt["rejection"])
@@ -952,8 +969,11 @@ class Implementation:
                 self._accept_phase(worktree, phase, attempt, retirement=retry, fix=not retry)
             except Blocked as error:
                 reason = _safe(str(error))
-                attempt.update(state="failed", failure=reason)
-                self.ledger.data["phases"][phase.id]["state"] = "failed"
+                ended = "failed"
+                if isinstance(error, InfrastructureStop):  # no failure of the work
+                    ended, attempt["infrastructure"] = "infrastructure", error.cause
+                attempt.update(state=ended, failure=reason)
+                self.ledger.data["phases"][phase.id]["state"] = ended
                 self.ledger.save()
                 if (not retry or index + 1 == ATTEMPTS or attempt.get("integration") or
                         isinstance(error, NeedsHuman) or not phase.edits):

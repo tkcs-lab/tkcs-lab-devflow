@@ -30,9 +30,9 @@ from tld.guard import secret_scan
 from tld.plan import local as plan
 from tld.roles import dispatch
 from tld.workers import native_config, opencode_run, process, progress, verify_seed
-from tld.workers.local import Controller, Kind, Result
+from tld.workers.local import Controller, Kind, Result, runner_result, scratch_directory
 from tld.workers.process import Exit, Limits, State
-from tld.workers.repository import Blocked, NeedsHuman, read_snapshot
+from tld.workers.repository import Blocked, InfrastructureStop, NeedsHuman, read_snapshot
 from tld.workers.worktree import Workspace, linked_parent
 
 INVARIANTS = "native invariants:"
@@ -75,6 +75,7 @@ class _Attempt:
         self.changes = ()
         self.commit = None
         self.stop = ""
+        self.infrastructure = ""
         self.identity = "unverified"
         self.data = None
         self.monitor = None  # the progress monitor of an implementation turn
@@ -834,6 +835,8 @@ class NativeController(Controller):
         except NeedsHuman as error:
             outcome = replace(at.exit or outcome, state=State.FAILED, reason=str(error))
             at.stop = str(error)
+            if isinstance(error, InfrastructureStop):
+                at.infrastructure = error.cause
         except (OSError, ValueError, TypeError, KeyError, dispatch.RolesError, subprocess.SubprocessError) as error:
             outcome = replace(at.exit or outcome, state=State.FAILED, reason=str(error))
         finally:
@@ -866,19 +869,37 @@ class NativeController(Controller):
             report, changes, commit = "", (), None
         return Result(job, tuple(run.events), outcome, report, changes, commit, session=at.session,
                       workspace=str(at.path) if at.path else None, unexpected=tuple(at.unexpected),
-                      outcome=at.typed, stop=at.stop, identity=at.identity, settled=at.settled,
+                      outcome=at.typed, stop=at.stop, identity=at.identity, infrastructure=at.infrastructure,
+                      settled=at.settled,
                       salvage=tuple(at.salvage) if outcome.state == State.FAILED else ())
 
-    def _offline(self, tree, home, argv, run, extra=None):
+    def _offline(self, tree, home, argv, run, extra=None, *, show=True):
         """Run one command that holds repository content through the runner, in `worker-verify` mode: `tree` is its
         project (a fresh copy, or the worktree for its preparation), `home` its private home. The environment is built
-        here from nothing: no controller variable, no server password, no credential reaches the command."""
+        here from nothing: no controller variable, no server password, no credential reaches the command. A call that
+        gives no result of the command raises `InfrastructureStop`; with `show` it may name the runner's reason line."""
         limits = Limits(seconds=self.config.verify_seconds, log_bytes=self.config.output_bytes)
         env = {"HOME": str(home), "PATH": str(self.config.verify_path), "LANG": "C.UTF-8", "TMPDIR": str(home),
                "GIT_ALLOW_PROTOCOL": "", "OPENSPEC_TELEMETRY": "0", "CI": "1", **(extra or {}),
                "TLD_WORKER_LIMITS": json.dumps(asdict(limits))}
         argv = [str(self.runner), "worker-verify", str(tree), str(home), "-", "-", "--", *map(str, argv)]
-        return process.run(argv, home, env, limits, run.cancel, lambda: None)
+        return runner_result(lambda: process.run(argv, home, env, limits, run.cancel, lambda: None), run.cancel,
+                             limits.seconds, self._runner_reason if show else lambda done: "")
+
+    @staticmethod
+    def _runner_reason(done):
+        """The last line of the runner's stderr, to append to its stop. The whole output is scanned for a credential
+        before the line is cut out."""
+        tail = NativeController.output_tail(done)
+        if tail == NativeController.WITHHELD:
+            return f": {tail}"
+        if tail == done.reason:  # nothing to show, or too long to scan
+            return ""
+        lines = [line for line in done.stderr.decode("utf-8", "replace").split("\n") if line.strip()]
+        if not lines:
+            return ""
+        last = NativeController.output_tail(replace(done, stderr=lines[-1].encode()))
+        return "" if last == done.reason else f": {last}"  # a line of control characters only shows nothing
 
     @staticmethod
     def _script(tree, script):
@@ -943,7 +964,7 @@ class NativeController(Controller):
             raise NeedsHuman(f"verification environment: prepare-env cleanup failed: {error.strerror or error}") from error
 
     def _prepare_in(self, run, tree, config):
-        with tempfile.TemporaryDirectory(prefix="tld-worktree-seed-") as scratch:
+        with scratch_directory("tld-worktree-seed-") as scratch:
             home = Path(scratch)
             seed = home / "seed"
             try:
@@ -954,9 +975,10 @@ class NativeController(Controller):
                 raise NeedsHuman(f"verify seed: {error}") from error
             try:
                 done = self._offline(tree, home, self._script(tree, seed / "bin" / "prepare-env"), run,
-                                     self._seed_env(seed))
-            except OSError as error:
-                raise NeedsHuman(f"verification environment: prepare-env failed: {error.strerror or error}") from error
+                                     self._seed_env(seed), show=False)
+            except InfrastructureStop as stop:
+                raise InfrastructureStop(stop.cause,
+                                         f"verification environment: prepare-env failed: {stop}") from stop
             if done.state == State.CANCELLED:
                 return done
             if done.state != State.COMPLETED:
@@ -979,8 +1001,8 @@ class NativeController(Controller):
         for script in ("prepare-repo", "prepare-env"):
             try:
                 done = self._offline(tree, home, self._script(tree, seed / "bin" / script), run, extra)
-            except OSError as error:
-                raise NeedsHuman(f"verification environment: {script} failed: {error.strerror or error}") from error
+            except InfrastructureStop as stop:
+                raise InfrastructureStop(stop.cause, f"verification environment: {script} failed: {stop}") from stop
             if done.state == State.CANCELLED:
                 return done
             if done.state != State.COMPLETED:
