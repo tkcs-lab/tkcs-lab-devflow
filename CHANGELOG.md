@@ -5,6 +5,12 @@ entry of the released version at the top of the GitHub release, above the list o
 
 ## [Unreleased]
 
+### Added
+
+- A central Linux host deployment for the board: `install.sh board-linux` installs `deploy/board-linux/compose.yaml` (shipped as the release asset `compose-linux.yaml`) into `/srv/tkcs/board`, publishing the owner's page on loopback 8787 and the agents' API on loopback 8788 from a digest-pinned image; local changes stay in `compose.override.yaml` and `.env` is never rewritten.
+- `tld board backup backup|verify|restore`: consistent SQLite backups via the online backup API (mode `0600`), schema and column verification, and safe restore that installs a single verified snapshot and refuses to overwrite an existing database without `--force`. The board image ships the tool, and `docs/guides/board-linux.md` is the migration, backup and rollback runbook.
+  - R2 correction: publication is atomic no-clobber (`os.link`), the schema ceiling is the newest schema this code supports (no `--max-schema` can authorize a newer one, and genuinely older table layouts are refused with a documented source-upgrade path), and `restore --force` is offline only — a target with `-wal`/`-shm`/`-journal` sidecars is refused, and the prior database is preserved in a unique private `.previous-<random>` directory. The runbook uses only the pinned helper container for old images (no stdlib fallback), inventories live sources by snapshot, and restores/verifies offline before startup.
+
 ## [2.4.1] - 2026-12-29
 
 ### Changed
@@ -48,7 +54,6 @@ entry of the released version at the top of the GitHub release, above the list o
 
 - The native checkpoint line on stderr is written by its own thread, so a stderr consumer that stops reading no longer blocks a turn, a cancel or shutdown.
 - The board server frees its report upload slot before it writes the reply, so an immediate next upload is no longer refused as busy.
-
 ## [2.2.0] - 2026-12-22
 
 ### Fixed

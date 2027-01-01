@@ -5,8 +5,9 @@ name: release
 # The version is the one in pyproject.toml, .claude-plugin/plugin.json and src/tld/__init__.py, which a test keeps
 # equal; bump all three (and add the CHANGELOG entry) in a pull request first. Run it by hand: Actions, release,
 # Run workflow, on main. It starts as a dry run.
-# The release carries everything an install needs: the wheel and the sdist, install.sh and compose.yaml stamped with
-# the version and the image digest, SHA256SUMS over those four, and the multi-arch board image on ghcr.io. The order
+# The release carries everything an install needs: the wheel and the sdist, install.sh and both compose files
+# (compose.yaml and compose-linux.yaml) stamped with the version and the image digest, SHA256SUMS over those
+# five, and the multi-arch board image on ghcr.io. The order
 # is: build the image (a dry run builds it and pushes nothing), then the tag, then a draft release holding every
 # asset, then publish the draft. So releases/latest never lacks install.sh, and a failure before the last step
 # leaves no public half-release (at worst an untagged image digest, or, once 'Tag the board image' has run, :latest ahead of
@@ -188,11 +189,12 @@ jobs:
           fi
           sed "s/@TLD_VERSION@/$VERSION/" deploy/install.sh > dist/install.sh
           sed "s#@TLD_IMAGE@#$IMAGE@$DIGEST#" deploy/board/compose.yaml > dist/compose.yaml
-          if grep -l '@TLD_' dist/install.sh dist/compose.yaml; then
+          sed "s#@TLD_IMAGE@#$IMAGE@$DIGEST#" deploy/board-linux/compose.yaml > dist/compose-linux.yaml
+          if grep -l '@TLD_' dist/install.sh dist/compose.yaml dist/compose-linux.yaml; then
             echo "::error::a release asset still holds an unstamped @TLD_ token"
             exit 1
           fi
-          (cd dist && sha256sum "tld-$VERSION-py3-none-any.whl" "tld-$VERSION.tar.gz" install.sh compose.yaml > SHA256SUMS)
+          (cd dist && sha256sum "tld-$VERSION-py3-none-any.whl" "tld-$VERSION.tar.gz" install.sh compose.yaml compose-linux.yaml > SHA256SUMS)
           {
             echo "## Release assets"
             ls -1 dist | sed 's/^/- /'
@@ -239,9 +241,9 @@ jobs:
             exit 1
           fi
           version=${TAG#v}
-          expected=$(printf '%s\n' SHA256SUMS compose.yaml install.sh "tld-$version-py3-none-any.whl" "tld-$version.tar.gz" | sort)
+          expected=$(printf '%s\n' SHA256SUMS compose.yaml compose-linux.yaml install.sh "tld-$version-py3-none-any.whl" "tld-$version.tar.gz" | sort)
           if [ -n "$(find dist ! -type f ! -path dist)" ] || [ "$(ls -1A dist | sort)" != "$expected" ]; then
-            echo "::error::dist/ does not hold exactly the five release assets for $TAG"
+            echo "::error::dist/ does not hold exactly the six release assets for $TAG"
             exit 1
           fi
           cd dist

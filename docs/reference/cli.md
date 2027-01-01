@@ -59,6 +59,7 @@ modules). `tld --version` prints the running version, the one a profile's `tld.v
 | `tld guard allow-plan` | `tld.guard.protect_paths` | let every session in this checkout edit files for 8 hours (a plan-gate marker for /implement workers) |
 | `tld guard end-allow` | `tld.guard.protect_paths` | end the profile, workflow-install, git-ops and release markers; it does not end the plan marker |
 | `tld board server [--host H] [--port N] [--db F] [--insecure-cookie] [--api-port N] ...` | `tld.board.server` | serve the board: status records, asks, the owner's page ([board-server.md](../guides/board-server.md)) |
+| `tld board backup backup\|verify\|restore ...` | `tld.board.backup` | consistent backup, verification and restore of the board database (online SQLite backup, mode 0600, atomic no-clobber publication, schema ceiling capped at the supported schema, offline-only restore); exit 1 refused, 2 bad command line |
 | `tld board client health\|list\|get\|set\|delete\|put-report ...` | `tld.board.client` | status records on the board server |
 | `tld board usage FILE\|- [--source final\|scheduled]` | `tld.board.usage_client` | send the newest rate-limit reading to the board's Usage page; exit 3 no board, 1 refused or not understood |
 | `tld board ask-digest --repo OWNER/NAME [--since ISO] [--file FILE\|-] [--vocab FILE] [--now ISO]` | `tld.board.ask_digest` | digest the asks of one repository into clusters of similar questions (counts only for other projects); exit 3 no board, 1 the board, the file or the vocabulary cannot be read |

@@ -330,7 +330,7 @@ def test_uninstall_leaves_a_foreign_tld(tmp_path, release, kind) -> None:
 def test_unknown_mode_exits_2(tmp_path, release) -> None:
     r = run_installer(tmp_path, ["bogus"], release)
     assert r.returncode == 2
-    assert "usage: install.sh [cli|board|uninstall]" in r.stderr
+    assert "usage: install.sh [cli|board|board-linux|uninstall]" in r.stderr
 
 
 def test_missing_release_says_no_assets(tmp_path) -> None:
