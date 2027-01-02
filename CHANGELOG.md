@@ -5,6 +5,8 @@ entry of the released version at the top of the GitHub release, above the list o
 
 ## [Unreleased]
 
+## [2.5.0] - 2027-01-02
+
 ### Added
 
 - A central Linux host deployment for the board: `install.sh board-linux` installs `deploy/board-linux/compose.yaml` (shipped as the release asset `compose-linux.yaml`) into `/srv/tkcs/board`, publishing the owner's page on loopback 8787 and the agents' API on loopback 8788 from a digest-pinned image; local changes stay in `compose.override.yaml` and `.env` is never rewritten.
