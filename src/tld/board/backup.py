@@ -181,10 +181,11 @@ def inspect(path: str, max_schema: int = SCHEMA_VERSION) -> dict:
     conn = _connect_readonly(path)
     try:
         try:
-            head = conn.execute("SELECT 1").fetchone()
+            # SELECT 1 can succeed without reading the database header.
+            page_count = conn.execute("PRAGMA page_count").fetchone()
         except sqlite3.Error as exc:
             raise BackupError(f"not a readable SQLite database: {exc}") from exc
-        if head is None:
+        if page_count is None:
             raise BackupError("not a readable SQLite database")
         try:
             rows = conn.execute("PRAGMA integrity_check").fetchall()
