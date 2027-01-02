@@ -281,7 +281,7 @@ def run_check(doc, work, tag="v9.9.9", previous=""):
 def good_dist(work):
     dist = work / "dist"
     dist.mkdir()
-    names = ["compose.yaml", "install.sh", "tld-9.9.9-py3-none-any.whl", "tld-9.9.9.tar.gz"]
+    names = ["compose.yaml", "compose-linux.yaml", "install.sh", "tld-9.9.9-py3-none-any.whl", "tld-9.9.9.tar.gz"]
     for n in names:
         (dist / n).write_text(n)
     subprocess.run("sha256sum " + " ".join(names) + " > SHA256SUMS", shell=True, cwd=dist, check=True)
@@ -354,10 +354,12 @@ def test_build_step_passes_with_both_files(doc, tmp_path):
 def prepare_collect(tmp_path, extra_compose=""):
     work = tmp_path / "collect"
     (work / "deploy" / "board").mkdir(parents=True)
+    (work / "deploy" / "board-linux").mkdir(parents=True)
     (work / "dist").mkdir()
     shutil.copy(ROOT / "deploy" / "install.sh", work / "deploy" / "install.sh")
     compose = (ROOT / "deploy" / "board" / "compose.yaml").read_text() + extra_compose
     (work / "deploy" / "board" / "compose.yaml").write_text(compose)
+    shutil.copy(ROOT / "deploy" / "board-linux" / "compose.yaml", work / "deploy" / "board-linux" / "compose.yaml")
     (work / "dist" / "tld-9.9.9-py3-none-any.whl").write_bytes(b"")
     (work / "dist" / "tld-9.9.9.tar.gz").write_bytes(b"")
     return work
@@ -377,12 +379,15 @@ def test_collect_step_stamps_and_checksums(doc, tmp_path):
     assert r.returncode == 0, r.stderr
     dist = work / "dist"
     assert sorted(f.name for f in dist.iterdir()) == sorted([
-        "tld-9.9.9-py3-none-any.whl", "tld-9.9.9.tar.gz", "install.sh", "compose.yaml", "SHA256SUMS"])
-    for name in ("install.sh", "compose.yaml"):
+        "tld-9.9.9-py3-none-any.whl", "tld-9.9.9.tar.gz", "install.sh", "compose.yaml",
+        "compose-linux.yaml", "SHA256SUMS"])
+    for name in ("install.sh", "compose.yaml", "compose-linux.yaml"):
         assert "@TLD_" not in (dist / name).read_text()
     assert "ghcr.io/x/tld-board@sha256:abc" in (dist / "compose.yaml").read_text()
+    assert "ghcr.io/x/tld-board@sha256:abc" in (dist / "compose-linux.yaml").read_text()
+    assert "127.0.0.1:8788:8788" in (dist / "compose-linux.yaml").read_text()
     lines = (dist / "SHA256SUMS").read_text().splitlines()
-    assert len(lines) == 4 and all("/" not in line.split("  ", 1)[1] for line in lines)
+    assert len(lines) == 5 and all("/" not in line.split("  ", 1)[1] for line in lines)
     assert subprocess.run(["sha256sum", "-c", "SHA256SUMS"], cwd=dist, capture_output=True).returncode == 0
     assert step(doc, "Collect the release assets")["run"].startswith("set -euo pipefail")
     summary = (tmp_path / "summary").read_text()

@@ -3,8 +3,11 @@
 #
 #   curl -fsSL https://github.com/tkcs-lab/tkcs-lab-devflow/releases/latest/download/install.sh | sh
 #   curl -fsSL https://github.com/tkcs-lab/tkcs-lab-devflow/releases/latest/download/install.sh | sh -s -- board
+#   curl -fsSL https://github.com/tkcs-lab/tkcs-lab-devflow/releases/latest/download/install.sh | sh -s -- board-linux
 #
-# Usage: install.sh [cli|board|uninstall]   (default: cli)
+# Usage: install.sh [cli|board|board-linux|uninstall]   (default: cli)
+# board-linux is the Linux host deployment: the owner's page on loopback 8787
+# and the agents' API on loopback 8788, in /srv/tkcs/board by default.
 #
 # This file is stamped by the release workflow: the release replaces the version default below with its own
 # version. A copy taken from a checkout is not stamped and refuses to run unless TLD_VERSION is set.
@@ -14,7 +17,7 @@
 #   TLD_PYTHON        interpreter for the venv (default: the first of python3.13, python3.12, python3.11,
 #                     python3 that is 3.11 or newer)
 #   TLD_BIN_DIR       where the tld link goes (default: $HOME/.local/bin)
-#   TLD_BOARD_DIR     board directory (default: $HOME/tld-board)
+#   TLD_BOARD_DIR     board directory (default: $HOME/tld-board; /srv/tkcs/board for board-linux)
 #   XDG_DATA_HOME     the data directory is $XDG_DATA_HOME/tld (default: $HOME/.local/share)
 #   TLD_RELEASE_BASE  (test hook) download base; files are $TLD_RELEASE_BASE/v<version>/<name>
 #   TLD_PIP_ARGS      (test hook) extra pip arguments, word-split on purpose
@@ -191,29 +194,35 @@ has_value() {
     grep -Eq "^$1=.+" "$BOARD_DIR/.env"
 }
 
+# install_board ASSET CONTAINER VOLUME
+#   ASSET is the stamped compose file name in the release; CONTAINER and VOLUME
+#   name the container and data volume this deployment must not collide with.
 install_board() {
+    asset=$1
+    container=$2
+    volume=$3
     check_version
     if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
         die "Docker with the compose plugin is required"
     fi
     make_tmp
-    fetch compose.yaml "$TMP/compose.yaml"
+    fetch "$asset" "$TMP/$asset"
     fetch SHA256SUMS "$TMP/SHA256SUMS"
-    verify compose.yaml
-    if grep -Eq 'image: *["'"'"']?@' "$TMP/compose.yaml"; then
-        die "compose.yaml is not stamped"
+    verify "$asset"
+    if grep -Eq 'image: *["'"'"']?@' "$TMP/$asset"; then
+        die "$asset is not stamped"
     fi
 
     (umask 077 && mkdir -p "$BOARD_DIR")
     # Local changes belong in compose.override.yaml, which compose merges and this installer never touches.
     rm -f "$BOARD_DIR/.compose.yaml.$$"
-    cp "$TMP/compose.yaml" "$BOARD_DIR/.compose.yaml.$$"
+    cp "$TMP/$asset" "$BOARD_DIR/.compose.yaml.$$"
     mv -f "$BOARD_DIR/.compose.yaml.$$" "$BOARD_DIR/compose.yaml"
 
-    if L=$(docker inspect --format '{{ index .Config.Labels "com.docker.compose.project" }}' tld-board 2>/dev/null); then
+    if L=$(docker inspect --format '{{ index .Config.Labels "com.docker.compose.project" }}' "$container" 2>/dev/null); then
         case "$L" in
             '' | '<no value>')
-                die "a container named tld-board made by docker run exists: run docker rm -f tld-board once; the data volume tld-board-data is reused"
+                die "a container named $container made by docker run exists: run docker rm -f $container once; the data volume $volume is reused"
                 ;;
         esac
     fi
@@ -228,6 +237,11 @@ install_board() {
                 printf 'TLD_BOARD_OWNER_PASSPHRASE=\n'
                 printf 'TLD_BOARD_PUBLIC_ORIGIN=\n'
                 printf 'TLD_BOARD_SESSION_URL=https://claude.ai/code/\n'
+                # The split-port deployment publishes the agents' API on 8788; the
+                # single-port home deployment never sets it.
+                if [ "$asset" = "compose-linux.yaml" ]; then
+                    printf 'TLD_BOARD_API_PORT=8788\n'
+                fi
             } > "$BOARD_DIR/.env"
         )
         say "created $BOARD_DIR/.env with a new board token (it stays in that file)"
@@ -255,10 +269,16 @@ install_board() {
 
 case "${1:-cli}" in
     cli) install_cli ;;
-    board) install_board ;;
+    board) install_board compose.yaml tld-board tld-board-data ;;
+    board-linux)
+        # The Linux host deployment lives under /srv/tkcs/board unless the
+        # operator sets TLD_BOARD_DIR. Needs a writable directory, so run it
+        # as the host operator, not as root.
+        BOARD_DIR="${TLD_BOARD_DIR:-/srv/tkcs/board}"
+        install_board compose-linux.yaml tld-board-linux tld-board-linux-data ;;
     uninstall) uninstall_cli ;;
     *)
-        printf '%s\n' "usage: install.sh [cli|board|uninstall]" >&2
+        printf '%s\n' "usage: install.sh [cli|board|board-linux|uninstall]" >&2
         exit 2
         ;;
 esac

@@ -54,6 +54,7 @@ COMMANDS: dict[tuple[str, str], tuple[str, tuple[str, ...], str]] = {
     ("guard", "end-allow"): ("tld.guard.protect_paths", ("--end-allow",),
                              "end every allow-* marker (profile, workflow install, git-ops, release)"),
     ("board", "server"): ("tld.board.server", (), "serve the status board"),
+    ("board", "backup"): ("tld.board.backup", (), "backup | verify | restore of the board database"),
     ("board", "client"): ("tld.board.client", (), "health | list | get | set | delete of status records"),
     ("board", "usage"): ("tld.board.usage_client", (), "send the newest rate-limit reading to the board"),
     ("board", "ask-digest"): ("tld.board.ask_digest", (), "digest the board's asks into clusters of similar questions for /questions"),

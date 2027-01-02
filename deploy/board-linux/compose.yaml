@@ -1,0 +1,22 @@
+# The board server on a Linux host: the owner's page on 8787 and the agents' API on
+# 8788, both bound to loopback only. Installed by install.sh (board-linux) into
+# /srv/tkcs/board by default; the release stamps the image reference.
+# Local changes go in compose.override.yaml next to this file, never here: an
+# upgrade overwrites this file.
+name: tld-board-linux
+services:
+  board:
+    image: "@TLD_IMAGE@"
+    container_name: tld-board-linux
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8787:8787"
+      - "127.0.0.1:8788:8788"
+    environment:
+      TLD_BOARD_API_PORT: "8788"
+    env_file: .env
+    volumes:
+      - data:/data
+volumes:
+  data:
+    name: tld-board-linux-data
